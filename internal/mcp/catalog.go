@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -774,6 +774,9 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 			contract.ArgMode:     mode,
 			"explain":            booleanSchema("Include per-signal scores in the response (for debugging or ranking inspection)"),
 			contract.ArgMinScore: scoreSchema("Minimum chunk similarity score for included match excerpts (default 0); does not filter ranked messages"),
+			contract.ArgRerank: booleanSchema("Rescore top hits with the server's configured [vector.rerank] provider. " +
+				"Omit to use the server default. Sends the query and top candidates' text to the configured provider. " +
+				"Returns rerank_unavailable if no reranker is configured; rerank.fallback reports a provider failure while keeping retrieval order."),
 		}, contract.ArgQuery),
 		outputSchemaFor[messages.SearchMessageBodiesResponse](),
 		(*handlers).SemanticSearchMessages,
@@ -1089,10 +1092,10 @@ func searchPersonFilesDefinition(_ *handlers) toolDefinition {
 }
 
 type getAttachmentResponse struct {
-	Docbank  []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	Filename string                       `json:"filename"`
-	MIMEType string                       `json:"mime_type"`
-	Size     int64                        `json:"size"`
+	Docbank  []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	Filename string                        `json:"filename"`
+	MIMEType string                        `json:"mime_type"`
+	Size     int64                         `json:"size"`
 	// Chunk fields are present only when the call passed offset or length.
 	Offset     *int64  `json:"offset,omitzero"`
 	Length     *int64  `json:"length,omitzero"`

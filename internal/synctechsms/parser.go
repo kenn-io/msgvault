@@ -27,7 +27,7 @@ func Parse(r io.Reader) (*Document, error) {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
+		case "smses", "allsms":
 			return parseMessages(dec, start)
 		case "calls":
 			return parseCalls(dec, start)
@@ -56,7 +56,7 @@ func parseEach(r *surrogateReader, handle func(Record) error) error {
 			continue
 		}
 		switch start.Name.Local {
-		case "smses":
+		case "smses", "allsms":
 			return parseEachMessage(dec, start, handle)
 		case "calls":
 			return parseEachCall(dec, start, handle)

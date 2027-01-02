@@ -18,11 +18,14 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/providerconsent"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -34,25 +37,27 @@ const (
 )
 
 type personProviderStore interface {
+	sweep.Database
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
+	GrantPersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
+	RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error)
+	HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error)
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
-	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	RevokeAllPersonInferenceConsents(ctx context.Context, actor string) (int64, error)
-	GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*store.ProviderConsentStatus, error)
+	GetPersonInferenceConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error)
 	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
 	GetPersonInferenceCheck(ctx context.Context, fingerprint string) (*store.PersonInferenceCheck, error)
 	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
-	ListPersonSweepRuns(ctx context.Context, filter peoplesweep.RunFilter) ([]peoplesweep.RunSummary, error)
-	ListPersonSweepAttempts(ctx context.Context, filter peoplesweep.AttemptFilter) ([]peoplesweep.AttemptSummary, error)
 	EnsurePersonSemanticEmbeddingProfile(ctx context.Context, profile vector.SemanticPersonEmbeddingProfile) (bool, error)
 	ListPersonSemanticEmbeddingProfiles(ctx context.Context) ([]vector.SemanticPersonEmbeddingProfile, error)
-	GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
+	GrantPersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (*providerconsent.Record, bool, error)
 	RevokePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	RevokeAllPersonSemanticEmbeddingConsents(ctx context.Context, actor string) (int64, error)
-	GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*store.ProviderConsentStatus, error)
+	GetPersonSemanticEmbeddingConsentStatus(ctx context.Context, fingerprint string) (*providerconsent.Status, error)
 	HasActivePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint string) (bool, error)
 }
 
@@ -73,7 +78,8 @@ type personProviderCommandDeps struct {
 	openReadStore              func() (personProviderStore, func(), error)
 	newChecker                 func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error)
 	newCodexClient             func(peoplesweep.Config, personProviderSetupDeps) (personProviderCodexClient, error)
-	isDaemonSubprocess         func() bool
+	inDaemon                   func() bool
+	runningSweep               peoplesweep.Config
 	providerStoreOwnedByDaemon func(context.Context) (bool, error)
 	// daemonAliveForRestartNotice reports whether any daemon process in
 	// this machine's data dir is alive, regardless of API compatibility.
@@ -96,7 +102,8 @@ type personProviderStatusOutput struct {
 	Name                string                              `json:"name,omitempty"`
 	Profile             peoplesweep.ProviderProfile         `json:"profile"`
 	Check               *store.PersonInferenceCheck         `json:"check,omitzero"`
-	Consent             store.ProviderConsentStatus         `json:"consent"`
+	Consent             providerconsent.Status              `json:"consent"`
+	CommitmentsConsent  *bool                               `json:"commitments_consent_active,omitempty"`
 	StaleProgramCheck   bool                                `json:"stale_program_check,omitzero"`
 	StaleProgramConsent bool                                `json:"stale_program_consent,omitzero"`
 	CodexIsolation      *personProviderCodexIsolationStatus `json:"codex_isolation,omitzero"`
@@ -170,7 +177,7 @@ type personProviderRevokeFingerprintOutput struct {
 
 type personSemanticProviderStatusOutput struct {
 	Profile vector.SemanticPersonEmbeddingProfile `json:"profile"`
-	Consent store.ProviderConsentStatus           `json:"consent"`
+	Consent providerconsent.Status                `json:"consent"`
 }
 
 type personSemanticProviderStatusesOutput struct {
@@ -223,6 +230,14 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			}
 			deps.openStore = func() (personProviderStore, func(), error) {
 				return openWritableStoreAndInitForInvocation(ctx, state)
+			}
+			if request := sourceRequestIn(ctx); request != nil {
+				deps.inDaemon = func() bool { return true }
+				deps.runningSweep = request.runningSweep
+				deps.lookupEnv = request.lookup
+				deps.setup.lookupEnv = request.lookup
+				deps.openStore = func() (personProviderStore, func(), error) { return requestStore(ctx) }
+				deps.openReadStore = deps.openStore
 			}
 			deps.setup.openCredentialStore = func() (peoplesweep.CredentialStore, error) {
 				if currentCfg == nil {
@@ -294,7 +309,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 				config,
 				st,
 				registry,
-				peoplesweep.NewCredentialResolver(credentialStore, os.LookupEnv),
+				peoplesweep.NewCredentialResolver(credentialStore, setup.lookupEnv),
 				peoplesweep.WithSharedOffer(setup.sharedOffer),
 			)
 		},
@@ -325,7 +340,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			}
 			return codex, nil
 		},
-		isDaemonSubprocess: isDaemonCLISubprocess,
+		inDaemon: func() bool { return false },
 		providerStoreOwnedByDaemon: func(ctx context.Context) (bool, error) {
 			state := invocationFromContext(ctx)
 			if IsRemoteMode(state) {
@@ -409,6 +424,21 @@ func newPersonProviderCommand(deps personProviderCommandDeps) *cobra.Command {
 	return provider
 }
 
+// structuredJSONUsage is the --json help shared by the people maintenance commands.
+const structuredJSONUsage = "Output structured JSON"
+
+// forwardPersonProvider sends a command to the daemon unless this process is
+// already the daemon's.
+func forwardPersonProvider(deps personProviderCommandDeps) func(*cobra.Command, []string) (bool, error) {
+	return func(command *cobra.Command, args []string) (bool, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		if deps.inDaemon() {
+			return false, nil
+		}
+		return true, deps.proxy(command, args, nil)
+	}
+}
+
 func newPersonProviderReverifyCommand(deps personProviderCommandDeps) *cobra.Command {
 	var confirmed bool
 	var jsonOutput bool
@@ -418,7 +448,7 @@ func newPersonProviderReverifyCommand(deps personProviderCommandDeps) *cobra.Com
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
 			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				return deps.proxy(command, args, nil)
 			}
 			runDeps := deps
@@ -456,91 +486,79 @@ func optionalPersonProviderNameArgs(command *cobra.Command, args []string) error
 
 func newPersonProviderStatusCommand(deps personProviderCommandDeps) *cobra.Command {
 	var all bool
-	var jsonOutput bool
 	var semanticEmbeddings bool
 	command := &cobra.Command{
 		Use:   "status [name]",
 		Short: "Show the exact people inference policy and consent state",
 		Args:  optionalPersonProviderNameArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			runDeps := deps
-			if len(args) == 1 {
-				if all || semanticEmbeddings {
-					return errors.New("a named people provider cannot be combined with --all or --semantic-embeddings")
-				}
-				var err error
-				runDeps, err = personProviderDepsForName(deps, args[0])
-				if err != nil {
-					return err
-				}
-			}
-			return runPersonProviderStatus(command, runDeps, all, jsonOutput, semanticEmbeddings)
-		},
 	}
+	clioutput.BindView(command, func(command *cobra.Command, args []string) (clioutput.View, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		runDeps := deps
+		if len(args) == 1 {
+			if all || semanticEmbeddings {
+				return clioutput.View{}, errors.New("a named people provider cannot be combined with --all or --semantic-embeddings")
+			}
+			var err error
+			runDeps, err = personProviderDepsForName(deps, args[0])
+			if err != nil {
+				return clioutput.View{}, err
+			}
+		}
+		return runPersonProviderStatus(command, runDeps, all, semanticEmbeddings)
+	})
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, forwardPersonProvider(deps))
 	command.Flags().BoolVar(&all, "all", false, "Show every stored provider policy and consent state")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
 	return command
 }
 
 func newPersonProviderListCommand(deps personProviderCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "list",
 		Short: "List named people inference provider profiles",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			return runPersonProviderList(command, deps, jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personProviderListOutput, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		return listPersonProviders(deps), nil
+	}, clioutput.WriteCompactJSON, writePersonProviderList)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, forwardPersonProvider(deps))
 	return command
 }
 
 func newPersonProviderUseCommand(deps personProviderCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "use <name>",
 		Short: "Select an exactly checked people inference provider profile",
 		Args:  exactPersonProviderNameArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			return runPersonProviderUse(command, deps, args[0], jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personProviderUseOutput, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		return runPersonProviderUse(command, deps, args[0])
+	}, clioutput.WriteCompactJSON, writePersonProviderUse)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
 	return command
 }
 
 func newPersonProviderRemoveCommand(deps personProviderCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "remove <name>",
 		Short: "Remove a named people inference provider profile",
 		Args:  exactPersonProviderNameArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			return runPersonProviderRemove(command, deps, args[0], jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personProviderRemoval, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		return runPersonProviderRemove(command, deps, args[0])
+	}, writePersonProviderRemovalJSON, writePersonProviderRemoval)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
 	return command
 }
 
-func runPersonProviderList(
-	command *cobra.Command,
-	deps personProviderCommandDeps,
-	jsonOutput bool,
-) error {
+func listPersonProviders(deps personProviderCommandDeps) personProviderListOutput {
 	configured := deps.config()
 	names := make([]string, 0, len(configured.Providers))
 	for name := range configured.Providers {
@@ -557,15 +575,16 @@ func runPersonProviderList(
 			CredentialEnv: provider.CredentialEnv,
 		})
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
-	}
+	return output
+}
+
+func writePersonProviderList(w io.Writer, output personProviderListOutput) error {
 	for _, item := range output.Profiles {
 		selected := ""
 		if item.Active {
 			selected = " (active)"
 		}
-		_, _ = fmt.Fprintf(command.OutOrStdout(), "%s%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(w, "%s%s\t%s\t%s\t%s\n",
 			item.Name, selected, item.Protocol, item.Endpoint, item.Model)
 	}
 	return nil
@@ -604,7 +623,7 @@ func personProviderMutationScope(
 	ctx context.Context,
 	deps personProviderCommandDeps,
 ) (directStore bool, daemonRunning bool, err error) {
-	if deps.isDaemonSubprocess != nil && deps.isDaemonSubprocess() {
+	if deps.inDaemon != nil && deps.inDaemon() {
 		return true, true, nil
 	}
 	if deps.providerStoreOwnedByDaemon == nil {
@@ -807,6 +826,11 @@ func revokePersonProviderSetConsent(
 		_, revokeErr := st.RevokePersonInferenceConsent(
 			command.Context(), fingerprint, personProviderConsentActor,
 		)
+		if revokeErr == nil {
+			_, revokeErr = st.RevokePersonCommitmentConsent(
+				command.Context(), fingerprint, personProviderConsentActor,
+			)
+		}
 		cleanup()
 		return revokeErr
 	}
@@ -833,64 +857,64 @@ func runPersonProviderUse(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	name string,
-	jsonOutput bool,
-) error {
+) (personProviderUseOutput, error) {
 	if err := rejectRemotePersonProviderMutation(deps, "use"); err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	if deps.readConfigFile == nil || deps.editConfigTables == nil {
-		return errors.New("people provider config editing is unavailable")
+		return personProviderUseOutput{}, errors.New("people provider config editing is unavailable")
 	}
 	before, err := deps.readConfigFile()
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	configured, err := personProviderConfigFromSnapshot(deps, before)
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	selected, err := selectPersonProviderConfig(configured, name)
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	selected.Enabled = true
 	profile, err := selected.Profile()
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	if deps.openReadStore == nil {
-		return errors.New("people provider check store is unavailable")
+		return personProviderUseOutput{}, errors.New("people provider check store is unavailable")
 	}
 	st, cleanup, err := deps.openReadStore()
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	defer cleanup()
 	checked, err := st.HasSuccessfulPersonInferenceCheck(command.Context(), profile.Fingerprint)
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	if !checked {
-		return fmt.Errorf("people provider profile %q requires an exact successful check before selection", name)
+		return personProviderUseOutput{}, fmt.Errorf("people provider profile %q requires an exact successful check before selection", name)
 	}
 	// Resolve daemon ownership before mutating config so a failed runtime
 	// probe cannot strand a published selection without its restart advice.
 	_, daemonRunning, err := personProviderMutationScope(command.Context(), deps)
 	if err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
 	if _, err := deps.editConfigTables(before.ETag, planPersonProviderUseEdits(name)); err != nil {
-		return err
+		return personProviderUseOutput{}, err
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderUseOutput{
-			Name: name, Fingerprint: profile.Fingerprint, Enabled: true,
-			DaemonRestartRequired: daemonRunning,
-		}, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(), "Selected people provider profile %q.\n", name)
-	if daemonRunning {
-		writePersonProviderDaemonRestartNotice(command.OutOrStdout())
+	return personProviderUseOutput{
+		Name: name, Fingerprint: profile.Fingerprint, Enabled: true,
+		DaemonRestartRequired: daemonRunning,
+	}, nil
+}
+
+func writePersonProviderUse(w io.Writer, output personProviderUseOutput) error {
+	_, _ = fmt.Fprintf(w, "Selected people provider profile %q.\n", output.Name)
+	if output.DaemonRestartRequired {
+		writePersonProviderDaemonRestartNotice(w)
 	}
 	return nil
 }
@@ -907,201 +931,100 @@ func runPersonProviderRemove(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	name string,
-	jsonOutput bool,
-) error {
+) (personProviderRemoval, error) {
 	if err := rejectRemotePersonProviderMutation(deps, "remove"); err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	if err := peoplesweep.ValidateProviderProfileName(name); err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	if deps.readConfigFile == nil {
-		return errors.New("people provider config editing is unavailable")
+		return personProviderRemoval{}, errors.New("people provider config editing is unavailable")
 	}
 	before, err := deps.readConfigFile()
 	if err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	configured, err := personProviderConfigFromSnapshot(deps, before)
 	if err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	provider, exists := configured.Providers[name]
 	directStore, daemonRunning, err := personProviderMutationScope(command.Context(), deps)
 	if err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	if !directStore {
 		if deps.removeWithDaemon == nil {
-			return errors.New("people provider daemon removal is unavailable")
+			return personProviderRemoval{}, errors.New("people provider daemon removal is unavailable")
 		}
 		if err := deps.removeWithDaemon(command.Context(), name, before.ETag); err != nil {
-			return err
+			return personProviderRemoval{}, err
 		}
 		if !exists {
-			return writeUnconfiguredPersonProviderKeyRemoved(command, name, jsonOutput)
+			return personProviderRemoval{Name: name, Removed: true, unconfigured: true}, nil
 		}
-		return writePersonProviderRemoved(command, name, true, jsonOutput)
+		return personProviderRemoval{Name: name, Removed: true, DaemonRestartRequired: true}, nil
 	}
-	if !exists {
-		// Revoking every saved policy that used the key also covers a running
-		// one, so this needs no running-policy fingerprint.
-		return removeUnconfiguredPersonProviderKey(command, deps, name, jsonOutput)
-	}
-	if daemonRunning {
-		return errors.New("cannot identify the running people provider policy; stop the daemon before removing a profile")
-	}
-	if deps.editConfigTables == nil || deps.restoreConfigFile == nil {
-		return errors.New("people provider config editing is unavailable")
-	}
-	active := configured.Provider.Name == name
-	if active && configured.Enabled {
-		return fmt.Errorf("cannot remove active people provider profile %q while people sweep is enabled", name)
-	}
-	profileConfig := configured
-	profileConfig.Enabled = true
-	profileConfig.Provider = peoplesweep.ProviderSelection{Name: name}
-	profile, err := profileConfig.Profile()
-	if err != nil {
-		return err
-	}
-	edits := make([]config.TableEdit, 0, 2)
-	if active {
-		names := make([]string, 0, len(configured.Providers)-1)
-		for candidate := range configured.Providers {
-			if candidate != name {
-				names = append(names, candidate)
-			}
-		}
-		slices.Sort(names)
-		if len(names) == 0 {
-			return errors.New("cannot remove the only configured people provider profile")
-		}
-		edits = append(edits, config.TableEdit{
-			Path: []string{"people", "sweep"}, Values: map[string]any{"provider": names[0]},
-		})
-	}
-	edits = append(edits, config.TableEdit{
-		Path: []string{"people", "sweep", "providers", name}, Remove: true,
-	})
-	if err := config.ValidateConfigTableEdits(before, edits); err != nil {
-		return err
+	if exists && daemonRunning {
+		return personProviderRemoval{}, errors.New("cannot identify the running people provider policy; stop the daemon before removing a profile")
 	}
 	var credentials peoplesweep.CredentialStore
-	var credentialRevision string
-	if provider.Credential == peoplesweep.CredentialStored {
+	if !exists || provider.Credential == peoplesweep.CredentialStored {
 		credentials, err = deps.setup.resolveCredentialStore()
 		if err != nil {
-			return err
-		}
-		var present bool
-		credentialRevision, present, err = credentials.Revision(name, provider.Endpoint)
-		if err == nil && !present {
-			err = fmt.Errorf("%w for profile %q", peoplesweep.ErrCredentialNotFound, name)
-		}
-		if err != nil {
-			return fmt.Errorf("preflight stored people provider credential deletion: %w", err)
+			return personProviderRemoval{}, err
 		}
 	}
-	after, err := deps.editConfigTables(before.ETag, edits)
+	saved, err := config.LoadConfigFile(before, "")
 	if err != nil {
-		if errors.Is(err, config.ErrConfigChanged) {
-			return errors.Join(err, restoreRemovedPersonProviderConfig(deps, after, before))
-		}
-		return err
+		return personProviderRemoval{}, err
 	}
-	rollback := func(cause error) error {
-		return errors.Join(cause, restoreRemovedPersonProviderConfig(deps, after, before))
-	}
-
-	st, cleanup, openErr := deps.openStore()
-	if openErr != nil {
-		return rollback(openErr)
-	}
-	defer cleanup()
-	if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, profile.Fingerprint); err != nil {
-		return rollback(err)
-	}
-	if provider.Credential == peoplesweep.CredentialStored {
-		if _, err := credentials.DeleteIfRevision(name, credentialRevision); err != nil {
-			restoreErr := restoreRemovedPersonProviderConfig(deps, after, before)
-			return errors.Join(err, restoreErr,
-				errors.New("exact people provider consent remains revoked"))
-		}
-	}
-	return writePersonProviderRemoved(command, name, false, jsonOutput)
-}
-
-// removeUnconfiguredPersonProviderKey deletes a stored key left behind when
-// its profile was removed from the config by other means. Nothing else can
-// delete it, and it would block adding a profile with the same name.
-func removeUnconfiguredPersonProviderKey(
-	command *cobra.Command, deps personProviderCommandDeps, name string, jsonOutput bool,
-) error {
-	credentials, err := deps.setup.resolveCredentialStore()
-	if err != nil {
-		return err
-	}
+	// No daemon runs a policy here.
+	saved.People.Sweep = peoplesweep.Config{}
 	st, cleanup, err := deps.openStore()
 	if err != nil {
-		return err
+		return personProviderRemoval{}, err
 	}
 	defer cleanup()
-	err = personenrollment.RemoveUnconfiguredKey(command.Context(), personenrollment.UnconfiguredKeyRemoval{
-		Name: name, Actor: personProviderConsentActor, Store: st, Credentials: credentials,
-		Unconfigured: func() (bool, error) {
-			current, err := deps.readConfigFile()
-			if err != nil {
-				return false, err
-			}
-			configured, err := personProviderConfigFromSnapshot(deps, current)
-			if err != nil {
-				return false, err
-			}
-			_, exists := configured.Providers[name]
-			return !exists, nil
-		},
-	})
-	if errors.Is(err, personenrollment.ErrProfileMissing) {
-		return fmt.Errorf("people provider profile %q is not configured", name)
+	_, err = personenrollment.NewService(saved, st, personProviderConsentActor).
+		RemoveProfile(command.Context(), before.ETag, name, credentials)
+	switch {
+	case errors.Is(err, personenrollment.ErrProfileMissing):
+		return personProviderRemoval{}, fmt.Errorf("people provider profile %q is not configured", name)
+	case errors.Is(err, personenrollment.ErrProfileActive):
+		return personProviderRemoval{}, fmt.Errorf("cannot remove active people provider profile %q while people sweep is enabled", name)
+	case errors.Is(err, personenrollment.ErrOnlyProfile):
+		return personProviderRemoval{}, errors.New("cannot remove the only configured people provider profile")
+	case err != nil && !exists:
+		return personProviderRemoval{}, fmt.Errorf("delete stored key of unconfigured people provider profile %q: %w", name, err)
+	case err != nil:
+		return personProviderRemoval{}, err
 	}
-	if err != nil {
-		return fmt.Errorf("delete stored key of unconfigured people provider profile %q: %w", name, err)
-	}
-	return writeUnconfiguredPersonProviderKeyRemoved(command, name, jsonOutput)
+	return personProviderRemoval{Name: name, Removed: true, unconfigured: !exists}, nil
 }
 
-func writeUnconfiguredPersonProviderKeyRemoved(command *cobra.Command, name string, jsonOutput bool) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderRemoveOutput{
-			Name: name, Removed: true,
-		}, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(),
-		"Deleted the stored key of unconfigured people provider profile %q and revoked consent for policies that used it.\n",
-		name)
-	return nil
+// personProviderRemoval also records whether only a leftover stored key was removed.
+type personProviderRemoval struct {
+	personProviderRemoveOutput
+
+	unconfigured bool
 }
 
-func writePersonProviderRemoved(command *cobra.Command, name string, daemonRunning, jsonOutput bool) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderRemoveOutput{
-			Name: name, Removed: true, DaemonRestartRequired: daemonRunning,
-		}, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(), "Removed people provider profile %q; audit history was retained.\n", name)
-	if daemonRunning {
-		writePersonProviderDaemonRestartNotice(command.OutOrStdout())
-	}
-	return nil
+func writePersonProviderRemovalJSON(w io.Writer, removal personProviderRemoval) error {
+	return clioutput.WriteCompactJSON(w, removal.personProviderRemoveOutput)
 }
 
-func restoreRemovedPersonProviderConfig(
-	deps personProviderCommandDeps,
-	after, before config.ConfigFile,
-) error {
-	if _, err := deps.restoreConfigFile(after, before); err != nil {
-		return fmt.Errorf("restore removed people provider config: %w", err)
+func writePersonProviderRemoval(w io.Writer, removal personProviderRemoval) error {
+	if removal.unconfigured {
+		_, _ = fmt.Fprintf(w,
+			"Deleted the stored key of unconfigured people provider profile %q and revoked consent for policies that used it.\n",
+			removal.Name)
+		return nil
+	}
+	_, _ = fmt.Fprintf(w, "Removed people provider profile %q; audit history was retained.\n", removal.Name)
+	if removal.DaemonRestartRequired {
+		writePersonProviderDaemonRestartNotice(w)
 	}
 	return nil
 }
@@ -1143,14 +1066,17 @@ func removePersonProviderWithDaemon(ctx context.Context, name, ifMatch string) e
 func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Command {
 	var confirmed bool
 	var jsonOutput bool
-	var semanticEmbeddings bool
+	var semanticEmbeddings, commitments bool
 	command := &cobra.Command{
 		Use:   "consent [name]",
 		Short: "Consent to the exact people inference policy",
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if commitments && semanticEmbeddings {
+				return errors.New("--commitments and --semantic-embeddings select different grants")
+			}
 			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
+			if !deps.inDaemon() {
 				return deps.proxy(command, args, nil)
 			}
 			runDeps := deps
@@ -1164,6 +1090,9 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 					return err
 				}
 			}
+			if commitments {
+				return runPersonCommitmentConsent(command, runDeps, confirmed, jsonOutput)
+			}
 			return runPersonProviderConsent(command, runDeps, confirmed, jsonOutput, semanticEmbeddings)
 		},
 	}
@@ -1171,13 +1100,56 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
+	command.Flags().BoolVar(&commitments, "commitments", false, "Review consent to scan both people's messages for promises")
 	return command
+}
+
+func runPersonCommitmentConsent(command *cobra.Command, deps personProviderCommandDeps, confirmed, jsonOutput bool) error {
+	cfg := deps.config()
+	profile, err := cfg.Profile()
+	if err != nil {
+		return err
+	}
+	if !profile.AllowSensitive || !slices.Contains(profile.AllowedSources, peoplesweep.SourceConversationText) {
+		return errors.New("commitment extraction requires allowing sensitive conversation text in the provider profile")
+	}
+	if !confirmed || !jsonOutput {
+		w := command.OutOrStdout()
+		printPersonProviderPolicyBase(w, profile)
+		if _, err := fmt.Fprintf(w, "Reading promises sends the text of recent messages between you and each person you track: one-to-one chats, email you sent to one person, and email they sent to you. Both sides' words are sent, up to %d bytes per request. Quoted history is removed from email; chat messages are sent as stored. This grant covers reading promises only.\n", cfg.Commitments.MaxBytes); err != nil {
+			return fmt.Errorf("write commitment policy disclosure: %w", err)
+		}
+	}
+	if !confirmed {
+		return errors.New("commitment consent requires --yes after reviewing the provider disclosure")
+	}
+	st, cleanup, err := deps.openStore()
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if _, err := st.EnsurePersonInferenceProfile(command.Context(), profile); err != nil {
+		return err
+	}
+	if _, _, err := st.GrantPersonCommitmentConsent(command.Context(), profile.Fingerprint, personProviderConsentActor); err != nil {
+		return err
+	}
+	if jsonOutput {
+		output, err := personProviderStatusFor(command.Context(), st, profile)
+		if err != nil {
+			return err
+		}
+		return clioutput.WriteCompactJSON(command.OutOrStdout(), output)
+	}
+	if _, err := fmt.Fprintln(command.OutOrStdout(), "Commitment consent active."); err != nil {
+		return fmt.Errorf("write commitment consent active: %w", err)
+	}
+	return nil
 }
 
 func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Command {
 	var all bool
-	var jsonOutput bool
-	var semanticEmbeddings bool
+	var semanticEmbeddings, commitments bool
 	var ifFingerprint string
 	var fingerprint string
 	command := &cobra.Command{
@@ -1185,62 +1157,69 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 		Short:   "Revoke consent for the exact people inference policy",
 		Args:    optionalPersonProviderNameArgs,
 		PreRunE: refuseBlankFlags("fingerprint", personProviderIfFingerprintFlag),
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			if fingerprint != "" {
-				if err := validatePersonProviderFingerprint(fingerprint); err != nil {
-					return err
-				}
-				if len(args) != 1 || all || semanticEmbeddings {
-					return errors.New("--fingerprint requires one named people provider revoke")
-				}
+	}
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personProviderRevocation, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		runDeps := deps
+		if len(args) == 1 {
+			if all || semanticEmbeddings {
+				return personProviderRevocation{}, errors.New("a named people provider cannot be combined with --all or --semantic-embeddings")
+			}
+			var err error
+			runDeps, err = personProviderDepsForName(deps, args[0])
+			if err != nil {
+				return personProviderRevocation{}, err
 			}
 			if ifFingerprint != "" {
-				if err := validatePersonProviderFingerprint(ifFingerprint); err != nil {
-					return err
+				guarded := runDeps.config()
+				guarded.Enabled = true
+				profile, profileErr := guarded.Profile()
+				if profileErr != nil {
+					return personProviderRevocation{}, profileErr
 				}
-				if len(args) != 1 || all || semanticEmbeddings {
-					return errors.New("--if-fingerprint requires one named people provider revoke")
-				}
-			}
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			runDeps := deps
-			if len(args) == 1 {
-				if all || semanticEmbeddings {
-					return errors.New("a named people provider cannot be combined with --all or --semantic-embeddings")
-				}
-				var err error
-				runDeps, err = personProviderDepsForName(deps, args[0])
-				if err != nil {
-					return err
-				}
-				if ifFingerprint != "" {
-					guarded := runDeps.config()
-					guarded.Enabled = true
-					profile, profileErr := guarded.Profile()
-					if profileErr != nil {
-						return profileErr
-					}
-					if profile.Fingerprint != ifFingerprint {
-						return errors.New("people provider profile changed since removal began")
-					}
-				}
-				if fingerprint != "" {
-					return runPersonProviderRevokeFingerprint(command, runDeps, fingerprint, jsonOutput)
+				if profile.Fingerprint != ifFingerprint {
+					return personProviderRevocation{}, errors.New("people provider profile changed since removal began")
 				}
 			}
 			if fingerprint != "" {
-				return errors.New("--fingerprint requires one named people provider revoke")
+				return runPersonProviderRevokeFingerprint(command, runDeps, fingerprint)
 			}
-			return runPersonProviderRevoke(command, runDeps, all, jsonOutput, semanticEmbeddings, ifFingerprint != "")
-		},
-	}
+		}
+		if fingerprint != "" {
+			return personProviderRevocation{}, errors.New("--fingerprint requires one named people provider revoke")
+		}
+		if commitments {
+			return runPersonCommitmentRevoke(command, runDeps)
+		}
+		return runPersonProviderRevoke(command, runDeps, all, semanticEmbeddings, ifFingerprint != "")
+	}, writePersonProviderRevocationJSON, writePersonProviderRevocation)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		if commitments && (all || semanticEmbeddings || fingerprint != "" || ifFingerprint != "") {
+			return false, errors.New("--commitments selects one provider's commitment grant and cannot be combined with other revoke selectors")
+		}
+		if fingerprint != "" {
+			if err := validatePersonProviderFingerprint(fingerprint); err != nil {
+				return false, err
+			}
+			if len(args) != 1 || all || semanticEmbeddings {
+				return false, errors.New("--fingerprint requires one named people provider revoke")
+			}
+		}
+		if ifFingerprint != "" {
+			if err := validatePersonProviderFingerprint(ifFingerprint); err != nil {
+				return false, err
+			}
+			if len(args) != 1 || all || semanticEmbeddings {
+				return false, errors.New("--if-fingerprint requires one named people provider revoke")
+			}
+		}
+		return forwardPersonProvider(deps)(command, args)
+	})
 	command.Flags().BoolVar(&all, "all", false, "Revoke consent for every stored provider policy")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
+	command.Flags().BoolVar(&commitments, "commitments", false, "Revoke consent to scan both people's messages for promises")
 	command.Flags().StringVar(&ifFingerprint, personProviderIfFingerprintFlag, "",
 		"Require an exact provider fingerprint")
 	_ = command.Flags().MarkHidden(personProviderIfFingerprintFlag)
@@ -1263,91 +1242,84 @@ func validatePersonProviderFingerprint(fingerprint string) error {
 func newPersonProviderHistoryCommand(deps personProviderCommandDeps) *cobra.Command {
 	var personID int64
 	var limit int
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "history [name]",
 		Short: "Show redacted sweep history for an optional provider profile",
 		Args:  optionalPersonProviderNameArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, args, nil)
-			}
-			if limit < 1 || limit > maxPersonSweepHistoryLimit {
-				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
-			}
-			fingerprint := ""
-			if len(args) == 1 {
-				selected, err := selectPersonProviderConfig(deps.config(), args[0])
-				if err != nil {
-					return err
-				}
-				selected.Enabled = true
-				profile, err := selected.Profile()
-				if err != nil {
-					return err
-				}
-				fingerprint = profile.Fingerprint
-			}
-			st, cleanup, err := deps.openStore()
-			if err != nil {
-				return err
-			}
-			defer cleanup()
-			runs, err := st.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{
-				PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
-			})
-			if err != nil {
-				return err
-			}
-			attempts, err := st.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{
-				PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
-			})
-			if err != nil {
-				return err
-			}
-			return writePersonSweepHistory(command.OutOrStdout(), safePersonSweepHistory(runs, attempts), jsonOutput)
-		},
 	}
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personSweepHistoryOutput, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		if limit < 1 || limit > maxPersonSweepHistoryLimit {
+			return personSweepHistoryOutput{}, fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
+		}
+		fingerprint := ""
+		if len(args) == 1 {
+			selected, err := selectPersonProviderConfig(deps.config(), args[0])
+			if err != nil {
+				return personSweepHistoryOutput{}, err
+			}
+			selected.Enabled = true
+			profile, err := selected.Profile()
+			if err != nil {
+				return personSweepHistoryOutput{}, err
+			}
+			fingerprint = profile.Fingerprint
+		}
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return personSweepHistoryOutput{}, err
+		}
+		defer cleanup()
+		work := sweep.New(st)
+		runs, err := work.ListPersonSweepRuns(command.Context(), peoplesweep.RunFilter{
+			PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
+		})
+		if err != nil {
+			return personSweepHistoryOutput{}, err
+		}
+		attempts, err := work.ListPersonSweepAttempts(command.Context(), peoplesweep.AttemptFilter{
+			PersonID: personID, ProviderFingerprint: fingerprint, Limit: limit,
+		})
+		if err != nil {
+			return personSweepHistoryOutput{}, err
+		}
+		return safePersonSweepHistory(runs, attempts), nil
+	}, clioutput.WriteCompactJSON, writePersonSweepHistory)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, forwardPersonProvider(deps))
 	command.Flags().Int64Var(&personID, "person", 0, "Filter by durable person ID")
 	command.Flags().IntVar(&limit, "limit", 20, "Maximum runs and attempts")
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	return command
 }
 
 func newPersonProviderCheckCommand(deps personProviderCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	var ifFingerprint string
 	command := &cobra.Command{
 		Use:   "check [name]",
 		Short: "Run a fixed synthetic request through the people inference provider",
 		Args:  optionalPersonProviderNameArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			if !deps.isDaemonSubprocess() {
-				if deps.providerStoreOwnedByDaemon != nil {
-					owned, err := deps.providerStoreOwnedByDaemon(command.Context())
-					if err != nil {
-						return err
-					}
-					if !owned {
-						name := ""
-						if len(args) == 1 {
-							name = args[0]
-						}
-						return runPersonProviderCheck(command, deps, name, ifFingerprint, jsonOutput)
-					}
-				}
-				return deps.proxy(command, args, nil)
-			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
-			}
-			return runPersonProviderCheck(command, deps, name, ifFingerprint, jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (personProviderCheckOutput, error) {
+		name := ""
+		if len(args) == 1 {
+			name = args[0]
+		}
+		return runPersonProviderCheck(command, personProviderDepsForContext(command.Context(), deps), name, ifFingerprint)
+	}, clioutput.WriteCompactJSON, writePersonProviderCheckOutput)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		if deps.inDaemon() {
+			return false, nil
+		}
+		if deps.providerStoreOwnedByDaemon != nil {
+			owned, err := deps.providerStoreOwnedByDaemon(command.Context())
+			if err != nil || !owned {
+				return false, err
+			}
+		}
+		return true, deps.proxy(command, args, nil)
+	})
 	command.Flags().StringVar(&ifFingerprint, personProviderIfFingerprintFlag, "",
 		"Require an exact provider fingerprint")
 	_ = command.Flags().MarkHidden(personProviderIfFingerprintFlag)
@@ -1370,17 +1342,16 @@ func newPersonProviderLoginCommand(deps personProviderCommandDeps) *cobra.Comman
 }
 
 func newPersonProviderModelsCommand(deps personProviderCommandDeps) *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "models",
 		Short: "List Codex models and reasoning efforts",
 		Args:  cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			deps := personProviderDepsForContext(command.Context(), deps)
-			return runPersonProviderModels(command, deps, jsonOutput)
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (personProviderModelsOutput, error) {
+		deps := personProviderDepsForContext(command.Context(), deps)
+		return runPersonProviderModels(command, deps)
+	}, clioutput.WriteCompactJSON, writePersonProviderModels)
+	command.Flags().Lookup(flagJSON).Usage = structuredJSONUsage
 	return command
 }
 
@@ -1388,18 +1359,17 @@ func runPersonProviderStatus(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	all bool,
-	jsonOutput bool,
 	semanticEmbeddings bool,
-) error {
+) (clioutput.View, error) {
 	if semanticEmbeddings {
-		return runPersonSemanticProviderStatus(command, deps, all, jsonOutput)
+		return runPersonSemanticProviderStatus(command, deps, all)
 	}
 	var codexIsolation *personProviderCodexIsolationStatus
 	var profileName string
 	if !all {
 		name, provider, err := deps.config().ActiveProviderConfig()
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
 		profileName = name
 		if provider.Protocol == peoplesweep.ProtocolCodexAppServer {
@@ -1407,7 +1377,7 @@ func runPersonProviderStatus(
 			_, err := currentPersonProviderCodexClient(deps)
 			if err != nil {
 				if !errors.Is(err, peoplesweep.ErrCodexIsolationUnreleased) {
-					return err
+					return clioutput.View{}, err
 				}
 				codexIsolation = &personProviderCodexIsolationStatus{
 					ExecutionBoundary: boundary,
@@ -1423,27 +1393,30 @@ func runPersonProviderStatus(
 	if all {
 		st, cleanup, err := deps.openStore()
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
 		defer cleanup()
 		profiles, err := st.ListPersonInferenceProfiles(command.Context())
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
 		statuses, err := personProviderStatuses(command.Context(), st, profiles)
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
-		return writePersonProviderStatuses(command.OutOrStdout(), statuses, jsonOutput)
+		return clioutput.View{
+			JSON: personProviderStatusesOutput{Profiles: statuses},
+			Text: func(w io.Writer) error { return writePersonProviderStatuses(w, statuses) },
+		}, nil
 	}
 	profile, st, cleanup, err := openPersonProviderProfile(deps)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
 	}
 	defer cleanup()
 	output, err := personProviderStatusFor(command.Context(), st, profile)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
 	}
 	output.Name = profileName
 	output.CodexIsolation = codexIsolation
@@ -1451,9 +1424,12 @@ func runPersonProviderStatus(
 		command.Context(), st, profile, output,
 	)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
 	}
-	return writePersonProviderStatus(command.OutOrStdout(), output, jsonOutput)
+	return clioutput.View{
+		JSON: output,
+		Text: func(w io.Writer) error { return writePersonProviderStatus(w, output) },
+	}, nil
 }
 
 func grantPersonProviderConsent(ctx context.Context, st personProviderStore, selected peoplesweep.Config, profile peoplesweep.ProviderProfile, setup personProviderSetupDeps) error {
@@ -1499,160 +1475,196 @@ func runPersonProviderConsent(
 		if err != nil {
 			return err
 		}
-		return writePersonProviderStatus(command.OutOrStdout(), output, true)
+		return clioutput.WriteCompactJSON(command.OutOrStdout(), output)
 	}
 	printPersonProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent: active (%s)\n", profile.Fingerprint)
 	return nil
 }
 
+// personProviderRevocation is a finished revocation. jsonErr records a failed
+// read of the new state, which only --json reports: the revocation itself succeeded.
+type personProviderRevocation struct {
+	json    any
+	jsonErr error
+	text    string
+}
+
+func writePersonProviderRevocationJSON(w io.Writer, revocation personProviderRevocation) error {
+	if revocation.jsonErr != nil {
+		return revocation.jsonErr
+	}
+	return clioutput.WriteCompactJSON(w, revocation.json)
+}
+
+func writePersonProviderRevocation(w io.Writer, revocation personProviderRevocation) error {
+	_, err := io.WriteString(w, revocation.text)
+	return err
+}
+
 func runPersonProviderRevoke(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	all bool,
-	jsonOutput bool,
 	semanticEmbeddings bool,
 	invalidateCheck bool,
-) error {
+) (personProviderRevocation, error) {
 	if semanticEmbeddings {
-		return runPersonSemanticProviderRevoke(command, deps, all, jsonOutput)
+		return runPersonSemanticProviderRevoke(command, deps, all)
 	}
 	if all {
 		st, cleanup, err := deps.openStore()
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		defer cleanup()
 		revoked, err := st.RevokeAllPersonInferenceConsents(
 			command.Context(), personProviderConsentActor,
 		)
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		profiles, err := st.ListPersonInferenceProfiles(command.Context())
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		statuses, err := personProviderStatuses(command.Context(), st, profiles)
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
-		if jsonOutput {
-			return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderRevokeAllOutput{
-				Revoked: revoked, Profiles: statuses,
-			}, json.Deterministic(true))
-		}
-		_, _ = fmt.Fprintf(command.OutOrStdout(),
-			"Consent revoked for %d active people inference profile(s).\n", revoked)
-		return nil
+		return personProviderRevocation{
+			json: personProviderRevokeAllOutput{Revoked: revoked, Profiles: statuses},
+			text: fmt.Sprintf("Consent revoked for %d active people inference profile(s).\n", revoked),
+		}, nil
 	}
 	profile, st, cleanup, err := openPersonProviderProfile(deps)
 	if err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
 	defer cleanup()
-	fingerprints := []string{profile.Fingerprint}
-	if running := runningPeopleProviderFingerprint(deps.config().Provider.Name); running != "" && running != profile.Fingerprint {
-		fingerprints = append(fingerprints, running)
-	}
+	fingerprints := savedAndRunningFingerprints(deps, profile)
 	if invalidateCheck {
 		if err := peoplesweep.RevokeProviderAuthority(command.Context(), st, personProviderConsentActor, fingerprints...); err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 	} else {
 		for _, fingerprint := range fingerprints {
 			if _, err := st.RevokePersonInferenceConsent(command.Context(), fingerprint, personProviderConsentActor); err != nil {
-				return err
+				return personProviderRevocation{}, err
 			}
 		}
 	}
-	if jsonOutput {
-		output, err := personProviderStatusFor(command.Context(), st, profile)
-		if err != nil {
-			return err
-		}
-		return writePersonProviderStatus(command.OutOrStdout(), output, true)
-	}
+	var text strings.Builder
 	for _, fingerprint := range fingerprints {
-		_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent revoked for %s\n", fingerprint)
+		fmt.Fprintf(&text, "Consent revoked for %s\n", fingerprint)
 	}
-	return nil
+	output, err := personProviderStatusFor(command.Context(), st, profile)
+	return personProviderRevocation{json: output, jsonErr: err, text: text.String()}, nil
 }
 
-// runningPeopleProviderEnv carries the fingerprint and name of the people
-// provider the daemon is running, which can differ from the saved one.
-const runningPeopleProviderEnv = "MSGVAULT_DAEMON_PEOPLE_PROVIDER"
-
-// runningPeopleProviderFingerprint returns the fingerprint the daemon is using
-// for the named provider, or "" when it runs another provider or none.
-func runningPeopleProviderFingerprint(name string) string {
-	fingerprint, runningName, _ := strings.Cut(os.Getenv(runningPeopleProviderEnv), " ")
-	if runningName != name || validatePersonProviderFingerprint(fingerprint) != nil {
-		return ""
+func runPersonCommitmentRevoke(command *cobra.Command, deps personProviderCommandDeps) (personProviderRevocation, error) {
+	profile, st, cleanup, err := openPersonProviderProfile(deps)
+	if err != nil {
+		return personProviderRevocation{}, err
 	}
-	return fingerprint
+	defer cleanup()
+	var revoked bool
+	for _, fingerprint := range savedAndRunningFingerprints(deps, profile) {
+		changed, err := st.RevokePersonCommitmentConsent(command.Context(), fingerprint, personProviderConsentActor)
+		if err != nil {
+			return personProviderRevocation{}, err
+		}
+		revoked = revoked || changed
+	}
+	return personProviderRevocation{
+		json: map[string]any{"purpose": "people_commitments", "fingerprint": profile.Fingerprint, "revoked": revoked},
+		text: fmt.Sprintf("Commitment consent revoked (%s).\n", profile.Fingerprint),
+	}, nil
+}
+
+// savedAndRunningFingerprints covers the policy the daemon still runs when it
+// differs from the saved one, so a revocation stops both.
+func savedAndRunningFingerprints(deps personProviderCommandDeps, profile peoplesweep.ProviderProfile) []string {
+	fingerprints := []string{profile.Fingerprint}
+	if running := deps.runningSweep; running.Enabled && running.Provider.Name == deps.config().Provider.Name {
+		if active, err := running.Profile(); err == nil && active.Fingerprint != profile.Fingerprint {
+			fingerprints = append(fingerprints, active.Fingerprint)
+		}
+	}
+	return fingerprints
 }
 
 func runPersonProviderRevokeFingerprint(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	fingerprint string,
-	jsonOutput bool,
-) error {
+) (personProviderRevocation, error) {
 	st, cleanup, err := deps.openStore()
 	if err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
 	defer cleanup()
 	revoked, err := st.RevokePersonInferenceConsent(
 		command.Context(), fingerprint, personProviderConsentActor,
 	)
 	if err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderRevokeFingerprintOutput{
-			Fingerprint: fingerprint, Revoked: revoked,
-		}, json.Deterministic(true))
+	commitmentRevoked, err := st.RevokePersonCommitmentConsent(
+		command.Context(), fingerprint, personProviderConsentActor,
+	)
+	if err != nil {
+		return personProviderRevocation{}, err
 	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent revoked for %s\n", fingerprint)
-	return nil
+	return personProviderRevocation{
+		json: personProviderRevokeFingerprintOutput{Fingerprint: fingerprint, Revoked: revoked || commitmentRevoked},
+		text: fmt.Sprintf("Consent revoked for %s\n", fingerprint),
+	}, nil
 }
 
 func runPersonSemanticProviderStatus(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	all bool,
-	jsonOutput bool,
-) error {
+) (clioutput.View, error) {
 	if all {
 		st, cleanup, err := deps.openStore()
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
 		defer cleanup()
 		profiles, err := st.ListPersonSemanticEmbeddingProfiles(command.Context())
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
 		statuses, err := personSemanticProviderStatuses(command.Context(), st, profiles)
 		if err != nil {
-			return err
+			return clioutput.View{}, err
 		}
-		return writePersonSemanticProviderStatuses(command.OutOrStdout(), statuses, jsonOutput)
+		return clioutput.View{
+			JSON: personSemanticProviderStatusesOutput{Profiles: statuses},
+			Text: func(w io.Writer) error { return writePersonSemanticProviderStatuses(w, statuses) },
+		}, nil
 	}
 	profile, st, cleanup, err := openPersonSemanticProviderProfile(deps)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
 	}
 	defer cleanup()
 	status, err := st.GetPersonSemanticEmbeddingConsentStatus(
 		command.Context(), profile.Fingerprint,
 	)
 	if err != nil {
-		return err
+		return clioutput.View{}, err
 	}
-	return writePersonSemanticProviderStatus(command.OutOrStdout(), profile, status, jsonOutput)
+	if status == nil {
+		return clioutput.View{}, errPersonSemanticConsentEmpty
+	}
+	output := personSemanticProviderStatusOutput{Profile: profile, Consent: *status}
+	return clioutput.View{
+		JSON: output,
+		Text: func(w io.Writer) error { return writePersonSemanticProviderStatus(w, output) },
+	}, nil
 }
 
 func runPersonSemanticProviderConsent(
@@ -1687,7 +1699,10 @@ func runPersonSemanticProviderConsent(
 		return err
 	}
 	if jsonOutput {
-		return writePersonSemanticProviderStatus(command.OutOrStdout(), profile, status, true)
+		if status == nil {
+			return errPersonSemanticConsentEmpty
+		}
+		return clioutput.WriteCompactJSON(command.OutOrStdout(), personSemanticProviderStatusOutput{Profile: profile, Consent: *status})
 	}
 	printPersonSemanticProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent: active (%s)\n", profile.Fingerprint)
@@ -1704,51 +1719,46 @@ func runPersonSemanticProviderRevoke(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
 	all bool,
-	jsonOutput bool,
-) error {
+) (personProviderRevocation, error) {
 	if all {
 		st, cleanup, err := deps.openStore()
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		defer cleanup()
 		revoked, err := st.RevokeAllPersonSemanticEmbeddingConsents(
 			command.Context(), personProviderConsentActor,
 		)
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		profiles, err := st.ListPersonSemanticEmbeddingProfiles(command.Context())
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		statuses, err := personSemanticProviderStatuses(command.Context(), st, profiles)
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
-		if jsonOutput {
-			return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personSemanticProviderRevokeAllOutput{
-				Revoked: revoked, Profiles: statuses,
-			}, json.Deterministic(true))
-		}
-		_, _ = fmt.Fprintf(command.OutOrStdout(),
-			"Consent revoked for %d active semantic person embedding profile(s).\n", revoked)
-		return nil
+		return personProviderRevocation{
+			json: personSemanticProviderRevokeAllOutput{Revoked: revoked, Profiles: statuses},
+			text: fmt.Sprintf("Consent revoked for %d active semantic person embedding profile(s).\n", revoked),
+		}, nil
 	}
 	profile, st, cleanup, err := openPersonSemanticProviderProfile(deps)
 	if err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
 	defer cleanup()
 	if sharesLocalPersonConsent(profile) {
 		profiles, err := st.ListPersonSemanticEmbeddingProfiles(command.Context())
 		if err != nil {
-			return err
+			return personProviderRevocation{}, err
 		}
 		for _, old := range profiles {
 			if sharesLocalPersonConsent(old) && old.Fingerprint != profile.Fingerprint && old.RetentionPosture == profile.RetentionPosture && old.TrainingPosture == profile.TrainingPosture {
 				if _, err := st.RevokePersonSemanticEmbeddingConsent(command.Context(), old.Fingerprint, personProviderConsentActor); err != nil {
-					return err
+					return personProviderRevocation{}, err
 				}
 			}
 		}
@@ -1756,19 +1766,21 @@ func runPersonSemanticProviderRevoke(
 	if _, err := st.RevokePersonSemanticEmbeddingConsent(
 		command.Context(), profile.Fingerprint, personProviderConsentActor,
 	); err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
 	status, err := st.GetPersonSemanticEmbeddingConsentStatus(
 		command.Context(), profile.Fingerprint,
 	)
 	if err != nil {
-		return err
+		return personProviderRevocation{}, err
 	}
-	if jsonOutput {
-		return writePersonSemanticProviderStatus(command.OutOrStdout(), profile, status, true)
+	revocation := personProviderRevocation{text: fmt.Sprintf("Consent revoked for %s\n", profile.Fingerprint)}
+	if status == nil {
+		revocation.jsonErr = errPersonSemanticConsentEmpty
+	} else {
+		revocation.json = personSemanticProviderStatusOutput{Profile: profile, Consent: *status}
 	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent revoked for %s\n", profile.Fingerprint)
-	return nil
+	return revocation, nil
 }
 
 func runPersonProviderCheck(
@@ -1776,16 +1788,11 @@ func runPersonProviderCheck(
 	deps personProviderCommandDeps,
 	name string,
 	ifFingerprint string,
-	jsonOutput bool,
-) error {
+) (personProviderCheckOutput, error) {
 	if err := verifyPersonProviderFingerprint(deps, name, ifFingerprint); err != nil {
-		return err
+		return personProviderCheckOutput{}, err
 	}
-	output, err := checkPersonProvider(command, deps, name)
-	if err != nil {
-		return err
-	}
-	return writePersonProviderCheckOutput(command.OutOrStdout(), output, jsonOutput)
+	return checkPersonProvider(command, deps, name)
 }
 
 func runPersonProviderReverify(
@@ -1820,7 +1827,7 @@ func runPersonProviderReverify(
 		if err != nil {
 			return err
 		}
-		return writePersonProviderStatus(command.OutOrStdout(), output, true)
+		return clioutput.WriteCompactJSON(command.OutOrStdout(), output)
 	}
 	printPersonProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "People inference provider reverified (fingerprint=%s).\n", profile.Fingerprint)
@@ -1885,10 +1892,7 @@ func checkPersonProvider(
 	}, nil
 }
 
-func writePersonProviderCheckOutput(w io.Writer, output personProviderCheckOutput, jsonOutput bool) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
-	}
+func writePersonProviderCheckOutput(w io.Writer, output personProviderCheckOutput) error {
 	_, _ = fmt.Fprintf(w,
 		"People inference provider check succeeded (model=%s, request_id=%s, input_tokens=%d, output_tokens=%d).\n",
 		output.Model, output.ProviderRequestID, output.Usage.InputTokens, output.Usage.OutputTokens)
@@ -1942,21 +1946,21 @@ func runPersonProviderLogin(
 func runPersonProviderModels(
 	command *cobra.Command,
 	deps personProviderCommandDeps,
-	jsonOutput bool,
-) error {
+) (personProviderModelsOutput, error) {
 	client, err := currentPersonProviderCodexClient(deps)
 	if err != nil {
-		return err
+		return personProviderModelsOutput{}, err
 	}
 	models, err := client.ListModels(command.Context())
 	if err != nil {
-		return err
+		return personProviderModelsOutput{}, err
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), personProviderModelsOutput{Models: models}, json.Deterministic(true))
-	}
-	for _, model := range models {
-		_, _ = fmt.Fprintf(command.OutOrStdout(),
+	return personProviderModelsOutput{Models: models}, nil
+}
+
+func writePersonProviderModels(w io.Writer, output personProviderModelsOutput) error {
+	for _, model := range output.Models {
+		_, _ = fmt.Fprintf(w,
 			"%s\t%s\tdefault=%s\tsupported=%s\n",
 			model.ID,
 			model.DisplayName,
@@ -2061,7 +2065,13 @@ func personProviderStatusFor(
 	if status == nil {
 		return personProviderStatusOutput{}, errors.New("people inference consent status is empty")
 	}
-	return personProviderStatusOutput{Profile: profile, Check: check, Consent: *status}, nil
+	output := personProviderStatusOutput{Profile: profile, Check: check, Consent: *status}
+	active, err := st.HasActivePersonCommitmentConsent(ctx, profile.Fingerprint)
+	if err != nil {
+		return personProviderStatusOutput{}, err
+	}
+	output.CommitmentsConsent = &active
+	return output, nil
 }
 
 func personProviderStaleProgramState(
@@ -2116,14 +2126,7 @@ func samePersonProviderPolicyExceptProgram(
 	return true
 }
 
-func writePersonProviderStatus(
-	w io.Writer,
-	output personProviderStatusOutput,
-	jsonOutput bool,
-) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
-	}
+func writePersonProviderStatus(w io.Writer, output personProviderStatusOutput) error {
 	printPersonProviderDisclosure(w, output.Profile)
 	if output.Check == nil {
 		_, _ = fmt.Fprintln(w, "Check: none")
@@ -2141,6 +2144,13 @@ func writePersonProviderStatus(
 		state = "revoked"
 	}
 	_, _ = fmt.Fprintf(w, "Consent: %s\n", state)
+	if output.CommitmentsConsent != nil {
+		commitmentState := "inactive"
+		if *output.CommitmentsConsent {
+			commitmentState = accountStateActive
+		}
+		_, _ = fmt.Fprintf(w, "Commitment consent: %s\n", commitmentState)
+	}
 	if output.StaleProgramConsent {
 		_, _ = fmt.Fprintf(w, "Consent: a matching grant uses a different extraction program; run msgvault person provider reverify %s --yes\n", output.Name)
 	}
@@ -2158,25 +2168,14 @@ func writePersonProviderStatus(
 	return nil
 }
 
-func writePersonSemanticProviderStatus(
-	w io.Writer,
-	profile vector.SemanticPersonEmbeddingProfile,
-	status *store.ProviderConsentStatus,
-	jsonOutput bool,
-) error {
-	if status == nil {
-		return errors.New("semantic person embedding consent status is empty")
-	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), personSemanticProviderStatusOutput{
-			Profile: profile, Consent: *status,
-		}, json.Deterministic(true))
-	}
-	printPersonSemanticProviderDisclosure(w, profile)
+var errPersonSemanticConsentEmpty = errors.New("semantic person embedding consent status is empty")
+
+func writePersonSemanticProviderStatus(w io.Writer, output personSemanticProviderStatusOutput) error {
+	printPersonSemanticProviderDisclosure(w, output.Profile)
 	state := "inactive"
-	if status.Active {
+	if output.Consent.Active {
 		state = "active"
-	} else if status.LastRevoked != nil {
+	} else if output.Consent.LastRevoked != nil {
 		state = "revoked"
 	}
 	_, _ = fmt.Fprintf(w, "Consent: %s\n", state)
@@ -2211,7 +2210,7 @@ func personSemanticProviderStatuses(
 			return nil, err
 		}
 		if status == nil {
-			return nil, errors.New("semantic person embedding consent status is empty")
+			return nil, errPersonSemanticConsentEmpty
 		}
 		statuses = append(statuses, personSemanticProviderStatusOutput{
 			Profile: profile, Consent: *status,
@@ -2220,14 +2219,7 @@ func personSemanticProviderStatuses(
 	return statuses, nil
 }
 
-func writePersonProviderStatuses(
-	w io.Writer,
-	statuses []personProviderStatusOutput,
-	jsonOutput bool,
-) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), personProviderStatusesOutput{Profiles: statuses}, json.Deterministic(true))
-	}
+func writePersonProviderStatuses(w io.Writer, statuses []personProviderStatusOutput) error {
 	if len(statuses) == 0 {
 		_, _ = fmt.Fprintln(w, "No stored people inference provider profiles.")
 		return nil
@@ -2236,21 +2228,14 @@ func writePersonProviderStatuses(
 		if i > 0 {
 			_, _ = fmt.Fprintln(w)
 		}
-		if err := writePersonProviderStatus(w, status, false); err != nil {
+		if err := writePersonProviderStatus(w, status); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writePersonSemanticProviderStatuses(
-	w io.Writer,
-	statuses []personSemanticProviderStatusOutput,
-	jsonOutput bool,
-) error {
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(w), personSemanticProviderStatusesOutput{Profiles: statuses}, json.Deterministic(true))
-	}
+func writePersonSemanticProviderStatuses(w io.Writer, statuses []personSemanticProviderStatusOutput) error {
 	if len(statuses) == 0 {
 		_, _ = fmt.Fprintln(w, "No stored semantic person embedding profiles.")
 		return nil
@@ -2260,7 +2245,7 @@ func writePersonSemanticProviderStatuses(
 			_, _ = fmt.Fprintln(w)
 			_, _ = fmt.Fprintln(w)
 		}
-		if err := writePersonSemanticProviderStatus(w, status.Profile, &status.Consent, false); err != nil {
+		if err := writePersonSemanticProviderStatus(w, status); err != nil {
 			return err
 		}
 	}
@@ -2277,7 +2262,7 @@ const personBriefProviderDisclosureLine = "Person brief: recent verbatim message
 	"person wrote, from the conversation lane only, are sent to the same " +
 	"provider under this consent"
 
-func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProfile) {
+func printPersonProviderPolicyBase(w io.Writer, profile peoplesweep.ProviderProfile) {
 	dateRange := profile.SourceSince + " through " + profile.SourceUntil
 	if profile.SourceUntil == "" {
 		dateRange = profile.SourceSince + " onward"
@@ -2316,6 +2301,10 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	_, _ = fmt.Fprintf(w, "Source dates: %s\n", dateRange)
 	_, _ = fmt.Fprintln(w, personFactProviderDisclosureLine)
 	_, _ = fmt.Fprintf(w, "Sensitive content: %s\n", sensitive)
+}
+
+func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProfile) {
+	printPersonProviderPolicyBase(w, profile)
 	_, _ = fmt.Fprintf(w, "Packet renderer: %s\n", profile.PacketRendererPolicy)
 	_, _ = fmt.Fprintf(w, "Extraction program fingerprint: %s\n", profile.ProgramFingerprint)
 	_, _ = fmt.Fprintln(w, personBriefProviderDisclosureLine)

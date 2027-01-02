@@ -25,7 +25,7 @@ func TestRegisterCalendarsAndReport_RegistersSourcesAndReports(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := registerCalendarsAndReport(t.Context(), &out, st, api,
+	err := (addCalendarOptions{}).registerCalendarsAndReport(t.Context(), &out, st, api,
 		"alice@example.com", "acme", true)
 	require := require.New(t)
 	assert := assert.New(t)
@@ -49,7 +49,7 @@ func TestRegisterCalendarsAndReport_NoMatchIsNotAnError(t *testing.T) {
 	api.Calendars = []gcal.Calendar{{ID: "holidays", AccessRole: "reader"}}
 
 	var out bytes.Buffer
-	require.NoError(t, registerCalendarsAndReport(t.Context(), &out, st, api,
+	require.NoError(t, (addCalendarOptions{}).registerCalendarsAndReport(t.Context(), &out, st, api,
 		"alice@example.com", "", false))
 	assert.Contains(t, out.String(), "No calendars matched the filter")
 }

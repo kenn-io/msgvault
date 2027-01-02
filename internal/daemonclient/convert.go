@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -288,7 +289,9 @@ func cliHybridSearchFromGenerated(resp generated.HybridSearchResponse) (*CLIHybr
 			QueryEmbeddingMS: resp.Timings.QueryEmbeddingMs,
 			RetrievalMS:      resp.Timings.RetrievalMs,
 			HydrationMS:      resp.Timings.HydrationMs,
+			RerankMS:         int64Value(resp.Timings.RerankMs),
 		},
+		Rerank:                cliHybridRerankFromGenerated(resp.Rerank),
 		PoolSaturated:         resp.PoolSaturated,
 		Accelerator:           stringValue(resp.Accelerator),
 		ReturnedCount:         int(resp.Returned),
@@ -298,6 +301,18 @@ func cliHybridSearchFromGenerated(resp generated.HybridSearchResponse) (*CLIHybr
 		RankingLimitReached:   intValue(resp.RankingLimitReached),
 		CandidateLimitReached: intValue(resp.CandidateLimitReached),
 	}, nil
+}
+
+func cliHybridRerankFromGenerated(summary *generated.HybridRerankSummary) *CLIHybridRerank {
+	if summary == nil {
+		return nil
+	}
+	return &CLIHybridRerank{
+		Applied:    summary.Applied,
+		Model:      summary.Model,
+		Candidates: int(summary.Candidates),
+		Fallback:   stringValue(summary.Fallback),
+	}
 }
 
 func cliHybridSearchResultFromGenerated(item generated.HybridSearchItem) (CLIHybridSearchResult, error) {
@@ -369,6 +384,7 @@ func cliHybridSearchResultFromGenerated(item generated.HybridSearchItem) (CLIHyb
 		out.RRFScore = item.Score.Rrf
 		out.BM25Score = item.Score.Bm25
 		out.VectorScore = item.Score.Vector
+		out.RerankScore = item.Score.Rerank
 		out.SubjectBoosted = boolValue(item.Score.SubjectBoosted)
 	}
 	return out, nil
@@ -1036,13 +1052,13 @@ func intValue(value *int64) int {
 	return int(*value)
 }
 
-func docbankRefsFromGenerated(refs []generated.DocbankAttachmentRef) []store.DocbankAttachmentRef {
+func docbankRefsFromGenerated(refs []generated.DocbankAttachmentRef) []ledger.DocbankAttachmentRef {
 	if refs == nil {
 		return nil
 	}
-	result := make([]store.DocbankAttachmentRef, len(refs))
+	result := make([]ledger.DocbankAttachmentRef, len(refs))
 	for i, ref := range refs {
-		result[i] = store.DocbankAttachmentRef{Endpoint: ref.Endpoint, Folder: ref.Folder, NodeID: ref.NodeID, VersionID: ref.VersionID, BlobHash: ref.BlobHash}
+		result[i] = ledger.DocbankAttachmentRef{Endpoint: ref.Endpoint, Folder: ref.Folder, NodeID: ref.NodeID, VersionID: ref.VersionID, BlobHash: ref.BlobHash}
 	}
 	return result
 }

@@ -13,7 +13,7 @@ func (s *Styles) InfoLine(width int, content, indicator string) string {
 	contentWidth := max(width-2, 1)
 
 	if content == "" && indicator == "" {
-		return s.Stats.Render(strings.Repeat(" ", contentWidth))
+		return s.NormalRow.Render(strings.Repeat(" ", width))
 	}
 	if indicator != "" {
 		currentWidth := lipgloss.Width(content)

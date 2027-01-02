@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -92,44 +93,68 @@ func previewTiers(t *testing.T, p tierPeople) *store.PersonTierPreview {
 	return preview
 }
 
-// Reading events in small pages cuts a person's rows across page boundaries and
-// must not change a count.
-func TestPersonTierCountsDoNotDependOnReadPageSize(t *testing.T) {
+func TestPersonTiersOnOneArchive(t *testing.T) {
 	p := newTierPeople(t)
-	explain := func(id int64) *store.PersonTierExplanation {
-		explained, err := p.f.Store.ExplainPersonTierContext(t.Context(), id, tierOptions())
-		require.NoError(t, err)
-		return explained
-	}
-	want := []*store.PersonTierExplanation{explain(p.frequent), explain(p.latest)}
-	defer store.SetPersonTierRowPage(3)()
-	assert.Equal(t, want, []*store.PersonTierExplanation{explain(p.frequent), explain(p.latest)})
-}
+	// Small pages cut a person's rows across page boundaries.
+	t.Run("read page size does not change counts", func(t *testing.T) {
+		explain := func(id int64) *store.PersonTierExplanation {
+			explained, err := p.f.Store.ExplainPersonTierContext(t.Context(), id, tierOptions())
+			require.NoError(t, err)
+			return explained
+		}
+		want := []*store.PersonTierExplanation{explain(p.frequent), explain(p.latest)}
+		defer store.SetPersonTierRowPage(3)()
+		assert.Equal(t, want, []*store.PersonTierExplanation{explain(p.frequent), explain(p.latest)})
+	})
+	t.Run("explanation shows counts against thresholds", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		explanation, err := p.f.Store.ExplainPersonTierContext(t.Context(), p.regular, tierOptions())
+		require.NoError(err)
+		require.NotNil(explanation.LastContactDate)
+		assert.Equal("2026-07-09", *explanation.LastContactDate)
+		assert.Contains(explanation.Thresholds, persontiers.ThresholdCheck{
+			Name: "tier2.min_active_days_long", Observed: 4, Required: 3, Enabled: true, Met: true,
+		})
+	})
+	t.Run("unknown person", func(t *testing.T) {
+		_, err := p.f.Store.ExplainPersonTierContext(t.Context(), 99999, tierOptions())
+		require.ErrorIs(t, err, store.ErrPersonNotFound)
+	})
+	t.Run("invalid rules", func(t *testing.T) {
+		require := require.New(t)
+		options := tierOptions()
+		options.Config.Tier1.MinOutboundShort = 0
+		_, err := p.f.Store.PreviewPersonTiersContext(t.Context(), options)
+		require.ErrorIs(err, persontiers.ErrInvalidConfig)
+		_, err = p.f.Store.ExplainPersonTierContext(t.Context(), p.frequent, options)
+		require.ErrorIs(err, persontiers.ErrInvalidConfig)
+	})
+	// Last, because it tracks a person.
+	t.Run("preview lists tiers one and two with rules", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		_, err := p.f.Store.SetPersonTrackingContext(t.Context(), p.regular, true)
+		require.NoError(err)
 
-func TestPreviewPersonTiersListsTierOneAndTwoWithRules(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	p := newTierPeople(t)
-	_, err := p.f.Store.SetPersonTrackingContext(t.Context(), p.regular, true)
-	require.NoError(err)
+		preview := previewTiers(t, p)
 
-	preview := previewTiers(t, p)
-
-	assert.True(preview.Readiness.Ready)
-	require.Len(preview.People, 3)
-	// "latest" was saved last but has the newest contact in tier 1.
-	assert.Equal(p.latest, preview.People[0].PersonID)
-	frequent, regular := preview.People[1], preview.People[2]
-	assert.Equal(p.frequent, frequent.PersonID)
-	assert.Equal(1, frequent.Tier)
-	assert.Equal("tier1_intensity", frequent.Rule)
-	assert.False(frequent.Tracked)
-	require.NotNil(frequent.LastContactDate)
-	assert.Equal("2026-10-16", *frequent.LastContactDate)
-	assert.Equal(p.regular, regular.PersonID)
-	assert.Equal(2, regular.Tier)
-	assert.Equal("tier2_two_way", regular.Rule)
-	assert.True(regular.Tracked)
+		assert.True(preview.Readiness.Ready)
+		require.Len(preview.People, 3)
+		// "latest" was saved last but has the newest contact in tier 1.
+		assert.Equal(p.latest, preview.People[0].PersonID)
+		frequent, regular := preview.People[1], preview.People[2]
+		assert.Equal(p.frequent, frequent.PersonID)
+		assert.Equal(1, frequent.Tier)
+		assert.Equal("tier1_intensity", frequent.Rule)
+		assert.False(frequent.Tracked)
+		require.NotNil(frequent.LastContactDate)
+		assert.Equal("2026-10-16", *frequent.LastContactDate)
+		assert.Equal(p.regular, regular.PersonID)
+		assert.Equal(2, regular.Tier)
+		assert.Equal("tier2_two_way", regular.Rule)
+		assert.True(regular.Tracked)
+	})
 }
 
 func TestPreviewPersonTiersReadsMoreSavedPeopleThanOnePage(t *testing.T) {
@@ -153,25 +178,6 @@ func TestPreviewPersonTiersReadsMoreSavedPeopleThanOnePage(t *testing.T) {
 	require.NoError(err)
 	require.Len(preview.People, 1)
 	assert.Equal(late.ID, preview.People[0].PersonID)
-}
-
-func TestExplainPersonTierShowsCountsAgainstThresholds(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	p := newTierPeople(t)
-	explanation, err := p.f.Store.ExplainPersonTierContext(t.Context(), p.regular, tierOptions())
-	require.NoError(err)
-	require.NotNil(explanation.LastContactDate)
-	assert.Equal("2026-07-09", *explanation.LastContactDate)
-	assert.Contains(explanation.Thresholds, persontiers.ThresholdCheck{
-		Name: "tier2.min_active_days_long", Observed: 4, Required: 3, Enabled: true, Met: true,
-	})
-}
-
-func TestExplainPersonTierRejectsUnknownPeople(t *testing.T) {
-	p := newTierPeople(t)
-	_, err := p.f.Store.ExplainPersonTierContext(t.Context(), 99999, tierOptions())
-	require.ErrorIs(t, err, store.ErrPersonNotFound)
 }
 
 func TestPersonTiersFollowTheStoredProjectionNotTheConfig(t *testing.T) {
@@ -224,7 +230,7 @@ func TestPersonTiersRefuseWhileTheProjectionRebuilds(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	p := newTierPeople(t)
-	_, err := p.f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+	_, err := activityrepo.New(p.f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 	require.NoError(err)
 	_, err = p.f.Store.PreviewPersonTiersContext(t.Context(), tierOptions())
 	require.ErrorIs(err, store.ErrPersonTierRebuilding)
@@ -235,7 +241,7 @@ func TestPersonTiersRefuseWhileTheProjectionRebuilds(t *testing.T) {
 	assert.Equal("America/New_York", after.Projection.Timezone)
 	assert.Len(after.People, 3, "the same people are listed once the rebuild finishes")
 
-	_, err = p.f.Store.ClaimActivityDirectLimitTransitionContext(t.Context(), 10)
+	_, err = activityrepo.New(p.f.Store).ClaimActivityDirectLimitTransitionContext(t.Context(), 10)
 	require.NoError(err)
 	_, err = p.f.Store.PreviewPersonTiersContext(t.Context(), tierOptions())
 	require.ErrorIs(err, store.ErrPersonTierRebuilding)
@@ -278,15 +284,4 @@ func TestPersonTiersCountSentMailThatKeptDraftEvidence(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(4, explanation.Signals.OutboundShort)
 	assert.Equal(1, explanation.Tier)
-}
-
-func TestPersonTiersRejectInvalidRules(t *testing.T) {
-	require := require.New(t)
-	p := newTierPeople(t)
-	options := tierOptions()
-	options.Config.Tier1.MinOutboundShort = 0
-	_, err := p.f.Store.PreviewPersonTiersContext(t.Context(), options)
-	require.ErrorIs(err, persontiers.ErrInvalidConfig)
-	_, err = p.f.Store.ExplainPersonTierContext(t.Context(), p.frequent, options)
-	require.ErrorIs(err, persontiers.ErrInvalidConfig)
 }

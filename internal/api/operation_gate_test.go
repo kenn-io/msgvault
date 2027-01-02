@@ -141,7 +141,7 @@ func TestOperationGateMiddlewareGatesMutatingMethods(t *testing.T) {
 	}
 }
 
-func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
+func TestOperationGateMiddlewareSkipsUnauthorizedDraft(t *testing.T) {
 	t.Parallel()
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}}
 	for _, tc := range []struct {
@@ -150,9 +150,9 @@ func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
 		command string
 		calls   int
 	}{
-		{name: "draft.create", grant: grant, command: CLIRunDraftReplyCommand, calls: 1},
-		{name: "missing permission", grant: &agentgrant.Grant{}, command: CLIRunDraftReplyCommand},
-		{name: "nil grant", command: CLIRunDraftReplyCommand},
+		{name: "draft.create", grant: grant, command: DraftReply, calls: 1},
+		{name: "missing permission", grant: &agentgrant.Grant{}, command: DraftReply},
+		{name: "nil grant", command: DraftReply},
 		{name: "owner command", grant: grant, command: "remove-account"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,9 +161,9 @@ func TestOperationGateMiddlewareSkipsUnauthorizedDelegatedCLIRun(t *testing.T) {
 			handler := operationGateMiddleware(gate, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			body, err := json.Marshal(CLIRunRequest{Args: []string{tc.command, "42"}})
+			body, err := json.Marshal(map[string]string{"operation": tc.command})
 			require.NoError(t, err)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(string(body)))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(string(body)))
 			req = req.WithContext(context.WithValue(req.Context(), requestSecurityContextKey{}, requestSecurity{
 				auth: requestAuthentication{Mode: AuthModeDelegated, Grant: tc.grant},
 			}))
@@ -1485,7 +1485,7 @@ func TestWriteOperationGateBusyReportsFailedArchiveUpgrade(t *testing.T) {
 	var healthyErr apiwire.ErrorResponse
 	require.NoError(json.Unmarshal(wHealthy.Body.Bytes(), &healthyErr))
 	assert.Equal("operation_in_progress", healthyErr.Error)
-	assert.Contains(healthyErr.Message, "archive upgrade has been running for")
+	assert.True(strings.HasPrefix(healthyErr.Message, "archive upgrade has been running for "), healthyErr.Message)
 
 	// Failed upgrade hold surfaces retry and daemon-log guidance to owner callers.
 	wFailed := httptest.NewRecorder()

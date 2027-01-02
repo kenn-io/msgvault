@@ -98,6 +98,10 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 			apiwire.WriteError(w, http.StatusNotFound, "source_not_found", err.Error())
 			return
 		}
+		if errors.Is(err, store.ErrPersonNotFound) {
+			apiwire.WriteError(w, http.StatusNotFound, "person_not_found", "Person profile not found")
+			return
+		}
 		s.logger.Error("open message export", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return

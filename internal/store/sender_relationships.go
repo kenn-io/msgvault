@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 // rawEmailImportSQL is true when an importer read message m from an email file.
@@ -127,7 +130,7 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 		args = append(args, excluded)
 	}
 	if len(sources) > 0 {
-		predicate += " AND m.source_id IN (" + int64Placeholders(len(sources)) + ")"
+		predicate += " AND m.source_id IN (" + dbcore.Placeholders(len(sources)) + ")"
 		args = appendInt64Args(args, sources)
 	}
 	return predicate, args
@@ -264,10 +267,12 @@ const senderOneToOneChat = `c.conversation_type IN ('chat','direct_chat') AND (S
 func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded int64, result map[string]SenderRelationshipEvidence) error {
 	var before int64
 	inspected := 0
+	singleBatch := 8
 	for {
 		pending := make([]string, 0, len(keys))
 		for _, key := range keys {
-			if result[key].Relationship == "none" {
+			e := result[key]
+			if e.Relationship == "none" && e.SeenInArchive {
 				pending = append(pending, key)
 			}
 		}
@@ -278,7 +283,14 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if s.maxSenderRelationshipMessagesOverride > 0 {
 			maxMessages = s.maxSenderRelationshipMessagesOverride
 		}
-		limit := min(256, maxMessages-inspected)
+		batch := 256
+		if !s.IsPostgreSQL() && len(pending) == 1 {
+			batch = singleBatch
+			if singleBatch < 256 {
+				singleBatch = min(256, singleBatch*8)
+			}
+		}
+		limit := min(batch, maxMessages-inspected)
 		ids, err := s.senderOutboundCandidateIDs(ctx, tx, pending, sources, excluded, before, limit+1)
 		if err != nil {
 			return err
@@ -297,7 +309,7 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 		if err != nil {
 			return err
 		}
-		candidates, err := s.loadActivityCandidatesByIDQueryerContext(ctx, tx, ids)
+		candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), ids)
 		if err != nil {
 			return err
 		}
@@ -307,8 +319,8 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 			if !candidate.Eligible || candidate.Unsent {
 				continue
 			}
-			classification := ClassifyActivityCandidate(candidate, DefaultMaxDirectActivityCounterparts)
-			if classification.Broadcast || (classification.Channel != ChannelEmail && classification.Channel != ChannelChat) {
+			classification := activityrecord.Classify(candidate, activityrecord.DefaultMaxDirectCounterparts)
+			if classification.Broadcast || (classification.Channel != activityrecord.ChannelEmail && classification.Channel != activityrecord.ChannelChat) {
 				continue
 			}
 			for _, address := range addresses[candidate.MessageID] {
@@ -328,27 +340,59 @@ func (s *Store) senderKnownRelationships(ctx context.Context, tx *loggedTx, keys
 	}
 }
 
-func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded, before int64, limit int) ([]int64, error) {
+func (s *Store) senderOutboundCandidateQuery(keys []string, sources []int64, excluded, before int64, limit int) (string, []any) {
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	args := make([]any, 0, len(keys)+len(sources)+3)
+	args := make([]any, 0, len(keys)+len(sources)+2)
 	for _, key := range keys {
 		args = append(args, key)
 	}
-	chat := senderOneToOneChat
-	query := `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
+	beforePredicate := ""
+	if before > 0 {
+		beforePredicate = " AND mr.message_id<?"
+	}
+	messagePredicates := s.senderNativeOwnershipSQL() + `
+		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
+		AND (c.conversation_type='email_thread' OR (` + senderOneToOneChat + `))`
+	var query string
+	if len(keys) == 1 {
+		// On SQLite, CROSS JOIN fixes join order so reverse message_id scans on
+		// idx_message_recipients_normalized_email stop at LIMIT instead of
+		// scanning and sorting an address's full history. PostgreSQL does not
+		// accept CROSS JOIN with ON, so use standard JOIN there.
+		join := "CROSS JOIN"
+		if s.IsPostgreSQL() {
+			join = "JOIN"
+		}
+		query = `SELECT mr.message_id FROM message_recipients mr
+		` + join + ` messages m ON m.id=mr.message_id
+		` + join + ` sources src ON src.id=m.source_id
+		` + join + ` conversations c ON c.id=m.conversation_id
+		WHERE ` + senderRecipientAddress + `=? AND ` + senderRecipientAddressPresent + `
+		AND mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
+		GROUP BY mr.message_id ORDER BY mr.message_id DESC LIMIT ?`
+	} else {
+		query = `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
 		JOIN message_recipients mr ON ` + senderRequestedEnvelope + `
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id
-		WHERE mr.recipient_type IN ('to','cc','bcc') AND ` + s.senderNativeOwnershipSQL() + `
-		AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		AND m.list_id IS NULL AND NOT ` + s.activityUnsentSQL() + scope + `
-		AND (c.conversation_type='email_thread' OR (` + chat + `))
-		AND (?=0 OR m.id<?)
+		WHERE mr.recipient_type IN ('to','cc','bcc')` + beforePredicate + `
+		AND ` + messagePredicates + `
 		GROUP BY m.id ORDER BY m.id DESC LIMIT ?`
+	}
+	if before > 0 {
+		args = append(args, before)
+	}
 	args = append(args, sourceArgs...)
-	args = append(args, before, before, limit)
+	args = append(args, limit)
+	return query, args
+}
+
+func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, keys []string, sources []int64, excluded, before int64, limit int) ([]int64, error) {
+	query, args := s.senderOutboundCandidateQuery(keys, sources, excluded, before, limit)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read sender outbound candidates: %w", err)
@@ -366,7 +410,7 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 }
 
 func (s *Store) senderOutboundAddresses(ctx context.Context, tx *loggedTx, ids []int64) (map[int64][]string, error) {
-	marks := int64Placeholders(len(ids))
+	marks := dbcore.Placeholders(len(ids))
 	args := appendInt64Args(nil, ids)
 	args = appendInt64Args(args, ids)
 	// Count every envelope and membership before the projector loads the same

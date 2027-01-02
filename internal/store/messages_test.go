@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/activityfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -1513,7 +1514,7 @@ func TestPersistRepairMessageSerializesIdentityGuardRevalidation(t *testing.T) {
 	}()
 
 	if fixture.Store.IsPostgreSQL() {
-		waitForPostgreSQLLockWait(t, fixture.Store,
+		activityfixture.WaitForLockWait(t, fixture.Store,
 			"%SELECT id, source_id, source_message_id%FROM messages%FOR UPDATE%")
 	} else {
 		require.Eventually(func() bool {
@@ -1572,7 +1573,7 @@ func TestPersistRepairMessageLocksParticipantDirectoryBeforeIdentityGuard(t *tes
 		)
 		result <- persistErr
 	}()
-	waitForPostgreSQLLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
+	activityfixture.WaitForLockWait(t, fixture.Store, "%pg_advisory_xact_lock%")
 
 	var messageID int64
 	require.NoError(blocker.QueryRowContext(ctx,
@@ -1831,6 +1832,8 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		ID: legacyID,
 	}})
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO commitment_decisions(message_id, state) VALUES (?, 'done')`), legacyID)
+	require.NoError(err)
 
 	var baseline int64
 	if !st.IsPostgreSQL() {
@@ -1843,10 +1846,11 @@ func TestMigrateSourceMessageIDTransfersLoopDecisionBeforeDeletingLegacyTeamsCha
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM cache_related_change_journal WHERE seq > ? AND dataset = 'message_facts' AND message_id = ?`, baseline, legacyID).Scan(&count))
 		assert.Equal(1, count)
 	}
-	var state string
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state
-		FROM loop_decisions WHERE message_id = ?`), scopedID).Scan(&state))
-	assert.Equal(store.LoopStateDone, state)
+	for _, table := range []string{"loop_decisions", "commitment_decisions"} {
+		var state string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT state FROM `+table+` WHERE message_id = ?`), scopedID).Scan(&state), table)
+		assert.Equal(store.LoopStateDone, state, table)
+	}
 }
 
 func TestListUnresolvedMessageRepliesReturnsOnlyUnlinkedProviderMetadata(t *testing.T) {
@@ -2654,7 +2658,7 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 			assert.Fail(t, "phone participant write did not stop after releasing its blocker")
 		}
 	})
-	waitForPostgreSQLLockWait(t, st, "%UPDATE participants SET display_name =%")
+	activityfixture.WaitForLockWait(t, st, "%UPDATE participants SET display_name =%")
 	cancel()
 	select {
 	case err := <-result:

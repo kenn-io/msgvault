@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/fileutil"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -42,12 +43,13 @@ var instagramBeforeFTSRefreshHook func(msgID int64)
 
 // InstagramImportOptions configures ImportInstagram.
 type InstagramImportOptions struct {
-	RootDir        string
-	Account        string
-	SelfName       string
-	AttachmentsDir string
-	Limit          int
-	Logger         *slog.Logger
+	RootDir           string
+	Account           string
+	SelfName          string
+	AttachmentsDir    string
+	Limit             int
+	Logger            *slog.Logger
+	NoDefaultIdentity bool
 }
 
 // FailedFile records a numbered message file that could not be read or parsed.
@@ -108,6 +110,8 @@ type instagramParsedMessage struct {
 
 type instagramParsedThread struct {
 	key, title, convType string
+	isRequestOnly        bool
+	headerRead           bool
 	participants         []Participant
 	messages             []instagramParsedMessage
 }
@@ -147,14 +151,28 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	defer func() { _ = root.Close() }()
 
 	var threads []string
+	var requestThreads, inboxThreads []string
 	// Read both copies of accepted requests, applying inbox metadata last.
 	for _, folder := range []string{"message_requests", "inbox"} {
 		found, skipped, err := discoverInstagramThreads(root, folder, summary)
 		if err != nil {
 			return summary, err
 		}
+		if folder == "message_requests" {
+			requestThreads = found
+		} else {
+			inboxThreads = found
+		}
 		threads = append(threads, found...)
 		summary.FilesSkipped += skipped
+	}
+	requestDirs := make(map[string]bool, len(requestThreads))
+	for _, rel := range requestThreads {
+		requestDirs[rel] = true
+	}
+	inboxKeys, conflictedInboxKeys, err := instagramInboxThreadKeys(ctx, root, inboxThreads)
+	if err != nil {
+		return summary, err
 	}
 	summary.Incomplete = summary.FilesSkipped > 0
 	if len(threads) == 0 {
@@ -166,6 +184,10 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		return summary, fmt.Errorf("instagram: source: %w", err)
 	}
 	summary.SourceID = source.ID
+	if !opts.NoDefaultIdentity {
+		selfAddr := instagramAddress(account, "", opts.SelfName)
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, account, selfAddr.Email, "account-identifier", opts.Logger)
+	}
 	syncID, err := st.StartSyncContext(ctx, source.ID, "import-instagram")
 	if err != nil {
 		return summary, fmt.Errorf("instagram: start sync: %w", err)
@@ -212,7 +234,13 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 		summary.ThreadsProcessed++
 		parsed, err := parseInstagramThread(ctx, root, threadName, summary, seenKeys)
 		if err == nil {
-			err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
+			isReq := requestDirs[threadName]
+			if !isReq && parsed.headerRead && conflictedInboxKeys[parsed.key] {
+				err = errors.New("conflicting thread_path across directories")
+			} else {
+				parsed.isRequestOnly = isReq && !inboxKeys[parsed.key]
+				err = writeInstagramThread(ctx, st, root, source.ID, account, parsed, opts, existingIDs, summary)
+			}
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -318,8 +346,98 @@ func openInstagramRegularFile(root *os.Root, rel string) (*os.File, error) {
 	return root.Open(osRel)
 }
 
+func normalizeInstagramThreadKey(threadPath, relDir string) string {
+	key := DecodeMojibake(threadPath)
+	if key == "" {
+		return "inbox/" + path.Base(relDir)
+	}
+	if name, ok := strings.CutPrefix(key, "message_requests/"); ok && name == path.Base(relDir) {
+		// Accepted requests move to inbox. Keep the existing inbox IDs for both exports.
+		return "inbox/" + name
+	}
+	return key
+}
+
+// instagramInboxThreadKeys collects the normalized conversation keys present in
+// inbox so message_requests threads are marked accepted only when an inbox
+// thread has at least one valid JSON shard and all valid shards agree on the
+// same conversation key without conflicting across directories. It also returns
+// the set of keys claimed by multiple distinct inbox directories so neither
+// conflicting directory is written or allowed to promote a request.
+func instagramInboxThreadKeys(ctx context.Context, root *os.Root, inboxThreads []string) (map[string]bool, map[string]bool, error) {
+	keys := make(map[string]bool, len(inboxThreads))
+	conflicted := make(map[string]bool)
+	seenByKey := make(map[string]string, len(inboxThreads))
+	for _, relDir := range inboxThreads {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		dir, err := root.Open(filepath.FromSlash(relDir))
+		if err != nil {
+			continue
+		}
+		entries, err := dir.ReadDir(-1)
+		_ = dir.Close()
+		if err != nil {
+			continue
+		}
+		type numbered struct {
+			name string
+			num  int
+		}
+		var files []numbered
+		for _, e := range entries {
+			if !e.IsDir() {
+				if n, ok := instagramShardNumber(e.Name()); ok {
+					files = append(files, numbered{name: e.Name(), num: n})
+				}
+			}
+		}
+		sort.Slice(files, func(i, j int) bool { return files[i].num < files[j].num })
+		threadKey := ""
+		conflict := false
+		for _, f := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			file, err := openInstagramRegularFile(root, path.Join(relDir, f.name))
+			if err != nil {
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(file, maxInstagramJSON+1))
+			_ = file.Close()
+			if readErr != nil || len(data) > maxInstagramJSON {
+				continue
+			}
+			var decoded rawInstagramExport
+			if json.Unmarshal(data, &decoded) != nil || decoded.Messages == nil {
+				continue
+			}
+			key := normalizeInstagramThreadKey(decoded.ThreadPath, relDir)
+			if threadKey != "" && threadKey != key {
+				conflict = true
+				break
+			}
+			threadKey = key
+		}
+		if conflict || threadKey == "" {
+			continue
+		}
+		if prev, ok := seenByKey[threadKey]; ok && prev != path.Base(relDir) {
+			delete(keys, threadKey)
+			conflicted[threadKey] = true
+			continue
+		}
+		if conflicted[threadKey] {
+			continue
+		}
+		seenByKey[threadKey] = path.Base(relDir)
+		keys[threadKey] = true
+	}
+	return keys, conflicted, nil
+}
+
 func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, summary *InstagramImportSummary, seenKeys map[string]string) (*instagramParsedThread, error) {
-	fallbackKey := "inbox/" + path.Base(relDir)
 	dir, err := root.Open(filepath.FromSlash(relDir))
 	if err != nil {
 		return nil, fmt.Errorf("open thread dir: %w", err)
@@ -385,13 +503,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 				}
 			}
 		}
-		key := DecodeMojibake(decoded.ThreadPath)
-		if key == "" {
-			key = fallbackKey
-		} else if name, ok := strings.CutPrefix(key, "message_requests/"); ok && name == path.Base(relDir) {
-			// Accepted requests move to inbox. Keep the existing inbox IDs for both exports.
-			key = "inbox/" + name
-		}
+		key := normalizeInstagramThreadKey(decoded.ThreadPath, relDir)
 		if parsed.key != "" && parsed.key != key {
 			return nil, errors.New("conversation paths conflict between message files")
 		}
@@ -429,8 +541,9 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 			parsed.messages = append(parsed.messages, instagramParsedMessage{Message: msg, raw: raw})
 		}
 	}
+	parsed.headerRead = headerRead
 	if parsed.key == "" {
-		parsed.key = fallbackKey
+		parsed.key = normalizeInstagramThreadKey("", relDir)
 	}
 	if headerRead {
 		if prev, ok := seenKeys[parsed.key]; ok && prev != path.Base(relDir) {
@@ -518,6 +631,9 @@ func writeInstagramThread(
 	ctx context.Context, st *store.Store, root *os.Root, sourceID int64, account string,
 	thread *instagramParsedThread, opts InstagramImportOptions, existingIDs map[string]bool, summary *InstagramImportSummary,
 ) error {
+	if !thread.headerRead {
+		return nil
+	}
 	var existingConvID int64
 	var priorTitle string
 	var existingMeta sql.NullString
@@ -531,12 +647,47 @@ func writeInstagramThread(
 	}
 	existed := err == nil
 	ftsTitlePending := instagramFTSTitlePending(existingMeta)
+	// Once a conversation has been accepted into inbox, replaying an older
+	// request-only export must not demote its participants back to request-only.
+	// Newly imported requests explicitly persist instagram_request_accepted=false;
+	// reserve the archived owner-reply heuristic for legacy archives that lack
+	// the acceptance key altogether.
+	accepted, acceptedKnown := instagramRequestAcceptedState(existingMeta)
+	if acceptedKnown && accepted {
+		thread.isRequestOnly = false
+	} else if !acceptedKnown && existingConvID != 0 && thread.isRequestOnly {
+		looksAccepted, err := instagramArchivedConversationLooksAccepted(ctx, st, sourceID, existingConvID)
+		if err != nil {
+			return fmt.Errorf("check archived Instagram conversation acceptance: %w", err)
+		}
+		if looksAccepted {
+			thread.isRequestOnly = false
+		}
+	}
+	wantAccepted := !thread.isRequestOnly
 	titleChanged := existed && thread.title != "" && thread.title != priorTitle
 	if existingConvID != 0 {
+		// Persist acceptance state before promoting participants or returning
+		// on an empty inbox export so replay or interruption never rolls back
+		// an accepted conversation.
+		if !acceptedKnown || (!accepted && wantAccepted) {
+			updated, err := withInstagramRequestAccepted(existingMeta, wantAccepted)
+			if err != nil {
+				return err
+			}
+			if err := st.SetConversationMetadataContext(ctx, existingConvID, updated); err != nil {
+				return err
+			}
+			existingMeta = updated
+			accepted, acceptedKnown = wantAccepted, true
+		}
 		legacy := instagramAddress(account, "", instagramDeletedName)
 		deleted := instagramAddress(account, thread.key, instagramDeletedName)
 		if err := st.SplitConversationParticipantContext(ctx, sourceID, existingConvID, legacy.Email, deleted); err != nil {
 			return fmt.Errorf("separate deleted Instagram account: %w", err)
+		}
+		if err := reconcileInstagramRequestPeople(ctx, st, sourceID, existingConvID, account, thread.key, opts.SelfName, thread.isRequestOnly); err != nil {
+			return err
 		}
 	}
 	if len(thread.messages) == 0 && len(thread.participants) == 0 && !titleChanged && !ftsTitlePending {
@@ -563,7 +714,7 @@ func writeInstagramThread(
 	sort.Strings(names)
 	addrs := make([]mime.Address, 0, len(names))
 	for _, name := range names {
-		addrs = append(addrs, instagramAddress(account, thread.key, name))
+		addrs = append(addrs, instagramThreadAddress(account, thread.key, name, opts.SelfName, thread.isRequestOnly))
 	}
 	var partIDs map[string]int64
 	if len(addrs) > 0 {
@@ -609,6 +760,17 @@ func writeInstagramThread(
 		if err := st.SetConversationMetadataContext(ctx, convID, cleared); err != nil {
 			return err
 		}
+		existingMeta = cleared
+	}
+	if !acceptedKnown || (!accepted && wantAccepted) {
+		updated, err := withInstagramRequestAccepted(existingMeta, wantAccepted)
+		if err != nil {
+			return err
+		}
+		if err := st.SetConversationMetadataContext(ctx, convID, updated); err != nil {
+			return err
+		}
+		existingMeta = updated
 	}
 	archivedMembers, err := st.ConversationParticipantsContext(ctx, convID)
 	if err != nil {
@@ -637,7 +799,7 @@ func writeInstagramThread(
 			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
 		}
 	}
-	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
+	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", "json", plainMsgs)
 	if err != nil {
 		return err
 	}
@@ -775,7 +937,7 @@ func writeInstagramThread(
 		if err := writeInstagramAttachments(ctx, st, root, messageID, m.Attachments, opts, summary); err != nil {
 			return err
 		}
-		if err := writeInstagramReactions(ctx, st, account, thread.key, messageID, m.SentAt, newReactions, summary); err != nil {
+		if err := writeInstagramReactions(ctx, st, account, thread.key, opts.SelfName, thread.isRequestOnly, messageID, m.SentAt, newReactions, summary); err != nil {
 			return err
 		}
 	}
@@ -823,29 +985,35 @@ func refreshInstagramConversationFTS(ctx context.Context, st *store.Store, sourc
 	return nil
 }
 
-func instagramFTSTitlePending(meta sql.NullString) bool {
+const instagramRequestAcceptedKey = "instagram_request_accepted"
+
+func instagramMetaBoolState(meta sql.NullString, key string) (bool, bool) {
 	if !meta.Valid || strings.TrimSpace(meta.String) == "" {
-		return false
+		return false, false
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(meta.String), &obj); err != nil {
-		return false
+		return false, false
 	}
-	pending, _ := obj[instagramFTSTitleKey].(bool)
-	return pending
+	raw, exists := obj[key]
+	if !exists {
+		return false, false
+	}
+	v, ok := raw.(bool)
+	return v, ok
 }
 
-func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullString, error) {
+func withInstagramMetaBool(meta sql.NullString, key string, val, keepFalse bool) (sql.NullString, error) {
 	obj := map[string]any{}
 	if meta.Valid && strings.TrimSpace(meta.String) != "" {
 		if err := json.Unmarshal([]byte(meta.String), &obj); err != nil {
 			return sql.NullString{}, fmt.Errorf("parse conversation metadata: %w", err)
 		}
 	}
-	if pending {
-		obj[instagramFTSTitleKey] = true
+	if val || keepFalse {
+		obj[key] = val
 	} else {
-		delete(obj, instagramFTSTitleKey)
+		delete(obj, key)
 	}
 	if len(obj) == 0 {
 		return sql.NullString{}, nil
@@ -855,6 +1023,36 @@ func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullSt
 		return sql.NullString{}, fmt.Errorf("encode conversation metadata: %w", err)
 	}
 	return sql.NullString{String: string(raw), Valid: true}, nil
+}
+
+func instagramFTSTitlePending(meta sql.NullString) bool {
+	v, _ := instagramMetaBoolState(meta, instagramFTSTitleKey)
+	return v
+}
+
+func withInstagramFTSTitlePending(meta sql.NullString, pending bool) (sql.NullString, error) {
+	return withInstagramMetaBool(meta, instagramFTSTitleKey, pending, false)
+}
+
+func instagramRequestAcceptedState(meta sql.NullString) (bool, bool) {
+	return instagramMetaBoolState(meta, instagramRequestAcceptedKey)
+}
+
+func withInstagramRequestAccepted(meta sql.NullString, accepted bool) (sql.NullString, error) {
+	return withInstagramMetaBool(meta, instagramRequestAcceptedKey, accepted, true)
+}
+
+func instagramArchivedConversationLooksAccepted(ctx context.Context, st *store.Store, sourceID, convID int64) (bool, error) {
+	var hasFromMe bool
+	err := st.DB().QueryRowContext(
+		ctx,
+		st.Rebind(`SELECT EXISTS (SELECT 1 FROM messages WHERE source_id = ? AND conversation_id = ? AND is_from_me = TRUE)`),
+		sourceID, convID,
+	).Scan(&hasFromMe)
+	if err != nil {
+		return false, err
+	}
+	return hasFromMe, nil
 }
 
 func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Root, messageID int64, atts []Attachment, opts InstagramImportOptions, summary *InstagramImportSummary) error {
@@ -1010,12 +1208,12 @@ func mergeInstagramReactions(archived, incoming []Reaction) ([]Reaction, []React
 	return merged, added
 }
 
-func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey string, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
+func writeInstagramReactions(ctx context.Context, st *store.Store, account, threadKey, selfName string, isRequestOnly bool, messageID int64, sentAt time.Time, raw []Reaction, summary *InstagramImportSummary) error {
 	for _, r := range raw {
 		if r.Actor == "" {
 			continue
 		}
-		addr := instagramAddress(account, threadKey, r.Actor)
+		addr := instagramThreadAddress(account, threadKey, r.Actor, selfName, isRequestOnly)
 		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{addr})
 		if err != nil {
 			return err
@@ -1034,7 +1232,10 @@ func instagramHash(value string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
 }
 
-const instagramDeletedName = "Instagram User"
+const (
+	instagramDeletedName   = "Instagram User"
+	instagramRequestPrefix = "request-"
+)
 
 func instagramAddress(account, threadKey, name string) mime.Address {
 	var local string
@@ -1044,4 +1245,55 @@ func instagramAddress(account, threadKey, name string) mime.Address {
 		local = instagramHash(account + "\x00" + name)
 	}
 	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
+}
+
+// instagramThreadAddress scopes non-owner senders of unaccepted message
+// requests to their own thread so a stranger using a friend's display name is
+// never merged into the friend's contact. Accepted requests (present in inbox)
+// share the standard inbox contact address.
+func instagramThreadAddress(account, threadKey, name, selfName string, isRequestOnly bool) mime.Address {
+	if !isRequestOnly || name == selfName || name == instagramDeletedName || threadKey == "" {
+		return instagramAddress(account, threadKey, name)
+	}
+	local := instagramRequestPrefix + instagramHash(account+"\x00"+threadKey+"\x00"+name)
+	return mime.Address{Name: name, Email: local + "@instagram.messages", Domain: "instagram.messages"}
+}
+
+// reconcileInstagramRequestPeople separates previously name-shared people in
+// unaccepted message requests and promotes thread-scoped request contacts back
+// to the standard inbox contact once a request has been accepted into inbox.
+func reconcileInstagramRequestPeople(ctx context.Context, st *store.Store, sourceID, convID int64, account, threadKey, selfName string, isRequestOnly bool) error {
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("reconcile Instagram request senders: %w", err)
+	}
+	selfEmail := instagramAddress(account, "", selfName).Email
+	for _, person := range people {
+		if person.Email == selfEmail || !strings.HasSuffix(person.Email, "@instagram.messages") || strings.HasPrefix(person.Email, "deleted-") {
+			continue
+		}
+		isReqEmail := strings.HasPrefix(person.Email, instagramRequestPrefix)
+		var target mime.Address
+		switch {
+		case isRequestOnly && !isReqEmail:
+			if person.Name == "" {
+				continue
+			}
+			target = instagramThreadAddress(account, threadKey, person.Name, selfName, true)
+		case !isRequestOnly && isReqEmail:
+			if person.Name == "" {
+				continue
+			}
+			target = instagramAddress(account, threadKey, person.Name)
+		default:
+			continue
+		}
+		if target.Email == person.Email {
+			continue
+		}
+		if err := st.SplitConversationParticipantContext(ctx, sourceID, convID, person.Email, target); err != nil {
+			return fmt.Errorf("reconcile Instagram request senders: %w", err)
+		}
+	}
+	return nil
 }

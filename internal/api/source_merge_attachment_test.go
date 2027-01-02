@@ -26,6 +26,10 @@ import (
 )
 
 func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	sender, err := st.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
+	require.NoError(t, err)
 	for _, scenario := range []struct {
 		name           string
 		partKey        string
@@ -44,15 +48,13 @@ func TestSourceMergePreservesLegacyAttachmentDownloads(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			from, err := st.GetOrCreateSource("beeper", "history-example")
+			// The scenarios share an archive, so each has its own sources and bytes.
+			from, err := st.GetOrCreateSource("beeper", "history-"+scenario.name)
 			require.NoError(err)
-			into, err := st.GetOrCreateSource("beeper", "live-example")
-			require.NoError(err)
-			sender, err := st.EnsureParticipant("sender@example.test", "Example Sender", "example.test")
+			into, err := st.GetOrCreateSource("beeper", "live-"+scenario.name)
 			require.NoError(err)
 			cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, Data: config.DataConfig{DataDir: t.TempDir()}}
-			content := []byte("synthetic legacy attachment bytes")
+			content := []byte("synthetic legacy attachment bytes: " + scenario.name)
 			digest := sha256.Sum256(content)
 			hash := hex.EncodeToString(digest[:])
 			var attachmentIDs []int64

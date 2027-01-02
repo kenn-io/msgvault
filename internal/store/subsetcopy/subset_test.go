@@ -15,6 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/store/subsetcopy"
 
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -5044,7 +5045,7 @@ func TestCopySubsetPreservesUnsentDraft(t *testing.T) {
 				if sentEvidence == "origin" {
 					require.NoError(src.SetMessageMetadata(1, sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}))
 				}
-				before, err := src.LoadActivityCandidatesByIDContext(t.Context(), []int64{1, 3})
+				before, err := activityrepo.New(src).LoadActivityCandidatesByIDContext(t.Context(), []int64{1, 3})
 				require.NoError(err)
 				require.Len(before, 2)
 				require.Equal(sentEvidence == "none", before[0].Unsent)
@@ -5059,7 +5060,7 @@ func TestCopySubsetPreservesUnsentDraft(t *testing.T) {
 				dst, err := store.Open(filepath.Join(dstDir, "msgvault.db"))
 				require.NoError(err)
 				t.Cleanup(func() { _ = dst.Close() })
-				after, err := dst.LoadActivityCandidatesByIDContext(t.Context(), []int64{1, 3})
+				after, err := activityrepo.New(dst).LoadActivityCandidatesByIDContext(t.Context(), []int64{1, 3})
 				require.NoError(err)
 				require.Len(after, 2)
 				assert.Equal(sentEvidence == "none", after[0].Unsent)
@@ -5074,7 +5075,7 @@ func TestCopySubsetPreservesUnsentDraft(t *testing.T) {
 				})
 				require.NoError(err)
 				require.NoError(dst.AddMessageLabels(t.Context(), 1, []int64{labels["sent"]}))
-				after, err = dst.LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
+				after, err = activityrepo.New(dst).LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
 				require.NoError(err)
 				require.Len(after, 1)
 				assert.False(after[0].Unsent)
@@ -5188,7 +5189,7 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 				require.NoError(source.DB().QueryRowContext(t.Context(), `SELECT source_id FROM imap_drafts WHERE current_message_id = 1`).Scan(&evidenceSourceID))
 				require.Equal(int64(1), evidenceSourceID, "the only draft evidence belongs to the retired source")
 			}
-			before, err := source.LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
+			before, err := activityrepo.New(source).LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
 			require.NoError(err)
 			require.Len(before, 1)
 			require.Equal(!tc.sent, before[0].Unsent)
@@ -5200,7 +5201,7 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 			subset, err := store.Open(filepath.Join(destinationDir, "msgvault.db"))
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(subset.Close()) })
-			after, err := subset.LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
+			after, err := activityrepo.New(subset).LoadActivityCandidatesByIDContext(t.Context(), []int64{1})
 			require.NoError(err)
 			require.Len(after, 1)
 			assert.Equal(t, !tc.sent, after[0].Unsent, "the selected snapshot must retain its unsent status")
@@ -5215,13 +5216,20 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 }
 
 func TestSubsetCopiesLoopDecisions(t *testing.T) {
+	for _, table := range []string{"loop_decisions", "commitment_decisions"} {
+		t.Run(table, func(t *testing.T) { testSubsetCopiesDecisions(t, table) })
+	}
+}
+
+func testSubsetCopiesDecisions(t *testing.T, table string) {
+	t.Helper()
 	require := require.New(t)
 	ctx := t.Context()
 	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
 	source, err := store.Open(sourcePath)
 	require.NoError(err)
 	require.NoError(source.MarkMessageDeleted(1, "msg_4"))
-	_, err = source.DB().ExecContext(ctx, `INSERT INTO loop_decisions(message_id,state,snoozed_until) VALUES (1,'snoozed','2026-10-25T12:00:00Z'),(2,'done',NULL),(4,'done',NULL)`)
+	_, err = source.DB().ExecContext(ctx, `INSERT INTO `+table+`(message_id,state,snoozed_until) VALUES (1,'snoozed','2026-10-25T12:00:00Z'),(2,'done',NULL),(4,'done',NULL)`)
 	require.NoError(err)
 	require.NoError(source.Close())
 
@@ -5232,13 +5240,13 @@ func TestSubsetCopiesLoopDecisions(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(destination.Close()) })
 	var state string
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT state FROM loop_decisions WHERE message_id = 2`).Scan(&state))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT state FROM `+table+` WHERE message_id = 2`).Scan(&state))
 	require.Equal(store.LoopStateDone, state)
 	var count int
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM loop_decisions`).Scan(&count))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count))
 	require.Equal(2, count, "only selected questions carry their decisions")
 	var until time.Time
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT snoozed_until FROM loop_decisions WHERE message_id = 1`).Scan(&until))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT snoozed_until FROM `+table+` WHERE message_id = 1`).Scan(&until))
 	require.Equal(time.Date(2026, time.October, 25, 12, 0, 0, 0, time.UTC), until.UTC())
 }
 

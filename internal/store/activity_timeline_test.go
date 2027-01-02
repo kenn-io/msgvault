@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -131,7 +133,7 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	id2 := insertEmail(f.Source.ID, convA, "m-2", "Re: Q4 Budget", "Looks good", owner, alice, true, day.Add(30*time.Minute))
 	_ = insertEmail(second.ID, convB, "m-3", "Private Thread", "Top secret", bob, otherOwner, false, day.Add(time.Hour))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -688,6 +690,7 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 }
 
 func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
+	st := testutil.NewTestStore(t)
 	const phone, email = "+15550100", "alex@example.test"
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -711,7 +714,8 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 		{"the owner reads the profile with an email address", "whatsapp", false, true, "", phone, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := storetest.New(t)
+			store.EmptyArchiveForTest(t, st)
+			f := storetest.NewOn(t, st)
 			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
 			require.NoError(t, err)
 			if tc.merged {
@@ -737,7 +741,7 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 				})
 				require.NoError(t, err)
 			}
-			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 			require.NoError(t, err)
 			_, err = projector.RunOnce(t.Context())
 			require.NoError(t, err)

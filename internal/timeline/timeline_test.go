@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetinglink"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
@@ -114,7 +115,7 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	require.NoError(err)
 	require.NoError(f.Store.ReplaceMessageRecipients(evtID, "to", []int64{alice}, []string{"Alice"}))
 
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
@@ -125,6 +126,59 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	require.NoError(err)
 	src.Clock = func() time.Time { return day.Add(time.Hour) }
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
+}
+
+func TestTimelineDuringFirstIndexAndTimezoneRebuild(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2024, 2, 1, 12, 0, 0, 0, time.UTC)
+	for _, date := range []time.Time{day, day.AddDate(0, 0, 1)} {
+		f.PersistEmail(storetest.EmailSpec{From: "sender@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: date})
+	}
+	sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
+	_, _, err := f.Store.CreatePersonFromParticipant(sender)
+	require.NoError(t, err)
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.ErrorIs(t, err, activity.ErrWorkRemaining)
+
+	src := timeline.Sources{Store: f.Store, Location: time.UTC}
+	scope := timeline.Scope{Owner: true}
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Date: day.Format(time.DateOnly), Scope: scope})
+	require.NoError(t, err)
+	assert.True(t, tl.ActivityUninitialized)
+	assert.True(t, tl.ActivityPending)
+	require.Len(t, tl.Days, 1)
+	assert.NotEmpty(t, tl.Days[0].Bursts)
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	assert.Equal(t, day.Format(time.DateOnly), tl.History[0].Time.Format(time.DateOnly))
+
+	tl, err = timeline.Build(t.Context(), src, timeline.Request{With: "sender@example.test", Scope: scope})
+	require.NoError(t, err)
+	require.NotNil(t, tl.Person)
+	assert.Positive(t, tl.Person.PersonID)
+	assert.Zero(t, tl.Person.InteractionCount)
+	assert.Nil(t, tl.Person.LastContactAt)
+	assert.Empty(t, tl.Person.CadenceStatus)
+
+	for range 15 {
+		_, err = projector.RunOnce(t.Context())
+		if err == nil {
+			break
+		}
+		require.ErrorIs(t, err, activity.ErrWorkRemaining)
+	}
+	require.NoError(t, err)
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	_, err = activityrepo.New(f.Store).ClaimActivityTimezoneTransitionContext(t.Context(), ny.String())
+	require.NoError(t, err)
+	src.Location = ny
+	_, err = timeline.Build(t.Context(), src, timeline.Request{Scope: scope})
+	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
 }
 
 func TestTimelinePartialPersonHandle(t *testing.T) {
@@ -235,7 +289,7 @@ func TestTimelineAnchorSkippedDate(t *testing.T) {
 	// Mail on the 31st brings in both notes, which share the same midnight.
 	at := time.Date(2011, 12, 31, 14, 0, 0, 0, loc)
 	f.NewMessage().WithSourceMessageID("apia-mail").WithSentAt(at).Create(t, f.Store)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: loc.String()})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: loc.String()})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
@@ -282,7 +336,7 @@ func TestTimelineAnchorEqualTimeMeetingOrder(t *testing.T) {
 		time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC), msg2)
 	require.NoError(t, err)
 	msgRef := "msg:" + strconv.FormatInt(msg2, 10)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
@@ -433,7 +487,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		m.Snippet = sql.NullString{String: "Draft \xff invalid", Valid: true}
 		badID, err := f.Store.UpsertMessage(m)
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -512,7 +566,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			RawFormat: "granola_json",
 		})
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -737,7 +791,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(f.Store.ReplaceMessageRecipients(overnightID, "to", []int64{alicePart}, []string{"Alice"}))
 
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -893,7 +947,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		mB.Snippet = sql.NullString{String: "Same timestamp B", Valid: true}
 		idB, err := f.Store.UpsertMessage(mB)
 		require.NoError(err)
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -950,7 +1004,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			_, err = f.Store.UpsertMessage(m)
 			require.NoError(err)
 		}
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -1058,7 +1112,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(f.Store.ReplaceMessageRecipients(trID, "to", []int64{grace}, []string{"Grace"}))
 
-		projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+		projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = projector.RunOnce(t.Context())
 		require.NoError(err)
@@ -1135,12 +1189,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "Conversations will appear when activity has been indexed.")
+		assert.Contains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 		tl.Days[0].Notes = nil
 		tl.ActivityUninitialized = false
 		md = timeline.Markdown(tl)
 		assert.Contains(md, "- (no projected activity)")
-		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
+		assert.NotContains(md, "Activity, history, and contact details may be incomplete until indexing finishes.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {
@@ -1162,7 +1216,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			})
 			require.NoError(err)
 		}
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1252,7 +1306,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1339,7 +1393,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			require.NoError(err)
 		}
 
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "America/Sao_Paulo"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "America/Sao_Paulo"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1450,7 +1504,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fresh.Store.ReplaceMessageRecipients(allDayID, "to", []int64{alicePart}, []string{"Alice TZ"}))
 
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "America/New_York"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "America/New_York"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1552,7 +1606,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 				require.NoError(fresh.Store.ReplaceMessageRecipients(editID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
 			}
 		}
-		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		proj, err := activity.NewProjector(activityrepo.New(fresh.Store), activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
 		require.NoError(err)
@@ -1624,7 +1678,7 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 	f := storetest.New(t)
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	f.NewMessage().WithSourceMessageID("older-mail").WithSentAt(day).Create(t, f.Store)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)

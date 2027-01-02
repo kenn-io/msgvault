@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -142,10 +141,7 @@ func (f *meetingQueryFixture) persistMessage(
 }
 
 func TestMeetingLinkKeyWithUnreadableTimeMatchesNothing(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), "archive.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
+	st := sqliteTestStore(t)
 	budget, unexpandable := 100, []calendarwindow.CalendarUnexpandable(nil)
 	key := meetinglink.Key{"ical_uid", "", "event@example.test", "10000-01-01T09:59:59Z"}
 	matches, err := st.meetingOccurrencesForKeys(t.Context(), []meetinglink.Key{key}, &budget, &unexpandable)

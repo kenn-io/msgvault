@@ -213,7 +213,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 				previous.SkipReason != attachmentpolicy.SkipSizeCap ||
 				int64(previous.Size) <= maxBytes
 			if newSizeSkip {
-				imp.recordItem(syncID, m.ID, "attachment", status, kind, err)
+				imp.recordItem(ctx, syncID, m.ID, "attachment", status, kind, err)
 			}
 			marker.SkipReason = skipReason
 			if status == store.SyncRunItemStatusSkipped {
@@ -257,7 +257,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 			}
 			marker.State = attachmentpolicy.StateSkipped
 			marker.SkipReason = reason
-			imp.recordItem(syncID, m.ID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_policy", nil)
+			imp.recordItem(ctx, syncID, m.ID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_policy", nil)
 			refs = append(refs, marker)
 			sum.AttachmentsSkipped++
 			continue
@@ -286,7 +286,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 		markUnavailable := func() {
 			marker.State = attachmentpolicy.StateUnavailable
 			marker.SkipReason = attachmentpolicy.SkipSourceUnavailable
-			imp.recordItem(syncID, m.ID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_unavailable", err)
+			imp.recordItem(ctx, syncID, m.ID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_unavailable", err)
 			refs = append(refs, marker)
 			sum.AttachmentsUnavailable++
 		}
@@ -338,13 +338,8 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 		refs = append(refs, stored)
 		sum.AttachmentsDownloaded++
 	}
-	if err := imp.store.ReplaceMessageBeeperAttachments(messageID, refs); err != nil {
-		sum.Errors++
-		return false
-	}
-	// The rows above are already replaced; refresh the message's attachment
-	// flags even after a cancel so they match those rows.
-	if err := imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID); err != nil {
+	// Finish recording downloads and retry markers even if the request budget expired.
+	if err := imp.store.ReplaceMessageBeeperAttachmentsContext(context.WithoutCancel(ctx), messageID, refs); err != nil {
 		sum.Errors++
 		return false
 	}
@@ -404,7 +399,7 @@ func (imp *Importer) refreshChatContext(
 		); err != nil {
 			return nil, err
 		}
-		imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
+		imp.recordItem(ctx, syncID, chatID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
 		sum.failChat(chatID, false, gerr)
 		sum.FetchErrors++
 		sum.Errors++
@@ -444,12 +439,7 @@ func (imp *Importer) clearPendingMarkers(ctx context.Context, messageID int64) e
 			keep = append(keep, ref)
 		}
 	}
-	if err := imp.store.ReplaceMessageBeeperAttachments(messageID, keep); err != nil {
-		return err
-	}
-	// The markers are already gone, so a later run will not revisit this
-	// message. Refresh its attachment flags even after a cancel.
-	return imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID)
+	return imp.store.ReplaceMessageBeeperAttachmentsContext(ctx, messageID, keep)
 }
 
 // BackfillMedia retries eligible Beeper attachment downloads for one account:
@@ -461,7 +451,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 	if opts.AttachmentsDir == "" {
 		return nil, errors.New("attachments dir required")
 	}
-	src, err := imp.store.GetOrCreateSource(sourceTypeBeeper, opts.AccountID)
+	src, err := imp.store.GetOrCreateSourceContext(ctx, sourceTypeBeeper, opts.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -488,14 +478,15 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			return sum, verifyErr
 		}
 	}
-	syncID, err := imp.store.StartSync(src.ID, "beeper_media")
+	syncID, err := imp.store.StartSyncContext(ctx, src.ID, "beeper_media")
 	if err != nil {
 		return nil, err
 	}
 	imp = imp.scopedToSync(src.ID, syncID)
+	defer imp.store.FailSyncOnPanic(ctx, syncID)
 	defer func() {
 		if err != nil {
-			_ = imp.store.FailSync(syncID, err.Error())
+			_ = imp.store.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
 	// Preserve the carried-forward state even if this run is interrupted.
@@ -591,7 +582,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			}
 			// Do not query Beeper with a synthetic retired ID: a 404 would
 			// discard pending retry markers for media that may still exist.
-			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_retired_source_id", nil)
+			imp.recordItem(ctx, syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_retired_source_id", nil)
 			sum.AttachmentsPending++
 			continue
 		}
@@ -600,7 +591,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			// The source message is permanently gone; its pending media can
 			// never be fetched. Clear the markers — but keep the message's
 			// already-downloaded rows, which remain valid archived media.
-			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_gone", gerr)
+			imp.recordItem(ctx, syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_gone", gerr)
 			if rerr := imp.clearPendingMarkers(ctx, item.MessageID); rerr != nil {
 				sum.Errors++
 			}
@@ -610,7 +601,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			// Transient failure (outage, auth): the marker stays — count it
 			// still pending so the summary cannot claim a clean state — and
 			// the run reports the error.
-			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusError, "beeper_media_error", gerr)
+			imp.recordItem(ctx, syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusError, "beeper_media_error", gerr)
 			sum.failChat(item.ChatID, true, gerr)
 			sum.AttachmentsPending++
 			sum.FetchErrors++
@@ -627,7 +618,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 				sum.Errors++
 				continue
 			}
-			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_deleted", nil)
+			imp.recordItem(ctx, syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_deleted", nil)
 			if rerr := imp.clearPendingMarkers(ctx, item.MessageID); rerr != nil {
 				sum.Errors++
 			}
@@ -649,7 +640,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 	// all media work. Persist the final summary before completing the run so
 	// diagnostics and monitoring agree with the returned result.
 	imp.checkpointNow(ctx, syncID, state, sum)
-	if err = imp.store.CompleteSync(syncID, stateBlob); err != nil {
+	if err = imp.store.CompleteSyncContext(context.WithoutCancel(ctx), syncID, stateBlob); err != nil {
 		return sum, err
 	}
 	sum.Duration = time.Since(start)

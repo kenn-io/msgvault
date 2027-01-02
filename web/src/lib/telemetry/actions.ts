@@ -72,3 +72,7 @@ export function reportError(client: () => APIClient, kind: () => string, signal?
     return reportAction(client(), 'error_shown', 'kind', kind());
   }, signal));
 }
+
+export function reportPromo(client: APIClient, event: 'beta_notice_shown' | 'beta_notice_clicked'): void {
+  reporters.get(client)?.reportVisit({ event, properties: {} });
+}

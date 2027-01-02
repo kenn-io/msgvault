@@ -81,7 +81,7 @@ The same refusal applies to an account holding the broad `https://mail.google.co
 
 The refusal also fires when the token is stored under a Gmail alias spelling of the address you typed (dots, `+suffix`, or `googlemail.com`). Google treats those as the same account, so setting up a second spelling read-only would leave the stored spelling's access in place. The error message names the stored spelling to use, or the full revoke-and-re-add procedure when both spellings hold tokens.
 
-`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant.
+`msgvault remove-account` revokes the account's Google grant (best-effort) before deleting its token file, so removing an account and re-adding it with `--readonly` gives you a genuinely fresh, read-only grant. If something else still uses the same Google sign-in, such as Google Calendar, `remove-account` keeps the grant and tells you. In that case, follow the steps above instead.
 
 #### "currently has read-only Gmail access"
 
@@ -194,9 +194,9 @@ The container logs `/data is not owned by current user` or `permission denied` w
    enabled = true
    ```
 
-2. Verify that the token exists:
+2. Verify that the token exists, from the directory that holds `docker-compose.yml`:
    ```bash
-   docker exec msgvault ls -la /data/tokens/
+   ls -la tokens/
    ```
 
 3. Check scheduler status:
@@ -345,8 +345,21 @@ api_port = 9090
 
 ### HTTP 429 Too Many Requests
 
-The general API limit allows 10 requests per second per client IP with a burst
-of 20. Trusted loopback requests and local daemon discovery are exempt; see
+The API enforces two general rate limits by default:
+
+- **Signed-in callers** (owner API key, remote client key, agent grant, or
+  browser session): 100 requests per second with a burst of 200 per credential
+  (`auth_rate_limit_rps` / `auth_rate_limit_burst`; set
+  `auth_rate_limit_rps = 0` to disable).
+- **Callers without a valid key** (unauthenticated, failed-auth, non-loopback
+  keyless, and session-login requests): 10 requests per second with a burst of
+  20 per client IP (`rate_limit_rps` / `rate_limit_burst`).
+
+Trusted loopback requests (keyless loopback, or loopback with a valid owner
+key, remote client key, or browser session cookie) and credential-free loopback
+daemon discovery (`GET /api/ping`, `GET /api/daemon/identity`) skip the general
+limiter; loopback requests with a missing or wrong credential and session
+logins still hit the per-IP limit. See
 [Web UI & API Server: Rate Limiting](/docs/api-server/#rate-limiting). Some
 expensive endpoints have tighter limits. If you receive 429, space out requests
 and follow the `Retry-After` header.

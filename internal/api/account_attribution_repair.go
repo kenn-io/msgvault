@@ -147,13 +147,15 @@ func (s *Server) queueAccountAttributionRepair(ctx context.Context, st accountAt
 		if !ok {
 			return
 		}
-		ctx, cancel := context.WithTimeout(s.importContext, 10*time.Minute)
-		defer cancel()
-		summary, err := st.RepairAccountAttributionContext(ctx, id, nil)
+		summary, err := func() (store.AccountAttributionRepairSummary, error) {
+			defer release()
+			ctx, cancel := context.WithTimeout(s.importContext, 10*time.Minute)
+			defer cancel()
+			return st.RepairAccountAttributionContext(ctx, id, nil)
+		}()
 		failed = err != nil
-		release()
 		if summary.Scanned > 0 {
-			s.scheduleAccountIdentityCacheRebuild(ctx)
+			s.scheduleAccountIdentityCacheRebuild()
 		}
 		if err != nil {
 			s.logger.Error("failed to repair account attribution", "source_id", id, "error", err)

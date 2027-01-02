@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -42,6 +43,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/visibility"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -467,13 +469,13 @@ type MessageDetail struct {
 
 // AttachmentInfo represents attachment metadata in API responses.
 type AttachmentInfo struct {
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID          int64                        `json:"id"`
-	Filename    string                       `json:"filename"`
-	MimeType    string                       `json:"mime_type"`
-	Size        int64                        `json:"size_bytes"`
-	ContentHash string                       `json:"content_hash,omitempty"`
-	URL         string                       `json:"url,omitempty"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                         `json:"id"`
+	Filename    string                        `json:"filename"`
+	MimeType    string                        `json:"mime_type"`
+	Size        int64                         `json:"size_bytes"`
+	ContentHash string                        `json:"content_hash,omitempty"`
+	URL         string                        `json:"url,omitempty"`
 }
 
 func attachmentInfoFromStore(att store.APIAttachment) AttachmentInfo {
@@ -522,6 +524,7 @@ type hybridSearchResponse struct {
 	Generation            hybridGenerationSummary `json:"generation"`
 	TookMS                int64                   `json:"took_ms"`
 	Timings               hybridSearchTimings     `json:"timings"`
+	Rerank                *hybridRerankSummary    `json:"rerank,omitzero" nullable:"false"`
 	ScopeLabel            string                  `json:"scope_label,omitempty"`
 	ScopeSourceCount      int                     `json:"scope_source_count,omitzero"`
 	Results               []hybridSearchItem      `json:"results"`
@@ -531,6 +534,16 @@ type hybridSearchTimings struct {
 	QueryEmbeddingMS int64 `json:"query_embedding_ms"`
 	RetrievalMS      int64 `json:"retrieval_ms"`
 	HydrationMS      int64 `json:"hydration_ms"`
+	RerankMS         int64 `json:"rerank_ms,omitzero"`
+}
+
+// hybridRerankSummary reports the rerank stage of one search. Fallback names
+// the caller-safe failure category when retrieval order was preserved.
+type hybridRerankSummary struct {
+	Applied    bool   `json:"applied"`
+	Model      string `json:"model"`
+	Candidates int    `json:"candidates"`
+	Fallback   string `json:"fallback,omitempty"`
 }
 
 type similarSearchResponse struct {
@@ -588,6 +601,7 @@ type scoreBreakdown struct {
 	RRF            *float64 `json:"rrf,omitzero" nullable:"false"`
 	BM25           *float64 `json:"bm25,omitzero" nullable:"false"`
 	Vector         *float64 `json:"vector,omitzero" nullable:"false"`
+	Rerank         *float64 `json:"rerank,omitzero" nullable:"false"`
 	SubjectBoosted bool     `json:"subject_boosted,omitzero"`
 }
 
@@ -1089,13 +1103,22 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleHybridSearch(
 			w, r, searchText, parsedQuery, structuredFilter,
-			mode, explain, params.offset, pageSize, params.includeMatches, params.minScore, scope,
+			mode, explain, params.offset, pageSize, params.includeMatches, params.minScore, scope, params.rerank,
 		)
 		return
 	}
 
 	if mode == searchModeAuto {
 		s.handleAutoSearch(w, r, searchText, parsedQuery, baseAccountIDs, explain, scope)
+		return
+	}
+
+	if rerankValue, _, err := apiwire.QueryBool(r, "rerank"); err != nil {
+		apiwire.RejectBadParam(w, err)
+		return
+	} else if rerankValue {
+		apiwire.WriteError(w, http.StatusBadRequest, "rerank_unsupported_mode",
+			"rerank=true requires mode=vector or mode=hybrid")
 		return
 	}
 
@@ -1152,12 +1175,20 @@ func pageOffset(page, pageSize int) (int, error) {
 	return (page - 1) * pageSize, nil
 }
 
+// rerankChoice is what a request asked for; without a choice the server's
+// default applies.
+type rerankChoice struct {
+	value    bool
+	explicit bool
+}
+
 // hybridParams holds the vector and hybrid search parameters that explicit
 // modes and mode=auto parse the same way.
 type hybridParams struct {
 	offset, pageSize int
 	includeMatches   bool
 	minScore         float64
+	rerank           rerankChoice
 }
 
 func parseHybridParams(r *http.Request) (hybridParams, error) {
@@ -1170,6 +1201,9 @@ func parseHybridParams(r *http.Request) (hybridParams, error) {
 		return params, apiwire.NewParamError("offset", "query parameter \"offset\" must be non-negative")
 	}
 	if params.includeMatches, _, err = apiwire.QueryBool(r, "include_matches"); err != nil {
+		return params, err
+	}
+	if params.rerank.value, params.rerank.explicit, err = apiwire.QueryBool(r, "rerank"); err != nil {
 		return params, err
 	}
 	if params.minScore, err = apiwire.QueryFloat(r, "min_score"); err != nil {
@@ -1318,6 +1352,10 @@ func (s *Server) handleAutoSearch(
 		if !ok {
 			return
 		}
+		useRerank, ok := resolveRerank(w, hybridEngine, vectorCfg, params.rerank)
+		if !ok {
+			return
+		}
 		hybridCtx, cancelHybrid := autoHybridContext(ctx, vectorCfg.Embeddings.Timeout)
 		var handled bool
 		fallbackReason, handled = s.executeHybridSearch(
@@ -1325,12 +1363,18 @@ func (s *Server) handleAutoSearch(
 			searchText, parsedQuery, hybridFilter,
 			exploreSearchModeHybrid, explain,
 			hybridOffset, hybridPageSize, params.includeMatches, params.minScore,
-			scope, start, true,
+			scope, useRerank, start, true,
 		)
 		cancelHybrid()
 		if handled {
 			return
 		}
+	}
+
+	if params.rerank.explicit && params.rerank.value {
+		apiwire.WriteError(w, http.StatusBadRequest, "rerank_unsupported_mode",
+			"rerank=true requires hybrid or vector search, which was unavailable for mode=auto")
+		return
 	}
 
 	if param, ok := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames); ok {
@@ -1497,11 +1541,15 @@ func (s *Server) handleHybridSearch(
 	q string, parsed *search.Query, structuredFilter query.MessageFilter,
 	mode string, explain bool,
 	offset, pageSize int, includeMatches bool, minScore float64,
-	scope cliScope,
+	scope cliScope, rerankRequest rerankChoice,
 ) {
 	hybridEngine, backend, vectorCfg := s.vectorComponents()
 	if hybridEngine == nil {
 		s.writeVectorUnavailable(w)
+		return
+	}
+	useRerank, ok := resolveRerank(w, hybridEngine, vectorCfg, rerankRequest)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -1527,7 +1575,7 @@ func (s *Server) handleHybridSearch(
 		ctx, w, r, hybridEngine, backend, vectorCfg,
 		q, parsed, filter,
 		mode, explain, offset, pageSize, includeMatches, minScore,
-		scope, start, false,
+		scope, useRerank, start, false,
 	)
 }
 
@@ -1596,7 +1644,7 @@ func (s *Server) executeHybridSearch(
 	q string, parsed *search.Query, filter vector.Filter,
 	mode string, explain bool,
 	offset, pageSize int, includeMatches bool, minScore float64,
-	scope cliScope, start time.Time,
+	scope cliScope, useRerank bool, start time.Time,
 	allowFallback bool,
 ) (string, bool) {
 	reqCtx := r.Context()
@@ -1611,10 +1659,11 @@ func (s *Server) executeHybridSearch(
 		Limit:    fetchLimit,
 		Terms:    parsed.TextTerms,
 		Explain:  explain,
+		Rerank:   useRerank,
 	}
 
 	scoped := !filter.IsEmpty()
-	hits, meta, err := hybridEngine.Search(searchCtx, req)
+	hits, meta, err := hybridEngine.SearchWithRerankContext(searchCtx, reqCtx, req)
 	if err != nil {
 		phase := meta.FailedPhase
 		if phase == "" {
@@ -1643,6 +1692,8 @@ func (s *Server) executeHybridSearch(
 			}
 		}
 		switch {
+		case errors.Is(err, hybrid.ErrRerankNotConfigured):
+			writeRerankUnavailable(w)
 		case errors.Is(err, vector.ErrNotEnabled):
 			apiwire.WriteError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
@@ -1665,6 +1716,11 @@ func (s *Server) executeHybridSearch(
 			apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "search failed")
 		}
 		return "", true
+	}
+
+	if meta.Rerank.Err != nil {
+		s.logger.Warn("search rerank failed; returning retrieval order",
+			"fallback", meta.Rerank.Fallback, "model", meta.Rerank.Model, "error", meta.Rerank.Err)
 	}
 
 	hydrationStarted := time.Now()
@@ -1749,6 +1805,7 @@ func (s *Server) executeHybridSearch(
 				v := h.VectorScore
 				sb.Vector = &v
 			}
+			sb.Rerank = h.RerankScore
 			item.Score = sb
 		}
 		items = append(items, item)
@@ -1785,10 +1842,40 @@ func (s *Server) executeHybridSearch(
 			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      hydrationDuration.Milliseconds(),
+			RerankMS:         meta.Rerank.Duration.Milliseconds(),
 		},
+		Rerank:  rerankSummary(meta.Rerank),
 		Results: items,
 	})
 	return "", true
+}
+
+func resolveRerank(w http.ResponseWriter, engine *hybrid.Engine, cfg vector.Config, choice rerankChoice) (bool, bool) {
+	if !choice.explicit {
+		return cfg.Rerank.Enabled && cfg.Rerank.Default && engine.RerankAvailable(), true
+	}
+	if choice.value && !engine.RerankAvailable() {
+		writeRerankUnavailable(w)
+		return false, false
+	}
+	return choice.value, true
+}
+
+func writeRerankUnavailable(w http.ResponseWriter) {
+	apiwire.WriteError(w, http.StatusServiceUnavailable, "rerank_unavailable",
+		"search reranking is not available; enable [vector.rerank] and configure its API key")
+}
+
+func rerankSummary(meta hybrid.RerankMeta) *hybridRerankSummary {
+	if !meta.Requested {
+		return nil
+	}
+	return &hybridRerankSummary{
+		Applied:    meta.Applied,
+		Model:      meta.Model,
+		Candidates: meta.Candidates,
+		Fallback:   meta.Fallback,
+	}
 }
 
 func (s *Server) enrichHybridMatches(
@@ -4557,7 +4644,9 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isEngineUnsupported(err):
 			apiwire.WriteError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, inlinecache.ErrRawNotFound):
+		case errors.Is(err, store.ErrMessageNotFound):
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
+		case errors.Is(err, inlinecache.ErrRawNotFound) || errors.Is(err, sql.ErrNoRows):
 			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)

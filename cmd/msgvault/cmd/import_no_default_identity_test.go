@@ -1,19 +1,15 @@
 package cmd
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestImportNoDefaultIdentity(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
 	const phone = "+15550000001"
 	const messenger = "test.user@facebook.messenger"
 	xml := filepath.Join(t.TempDir(), "messages.xml")
@@ -22,38 +18,19 @@ func TestImportNoDefaultIdentity(t *testing.T) {
 </smses>`), 0600))
 	export := writeIMazingCSVCommandFixture(t)
 	for _, tc := range []struct {
-		name, owner string
-		args        []string
-		newCmd      func() *cobra.Command
+		sourceType, owner string
+		args              []string
 	}{
-		{"import-synctech-sms", phone, []string{xml, "--owner-phone", phone}, newImportSynctechSMSCmd},
-		{"import-imazing-csv", phone, []string{export, "--me", phone, "--timezone", "UTC"}, newImportIMazingCSVCmd},
-		{"import-messenger", messenger, []string{"../../../internal/fbmessenger/testdata/json_simple", "--me", messenger}, nil},
+		{"synctech_sms", phone, []string{"import-synctech-sms", "--owner-phone=" + phone, xml}},
+		{"imazing_csv", phone, []string{"import-imazing-csv", "--me=" + phone, "--timezone=UTC", export}},
+		{"facebook_messenger", messenger, []string{"import-messenger", "--me=" + messenger, messengerJSONFixture}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := lifecycleTestConfig(t.TempDir())
-			cmd := newTestRootCmd()
-			args := append([]string{tc.name, "--no-default-identity"}, tc.args...)
-			if tc.newCmd != nil {
-				cmd.AddCommand(tc.newCmd())
-			} else {
-				t.Cleanup(saveMessengerState(t))
-				cmd = rootCmd
-				args = append([]string{"--home", cfg.HomeDir}, args...)
-			}
-			cmd.SetArgs(args)
-			cmd.SetOut(io.Discard)
-			cmd.SetErr(io.Discard)
-			require.NoError(t, cmd.ExecuteContext(withStoreResolverConfig(t, cfg)))
-			st, err := store.Open(cfg.DatabaseDSN())
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, st.Close()) })
-			sources, err := st.GetSourcesByIdentifier(tc.owner)
-			require.NoError(t, err)
-			require.Len(t, sources, 1)
-			ids, err := st.ListAccountIdentities(sources[0].ID)
-			require.NoError(t, err)
-			assert.Empty(t, ids)
+		t.Run(tc.args[0], func(t *testing.T) {
+			f := newDaemonImportFixture(t)
+			_, stderr, err := f.run(t.Context(), append([]string{tc.args[0], "--no-default-identity"}, tc.args[1:]...)...)
+			require.NoError(t, err, stderr)
+			f.source(t, tc.sourceType, tc.owner)
+			assert.Zero(t, f.count(t, "account_identities"))
 		})
 	}
 }

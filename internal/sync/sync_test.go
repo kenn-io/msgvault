@@ -6805,6 +6805,33 @@ func TestIMAPReusedMessageID(t *testing.T) {
 	}
 }
 
+// noSourceValidationAPI fails when sync asks the server about an archived message.
+type noSourceValidationAPI struct{ *gmail.MockAPI }
+
+func (noSourceValidationAPI) SourceMessageMatches(context.Context, string, string) (bool, bool, error) {
+	return false, false, errors.New("unexpected request for an archived message")
+}
+
+func TestIMAPSharedMessageIDCopyNeedsNoServerRequest(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.SetOptions(t, func(o *Options) { o.SourceType = sourceTypeIMAP })
+	env.Mock.Profile.MessagesTotal = 1
+	env.Mock.Profile.HistoryID = 100
+	env.Mock.AddMessage("INBOX|1", scanMessage("Monday"), []string{"INBOX"})
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+
+	forwarded := append([]byte("Received: from relay.example.test\r\n"), scanMessage("Monday")...)
+	env.Mock.AddMessage("Archive|1", scanMessage("Monday"), []string{"Archive"})
+	env.Mock.AddMessage("Archive|2", forwarded, []string{"Archive"})
+	for _, id := range []string{"Archive|1", "Archive|2"} {
+		env.Mock.Messages[id].SharedMessageID = "scan@example.test"
+	}
+	env.Syncer = New(noSourceValidationAPI{env.Mock}, env.Store, env.Syncer.opts)
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0)), Errors: new(int64(0))})
+	assertMessageCount(t, env.Store, 1)
+}
+
 func TestIMAPReusedMessageIDAfterUIDValidityChange(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

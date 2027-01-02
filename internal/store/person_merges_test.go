@@ -20,7 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/store/personmerge"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
@@ -1445,8 +1448,8 @@ func TestMergePersons_DerivedState(t *testing.T) {
 	var role, evidence string
 	require.NoError(rows.Scan(&personID, &role, &evidence))
 	assert.Equal(survivor.ID, personID)
-	assert.Equal(string(store.RoleAddressed), role)
-	assert.Equal(string(store.EvidenceDirect), evidence)
+	assert.Equal(string(activityrecord.RoleAddressed), role)
+	assert.Equal(string(activityrecord.EvidenceDirect), evidence)
 	assert.False(rows.Next())
 	require.NoError(rows.Err())
 
@@ -1456,7 +1459,7 @@ func TestMergePersons_DerivedState(t *testing.T) {
 		FROM person_contact_state WHERE person_id = ?`), survivor.ID).Scan(
 		&interactionCount, &identityRevision,
 	))
-	revisions, err := f.Store.ContactRevisionsContext(ctx)
+	revisions, err := activityrepo.New(f.Store).ContactRevisionsContext(ctx)
 	require.NoError(err)
 	assert.Equal(int64(3), interactionCount,
 		"contact state must be rebuilt from three final native events, not summed")
@@ -1575,7 +1578,7 @@ func mergeDerivedStateFixture(
 		require.NoError(f.Store.ReplaceMessageRecipients(
 			directID, "to", []int64{ownerParticipant}, []string{"Owner"}))
 	}
-	projector, err := activity.NewProjector(f.Store, activity.Options{
+	projector, err := activity.NewProjector(activityrepo.New(f.Store), activity.Options{
 		Timezone: "UTC", BatchSize: 10, MaxDirectCounterparts: 1,
 	})
 	require.NoError(err)
@@ -2764,7 +2767,7 @@ func denyPersonMergeReads(t *testing.T, st *store.Store, table string) {
 	conn, connErr := st.DB().Conn(t.Context())
 	require.NoError(connErr)
 	err := conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if fail.Load() && action == sqlite3.SQLITE_READ && table == deniedTable {

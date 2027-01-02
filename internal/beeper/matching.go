@@ -3,12 +3,12 @@ package beeper
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -489,7 +489,7 @@ func (m *identityMatcher) matchStableProviderID(
 				outcome.AutoResolved = append(outcome.AutoResolved, accepted.ID)
 			}
 		case errors.Is(err, store.ErrPersonBindingConflict):
-			slog.Warn("skipping automatic identity match across durable persons",
+			logging.FromContext(ctx).Warn("skipping automatic identity match across durable persons",
 				"candidate_id", candidate.ID,
 				"left_participant_id", candidate.LeftID,
 				"right_participant_id", candidate.RightID)

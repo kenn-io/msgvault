@@ -28,6 +28,8 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
+	"go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -93,6 +95,7 @@ type MediaBatchResult struct {
 // performs at most one Docbank action per bounded pass.
 type MediaSubmitter struct {
 	store            *store.Store
+	repo             *docbank.Store
 	blobs            *attachmentstore.Store
 	client           *docbankmedia.Client
 	destination      string
@@ -125,8 +128,12 @@ func (w *MediaSubmitter) WithVoiceTranscriptSearch(client *docbankmedia.Client) 
 func NewMediaSubmitter(
 	st *store.Store, blobs *attachmentstore.Store, client *docbankmedia.Client, destination, spoolDir string,
 ) *MediaSubmitter {
+	var repo *docbank.Store
+	if st != nil {
+		repo = docbank.New(st)
+	}
 	return &MediaSubmitter{
-		store: st, blobs: blobs, client: client, destination: destination, spoolDir: spoolDir,
+		store: st, repo: repo, blobs: blobs, client: client, destination: destination, spoolDir: spoolDir,
 		actionTimeout: beeperMediaActionTimeout, uploadRate: beeperMediaUploadRate,
 	}
 }
@@ -161,7 +168,7 @@ func (w *MediaSubmitter) RunBatch(ctx context.Context) (MediaBatchResult, error)
 	if w.client == nil || w.blobs == nil {
 		return finish(nil)
 	}
-	operation, ok, err := w.store.NextBeeperMediaOperation(ctx, w.destination, time.Now().UTC())
+	operation, ok, err := w.repo.NextBeeperMediaOperation(ctx, w.destination, time.Now().UTC())
 	if err != nil || !ok {
 		return finish(err)
 	}
@@ -207,7 +214,7 @@ func (w *MediaSubmitter) prepareOperation(
 ) (mediadelivery.Operation, error) {
 	var prepared mediadelivery.Operation
 	err := w.gated(ctx, func() (err error) {
-		prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+		prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 		return err
 	})
 	return prepared, err
@@ -217,7 +224,7 @@ func (w *MediaSubmitter) prepareOperation(
 func (w *MediaSubmitter) liveMappings(ctx context.Context, processingKey string, limit int) ([]mediadelivery.Mapping, error) {
 	var mappings []mediadelivery.Mapping
 	err := w.gated(ctx, func() (err error) {
-		mappings, err = w.store.ListLiveBeeperMediaMappings(ctx, w.destination, processingKey, limit)
+		mappings, err = w.repo.ListLiveBeeperMediaMappings(ctx, w.destination, processingKey, limit)
 		return err
 	})
 	return mappings, err
@@ -225,11 +232,11 @@ func (w *MediaSubmitter) liveMappings(ctx context.Context, processingKey string,
 
 func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (MediaBatchResult, error) {
 	var result MediaBatchResult
-	consumer, err := w.store.GetAttachmentChangeConsumer(ctx, store.BeeperMediaAttachmentConsumerKey)
+	consumer, err := w.store.GetAttachmentChangeConsumer(ctx, docbank.BeeperMediaAttachmentConsumerKey)
 	var created bool
-	if errors.Is(err, store.ErrAttachmentChangeConsumerMissing) {
+	if errors.Is(err, attachmentjournal.ErrConsumerMissing) {
 		err = w.gated(ctx, func() (err error) {
-			consumer, created, err = w.store.RegisterAttachmentChangeConsumer(ctx, store.BeeperMediaAttachmentConsumerKey)
+			consumer, created, err = w.store.RegisterAttachmentChangeConsumer(ctx, docbank.BeeperMediaAttachmentConsumerKey)
 			return err
 		})
 	}
@@ -238,7 +245,7 @@ func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (Media
 	}
 	var scan mediadelivery.Scan
 	err = w.gated(ctx, func() (err error) {
-		scan, err = w.store.LoadBeeperMediaScan(ctx, w.destination)
+		scan, err = w.repo.LoadBeeperMediaScan(ctx, w.destination)
 		return err
 	})
 	if err != nil {
@@ -251,11 +258,11 @@ func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (Media
 	}
 	if !consumer.ReconciliationComplete || !time.Now().Before(scan.NextFullScanAt) {
 		if scan.PassHighWater == 0 {
-			if scan.PassHighWater, err = w.store.BeeperMediaAttachmentHighWater(ctx); err != nil {
+			if scan.PassHighWater, err = w.repo.BeeperMediaAttachmentHighWater(ctx); err != nil {
 				return result, err
 			}
 		}
-		candidates, err := w.store.ListBeeperMediaCandidates(ctx, scan.AfterAttachmentID, beeperMediaScanPageSize)
+		candidates, err := w.repo.ListBeeperMediaCandidates(ctx, scan.AfterAttachmentID, beeperMediaScanPageSize)
 		if err != nil {
 			return result, err
 		}
@@ -281,14 +288,14 @@ func (w *MediaSubmitter) discover(ctx context.Context, archiveUID string) (Media
 		var swapped bool
 		err = w.gated(ctx, func() (err error) {
 			if fullPass {
-				if err := w.store.RevokeStaleBeeperMediaMappings(ctx, w.destination); err != nil {
+				if err := w.repo.RevokeStaleBeeperMediaMappings(ctx, w.destination); err != nil {
 					return err
 				}
 			}
-			swapped, err = w.store.AdvanceBeeperMediaScan(ctx, w.destination, before, scan)
+			swapped, err = w.repo.AdvanceBeeperMediaScan(ctx, w.destination, before, scan)
 			if err == nil && swapped && fullPass && !consumer.ReconciliationComplete && scan.BaselineSequence == consumer.BaselineSequence {
 				err = w.store.CompleteAttachmentChangeReconciliation(ctx,
-					store.BeeperMediaAttachmentConsumerKey, consumer.BaselineSequence)
+					docbank.BeeperMediaAttachmentConsumerKey, consumer.BaselineSequence)
 				consumer.ReconciliationComplete = err == nil
 			}
 			return err
@@ -316,7 +323,7 @@ func (w *MediaSubmitter) reconcileCandidate(
 		}
 		var refreshed *mediadelivery.Candidate
 		err = w.gated(ctx, func() error {
-			current, gerr := w.store.GetBeeperMediaCandidate(ctx, candidate.AttachmentID)
+			current, gerr := w.repo.GetBeeperMediaCandidate(ctx, candidate.AttachmentID)
 			if errors.Is(gerr, sql.ErrNoRows) {
 				mapping = mediadelivery.Mapping{}
 				return nil
@@ -330,7 +337,7 @@ func (w *MediaSubmitter) reconcileCandidate(
 				refreshed = &current
 				return nil
 			}
-			return w.store.ReconcileBeeperMediaMapping(ctx, mapping)
+			return w.repo.ReconcileBeeperMediaMapping(ctx, mapping)
 		})
 		if err != nil {
 			return mediadelivery.Mapping{}, err
@@ -346,7 +353,7 @@ func (w *MediaSubmitter) reconcileCandidate(
 // replayJournal resolves journaled row IDs to current attachments, commits
 // local discovery and only then acknowledges the journal page.
 func (w *MediaSubmitter) replayJournal(ctx context.Context, archiveUID string) (int, error) {
-	changes, err := w.store.ListAttachmentChanges(ctx, store.BeeperMediaAttachmentConsumerKey, beeperMediaJournalPageSize)
+	changes, err := w.store.ListAttachmentChanges(ctx, docbank.BeeperMediaAttachmentConsumerKey, beeperMediaJournalPageSize)
 	if err != nil || len(changes) == 0 {
 		return 0, err
 	}
@@ -355,7 +362,7 @@ func (w *MediaSubmitter) replayJournal(ctx context.Context, archiveUID string) (
 			if attachmentID == nil {
 				continue
 			}
-			candidate, err := w.store.GetBeeperMediaCandidate(ctx, *attachmentID)
+			candidate, err := w.repo.GetBeeperMediaCandidate(ctx, *attachmentID)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -368,10 +375,10 @@ func (w *MediaSubmitter) replayJournal(ctx context.Context, archiveUID string) (
 		}
 	}
 	err = w.gated(ctx, func() error {
-		if err := w.store.RevokeStaleBeeperMediaMappings(ctx, w.destination); err != nil {
+		if err := w.repo.RevokeStaleBeeperMediaMappings(ctx, w.destination); err != nil {
 			return err
 		}
-		return w.store.AdvanceAttachmentChangeConsumer(ctx, store.BeeperMediaAttachmentConsumerKey, changes[len(changes)-1].Sequence)
+		return w.store.AdvanceAttachmentChangeConsumer(ctx, docbank.BeeperMediaAttachmentConsumerKey, changes[len(changes)-1].Sequence)
 	})
 	return len(changes), err
 }
@@ -498,7 +505,7 @@ func (w *MediaSubmitter) describeCandidate(
 // for the attachment now, so a reader can tell when a mapping no longer matches
 // the source message's transcript, timestamp or file metadata.
 func MediaRevision(ctx context.Context, st *store.Store, attachmentID int64) (string, error) {
-	candidate, err := st.GetBeeperMediaCandidate(ctx, attachmentID)
+	candidate, err := docbank.New(st).GetBeeperMediaCandidate(ctx, attachmentID)
 	if err != nil {
 		return "", err
 	}
@@ -534,7 +541,7 @@ func MediaRevisions(ctx context.Context, st *store.Store, attachmentIDs []int64)
 	revisions := make(map[int64]string, len(attachmentIDs))
 	for len(attachmentIDs) > 0 {
 		n := min(len(attachmentIDs), 500)
-		candidates, err := st.GetBeeperMediaCandidates(ctx, attachmentIDs[:n])
+		candidates, err := docbank.New(st).GetBeeperMediaCandidates(ctx, attachmentIDs[:n])
 		if err != nil {
 			return nil, err
 		}
@@ -645,7 +652,7 @@ type beeperMediaEvidence struct {
 func (w *MediaSubmitter) candidateEvidence(
 	ctx context.Context, archiveUID string, attachmentID int64,
 ) (beeperMediaEvidence, error) {
-	candidate, err := w.store.GetBeeperMediaCandidate(ctx, attachmentID)
+	candidate, err := w.repo.GetBeeperMediaCandidate(ctx, attachmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return beeperMediaEvidence{missing: true}, nil
 	}
@@ -671,7 +678,7 @@ func (w *MediaSubmitter) mappingEvidence(
 ) (beeperMediaEvidence, error) {
 	candidate := mappingCandidate(mapping)
 	if mapping.AttachmentID > 0 {
-		current, currentErr := w.store.GetBeeperMediaCandidate(ctx, mapping.AttachmentID)
+		current, currentErr := w.repo.GetBeeperMediaCandidate(ctx, mapping.AttachmentID)
 		if currentErr == nil {
 			candidate = current
 		} else if !errors.Is(currentErr, sql.ErrNoRows) {
@@ -851,9 +858,9 @@ func (w *MediaSubmitter) retain(
 	}
 	var prepared mediadelivery.Operation
 	err = w.gated(ctx, func() error {
-		candidate, err := w.store.GetBeeperMediaCandidate(ctx, operation.AttachmentID)
+		candidate, err := w.repo.GetBeeperMediaCandidate(ctx, operation.AttachmentID)
 		if errors.Is(err, sql.ErrNoRows) {
-			_, err = w.store.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
+			_, err = w.repo.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
 				ErrorCode: errBeeperMediaNoLiveOccurrence.Error(), Revoked: true,
 			})
 			return err
@@ -863,7 +870,7 @@ func (w *MediaSubmitter) retain(
 		}
 		_, currentRawHash, rawErr := w.rawMediaEvidence(ctx, candidate.SourceType, candidate.MessageID)
 		if errors.Is(rawErr, errBeeperMediaRawInvalid) {
-			_, err = w.store.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
+			_, err = w.repo.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
 				ErrorCode: errBeeperMediaRawInvalid.Error(), SourceUnavailable: true,
 			})
 			return err
@@ -884,12 +891,12 @@ func (w *MediaSubmitter) retain(
 			if fresh.gapCode != "" && fresh.rawHash != "" && currentRawHash == fresh.rawHash {
 				code = fresh.gapCode
 			}
-			_, err = w.store.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
+			_, err = w.repo.FinishBeeperMediaOperation(ctx, operation, mediadelivery.Result{
 				ErrorCode: code, SourceUnavailable: true,
 			})
 			return err
 		}
-		prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+		prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 		return err
 	})
 	if err != nil {
@@ -939,7 +946,7 @@ func (w *MediaSubmitter) artifact(
 	var prepared mediadelivery.Operation
 	var retryScheduled bool
 	err = w.gated(ctx, func() error {
-		current, err := w.store.ListLiveBeeperMediaMappings(ctx, w.destination, operation.ProcessingKey, 100)
+		current, err := w.repo.ListLiveBeeperMediaMappings(ctx, w.destination, operation.ProcessingKey, 100)
 		if err != nil {
 			return err
 		}
@@ -1009,7 +1016,7 @@ func (w *MediaSubmitter) artifact(
 			}
 		}
 		for _, gap := range gaps {
-			if err := w.store.ReconcileBeeperMediaMapping(ctx, gap); err != nil {
+			if err := w.repo.ReconcileBeeperMediaMapping(ctx, gap); err != nil {
 				return err
 			}
 		}
@@ -1026,11 +1033,11 @@ func (w *MediaSubmitter) artifact(
 				}
 				operation.DocbankSourceID, operation.SourceVersionID = sourceChanged.mapping.DocbankSourceID, sourceChanged.mapping.SourceVersionID
 				operation.ContentVersionID, operation.DocbankOccurrenceID = sourceChanged.mapping.ContentVersionID, sourceChanged.mapping.DocbankOccurrenceID
-				prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+				prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 				if err != nil {
 					return err
 				}
-				if _, err := w.store.FinishBeeperMediaOperation(ctx, prepared, mediadelivery.Result{
+				if _, err := w.repo.FinishBeeperMediaOperation(ctx, prepared, mediadelivery.Result{
 					ErrorCode: errBeeperMediaSourceChanged.Error(), Retry: true,
 				}); err != nil {
 					return err
@@ -1045,7 +1052,7 @@ func (w *MediaSubmitter) artifact(
 			return err
 		}
 		refreshed.RawHash = surviving.rawHash
-		if err := w.store.ReconcileBeeperMediaMapping(ctx, refreshed); err != nil {
+		if err := w.repo.ReconcileBeeperMediaMapping(ctx, refreshed); err != nil {
 			return err
 		}
 		transcriptSHA := surviving.descriptor.TranscriptSHA256
@@ -1059,7 +1066,7 @@ func (w *MediaSubmitter) artifact(
 		}
 		operation.DocbankSourceID, operation.SourceVersionID = donor.DocbankSourceID, donor.SourceVersionID
 		operation.ContentVersionID, operation.DocbankOccurrenceID = donor.ContentVersionID, donor.DocbankOccurrenceID
-		prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+		prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 		return err
 	})
 	if err != nil {
@@ -1127,7 +1134,7 @@ func (w *MediaSubmitter) process(
 	var vaultUID string
 	var retryScheduled bool
 	err = w.gated(ctx, func() error {
-		current, err := w.store.ListLiveBeeperMediaMappings(ctx, w.destination, operation.ProcessingKey, 1)
+		current, err := w.repo.ListLiveBeeperMediaMappings(ctx, w.destination, operation.ProcessingKey, 1)
 		if err != nil {
 			return err
 		}
@@ -1153,17 +1160,17 @@ func (w *MediaSubmitter) process(
 			if err != nil {
 				return err
 			}
-			return w.store.ReconcileBeeperMediaMapping(ctx, gap)
+			return w.repo.ReconcileBeeperMediaMapping(ctx, gap)
 		}
 		if rawErr != nil {
 			return rawErr
 		}
 		if evidence.rawHash != "" && currentRawHash != evidence.rawHash {
-			prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+			prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 			if err != nil {
 				return err
 			}
-			_, err = w.store.FinishBeeperMediaOperation(ctx, prepared, mediadelivery.Result{
+			_, err = w.repo.FinishBeeperMediaOperation(ctx, prepared, mediadelivery.Result{
 				ErrorCode: errBeeperMediaSourceChanged.Error(), Retry: true,
 			})
 			retryScheduled = err == nil
@@ -1174,19 +1181,19 @@ func (w *MediaSubmitter) process(
 			if err != nil {
 				return err
 			}
-			return w.store.ReconcileBeeperMediaMapping(ctx, gap)
+			return w.repo.ReconcileBeeperMediaMapping(ctx, gap)
 		}
 		fresh, err := descriptorMapping(w.destination, evidence.candidate, evidence.descriptor)
 		if err != nil {
 			return err
 		}
 		if !sameBeeperMediaMapping(*selected, beeperMediaEvidence{mapping: fresh}) {
-			return w.store.ReconcileBeeperMediaMapping(ctx, fresh)
+			return w.repo.ReconcileBeeperMediaMapping(ctx, fresh)
 		}
-		if err := w.store.ReconcileBeeperMediaMapping(ctx, fresh); err != nil {
+		if err := w.repo.ReconcileBeeperMediaMapping(ctx, fresh); err != nil {
 			return err
 		}
-		prepared, err = w.store.PrepareBeeperMediaOperation(ctx, operation)
+		prepared, err = w.repo.PrepareBeeperMediaOperation(ctx, operation)
 		return err
 	})
 	if err != nil {
@@ -1331,7 +1338,7 @@ func (w *MediaSubmitter) finish(
 ) (bool, error) {
 	var retained bool
 	err := w.gated(ctx, func() (err error) {
-		retained, err = w.store.FinishBeeperMediaOperation(ctx, operation, result)
+		retained, err = w.repo.FinishBeeperMediaOperation(ctx, operation, result)
 		return err
 	})
 	return retained, err

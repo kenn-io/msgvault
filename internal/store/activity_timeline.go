@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
@@ -46,7 +48,7 @@ type TimelineBurst struct {
 	Key             string
 	SourceID        int64
 	ConversationID  int64
-	Channel         ActivityChannel
+	Channel         activityrecord.Channel
 	LocalDate       string
 	FirstAt         time.Time
 	LastAt          time.Time
@@ -74,8 +76,8 @@ type TimelineMessage struct {
 	ID             int64
 	SourceID       int64
 	ConversationID int64
-	Channel        ActivityChannel
-	Direction      ActivityDirection
+	Channel        activityrecord.Channel
+	Direction      activityrecord.Direction
 	OccurredAt     time.Time
 	LocalDate      string
 	Subject        string
@@ -122,7 +124,7 @@ func (s *Store) LatestTimelineActivityDateContext(ctx context.Context, before st
 // conversation_participants fallback (when no direct to/cc/bcc recipients exist).
 func timelineParticipantPredicate(participantID int64, edges []linkEdge) (string, []any) {
 	members := sortedComponentMembers(participantID, edges)
-	match := " IN (" + int64Placeholders(len(members)) + ")"
+	match := " IN (" + dbcore.Placeholders(len(members)) + ")"
 	pred := `(
 		EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ae.message_id AND mr.participant_id` + match + `)
 		OR EXISTS (
@@ -289,7 +291,7 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 				page.Truncated = true
 				continue
 			}
-			b.Channel = ActivityChannel(channel)
+			b.Channel = activityrecord.Channel(channel)
 			b.FirstAt = firstAt.Time.UTC()
 			b.LastAt = lastAt.Time.UTC()
 			b.Key = fmt.Sprintf("burst:%d:%d:%s", b.SourceID, b.ConversationID, b.LocalDate)
@@ -451,12 +453,12 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 
 	// Merge unbound non-owner participants using the canonical activity
 	// counterpart query (handling source_is_from_me sender ownership,
-	// email/identifier matching, and owner-profile links via activityOwnerLinked).
-	candidates := make([]ActivityCandidate, len(ids))
+	// email/identifier matching, and owner-profile links via activityrecord.OwnerLinked).
+	candidates := make([]activityrecord.Candidate, len(ids))
 	for i, id := range ids {
-		candidates[i] = ActivityCandidate{MessageID: id}
+		candidates[i] = activityrecord.Candidate{MessageID: id}
 	}
-	candidates, err = s.attachActivityCounterpartsQueryerContext(ctx, tx, candidates)
+	candidates, err = activityrecord.AttachCounterparts(ctx, tx, s.ActivityRules(), candidates)
 	if err != nil {
 		return nil, fmt.Errorf("read timeline participant counterparts: %w", err)
 	}
@@ -465,7 +467,7 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	uniquePartIDs := make([]int64, 0)
 	seenPartGlobal := make(map[int64]bool)
 	for _, cand := range candidates {
-		ownerLinked := activityOwnerLinked(cand.Counterparts)
+		ownerLinked := activityrecord.OwnerLinked(cand.Counterparts)
 		seenMsg := make(map[int64]bool, len(cand.Counterparts))
 		for _, cp := range cand.Counterparts {
 			if seenMsg[cp.ParticipantID] || ownerLinked(cp) {
@@ -614,8 +616,8 @@ func (s *Store) GetTimelineMessageContext(ctx context.Context, messageID int64) 
 			return fmt.Errorf("read timeline message %d: %w", messageID, err)
 		}
 		out.ConversationTitle = sourcescope.ConversationTitle(ctx, out.SourceID, out.ConversationTitle)
-		out.Channel = ActivityChannel(channel)
-		out.Direction = ActivityDirection(direction)
+		out.Channel = activityrecord.Channel(channel)
+		out.Direction = activityrecord.Direction(direction)
 		out.OccurredAt = occurred.Time.UTC()
 		counterparts, err := s.loadTimelineCounterpartsTx(ctx, tx, []int64{out.ID})
 		if err != nil {

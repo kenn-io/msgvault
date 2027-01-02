@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 
 	"go.kenn.io/msgvault/internal/callsync"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // callResumeFlags repeats the bounds of a limited run in its resume hint.
@@ -45,13 +47,32 @@ func writeCallSyncSummary(out io.Writer, label, command, identifier string, summ
 	}
 }
 
-func accumulateCallWrites(total, current *callsync.Summary) {
-	if total == nil || current == nil {
-		return
+func runScheduledCallSync(ctx context.Context, st *store.Store, source callsync.Source, refresh func(context.Context, string) error) error {
+	state := invocationFromContext(ctx)
+	if state != nil && state.cfg != nil {
+		source.Options.AttachmentsDir = state.cfg.AttachmentsDir()
 	}
-	total.MeetingsAdded += current.MeetingsAdded
-	total.MeetingsUpdated += current.MeetingsUpdated
-	total.AttachmentsStored += current.AttachmentsStored
+	id := source.Options.Identifier
+	summary, err := source.Sync(ctx, st, false, nil)
+	if summary == nil {
+		if err == nil {
+			return nil
+		}
+		return recordSyncAttempt(ctx, source.Type, id, err)
+	}
+	if state.logger != nil {
+		for _, diagnostic := range summary.Diagnostics {
+			state.logger.Warn(source.Type+" sync diagnostic", "source", id, "diagnostic", diagnostic)
+		}
+	}
+	_ = recordSyncAttempt(ctx, source.Type, id, err)
+	if err != nil {
+		err = fmt.Errorf("%s sync %s failed: %w", source.Type, id, err)
+	}
+	return finishCallSync(err, summary, func() error {
+		// Committed calls still need a refresh after cancellation.
+		return refresh(context.WithoutCancel(ctx), source.Type+":"+id)
+	})
 }
 
 // finishCallSync refreshes caches after a successful sync, or after a failed

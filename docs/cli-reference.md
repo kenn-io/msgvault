@@ -77,20 +77,25 @@ msgvault loops list
 msgvault loops list --limit 10 --json
 msgvault loops list --person 42
 msgvault loops done 4521
+msgvault loops done c12
 msgvault loops done 4521 --questions 4521,4530
 msgvault loops snooze 4521 --until 48h
+msgvault loops snooze c12 --until 48h
 msgvault loops reopen 4521
+msgvault loops reopen c12
 ```
 
 | Command | What it does |
 |---|---|
-| `list` | Lists loops. `--limit` from 1 to 200 (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
-| `done <message-id>` | Marks the loop done. `--questions <ids>` marks only those questions: the item's `question_message_ids` from `list --json`. |
-| `snooze <message-id> --until <when>` | Hides the loop until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. Takes `--questions` like `done`. |
-| `reopen <message-id>` | Clears the done or snooze decision on one question. |
+| `list` | Lists reply loops and promises. `--limit` from 1 to 200 for each (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
+| `done <message-id\|commitment-id>` | Marks a reply loop (a message ID) or a message's promises (an ID such as `c12`) done. `--questions <ids>` marks only those reply-loop questions: the item's `question_message_ids` from `list --json`. |
+| `snooze <message-id\|commitment-id> --until <when>` | Hides a reply loop or a message's promises until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. `--questions` applies to reply loops only. |
+| `reopen <message-id\|commitment-id>` | Clears the done or snooze decision on one question or one message's promises. |
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
-showing the age, person, subject, and message ID for each loop. It adds a note
+showing the age, person, subject, and message ID for each loop. When you
+[turn on promises](usage/open-loops.md#promises), it also prints **Promises you
+made** and **Promises to you**, overdue first. It adds a note
 when `--limit` cuts the list, when it cannot read stored messages, when more
 history remains, when
 [accounts are behind](usage/open-loops.md#accounts-that-are-behind), or when it
@@ -183,16 +188,16 @@ Warnings or progress lines may precede the final error line. Draft reconciliatio
 failures keep their existing structured payload on stderr. Automate on
 `error.code` and the exit code rather than human message prose.
 
-Local invocation errors and direct API commands return the specific exit codes
-below. Commands whose work runs in a daemon-proxied subprocess still stream
-their error output to stderr, and exit `1` on runtime failure (while local
-flag/argument validation still exits `2` or `3`, paused syncs report `75` or a
-paused outcome, and signals exit `130`).
+Local invocation errors, direct API commands, and daemon-run commands return
+the classified exit codes below (falling back to `1` only for internal or
+unclassified failures or when talking to an older daemon that does not emit an
+exit code; paused syncs report `75` or a paused outcome, and signals exit
+`130`).
 
 | Exit | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Internal, unclassified, or daemon-proxied subprocess failure |
+| 1 | Internal or unclassified failure |
 | 2 | Usage error (unknown command/flag, wrong argument count, missing required flag) |
 | 3 | Invalid value |
 | 4 | Missing resource |
@@ -662,7 +667,8 @@ but local persistence failed, so sync the account.
 ## message send
 
 Send text, one file, or both to an archived Beeper chat right away. Unlike
-`draft-compose`, nothing waits in the composer. The command has no flat alias.
+`draft-compose`, nothing waits in the composer, and this command has no flat
+alias.
 
 ```bash
 msgvault message send --source-id 42 --to '!room:beeper.local' --body 'On my way'
@@ -670,45 +676,52 @@ msgvault message send --source-id 42 --to '!room:beeper.local' --file ./photo.jp
 msgvault message send --account work --to '!room:beeper.local' --body 'Yes' --reply-to 1234
 ```
 
-Sending is owner only. Agent tokens and MCP tools cannot send. Each send passes
-these checks, in order, and the first failure stops it:
+Only the owner can send messages; agent tokens and MCP tools cannot. Each send
+runs through these checks in order, stopping at the first failure:
 
-1. The source has an enabled `[[beeper.drafts]]` grant (see
-   [Beeper chat drafts](#beeper-chat-drafts)); otherwise `draft_disabled`.
-2. The chat is archived under that source; otherwise `chat_not_found`.
-3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
-   otherwise `draft_lint_failed`. Warnings appear in the result.
-4. No sync or draft write holds the source; otherwise `sync_active`.
-5. The archive verifies a direct route to exactly one person. The
-   [delivery policy](#person-delivery-policies) must allow that person or,
-   if they have no rule, the account. Account `off` always blocks sending.
-   A failed route or policy check returns `draft_required` before contacting Beeper.
-   If the chat was archived after you approved the person, the reason is
-   `approval_predates_chat`. Review the chat and approve the person again.
-6. Beeper still reports a direct chat for the same account, and the archived
-   `--reply-to` message is unchanged. A chat that has become a group since the
-   last sync returns `draft_required` with reason `chat_not_direct`.
+1. The source must have an enabled `[[beeper.drafts]]` grant (see
+   [Beeper chat drafts](#beeper-chat-drafts)). Without one, msgvault returns
+   `draft_disabled`.
+2. The chat must be archived under that source; otherwise msgvault returns
+   `chat_not_found`.
+3. The text must pass [draft lint](#draft-lint-and-validation) with no errors, or
+   the send fails with `draft_lint_failed`. Lint warnings still appear in the
+   result.
+4. No sync or draft write can hold the source. If one does, msgvault returns
+   `sync_active`.
+5. The archive must verify a direct route to exactly one person, and the
+   [delivery policy](#person-delivery-policies) must allow that person or, if
+   they have no rule, the account. An account set to `off` always blocks
+   sending. If this route or policy check fails, msgvault returns
+   `draft_required` before contacting Beeper. When the chat was archived after
+   you approved the person, the reason is `approval_predates_chat`; review the
+   chat and approve the person again.
+6. Beeper must still report a direct chat for the same account, and the archived
+   `--reply-to` message must still match Beeper's by ID, chat, and time. If the
+   chat has become a group since the last sync, msgvault returns
+   `draft_required` with reason `chat_not_direct`.
 
-When the archive verifies a recipient, both acceptance and refusal report
-`person_uid` and the deciding `policy_scope` (`person_default`, `source` or
-`system_default`). A refusal also reports the `reason`. If account sending is
-`off`, even an unverified or group chat reports `source_off` and scope
-`source`, with no person UID.
+When the archive verifies a recipient, both accepted and refused sends report
+`person_uid` and the deciding `policy_scope` (`person_default`, `source`, or
+`system_default`), and a refusal also includes the `reason`. If account sending
+is `off`, even an unverified or group chat reports `source_off` with scope
+`source` and no person UID.
 
 | Flag | Contract |
 |---|---|
 | `--account`, `--source-id` | Select exactly one Beeper source |
 | `--to` | Archived Beeper chat ID |
 | `--body` | Message text; required unless `--file` is given |
-| `--file` | One file on the daemon host; a relative path needs the local daemon |
+| `--file` | One file on the daemon host; needs the local daemon |
 | `--reply-to` | Archived message ID in the same chat to reply to |
 | `--json` | Return one JSON result |
 
 Beeper's send endpoint takes no idempotency key, so msgvault posts each message
-once and never retries. `accepted` returns Beeper's `pending_message_id`.
-`provider_rejected` means Beeper refused the upload or message. `remote_unknown`
-means the message may have been sent; read the chat before sending again. The
-sent message reaches the archive on the next Beeper sync.
+once and never retries. When a send is `accepted`, the result includes Beeper's
+`pending_message_id`. A `provider_rejected` result means Beeper refused the
+upload or message, while `remote_unknown` means the message may have been sent;
+read the chat before sending again. The sent message reaches the archive on the
+next Beeper sync.
 
 ## draft-reply
 
@@ -1316,37 +1329,41 @@ msgvault sync-full account@example.com --refresh-labels
 msgvault sync-full --source-id 42 --refresh-labels
 ```
 
-Select exactly one configured Gmail source. An ambiguous account name requires
-`--source-id`. The option rejects query, date and folder filters, and any
-positive `--limit`. Explicitly supplied empty filters are also rejected.
+Target exactly one configured Gmail source when you run `--refresh-labels`. If the
+account name is ambiguous, pass `--source-id`. This option rejects query, date,
+and folder filters (including explicitly supplied empty filters), as well as
+any positive `--limit`.
 
-The scan replaces the labels of archived messages from lightweight provider
-metadata, including an empty label set. It does not download archived
-originals again. It downloads only archived messages whose original is missing
-and messages whose earlier download failed. Mail the archive never held, such
-as mail outside an earlier `--after` filter, is skipped; run `sync-full`
-without `--refresh-labels` to archive it. When the account excludes Spam and
-Trash, the refresh still updates archived messages that are now in either
-folder, and it still skips new mail there. The usual post-sync cache refresh
-publishes label changes; `--no-build-cache` still skips that refresh.
+During the scan, msgvault reads lightweight metadata from Gmail and replaces
+the labels on each archived message, including with an empty label set. It does
+not download archived originals again, downloading only archived messages whose
+original is missing and messages whose earlier download failed. Mail your
+archive never held, such as mail outside an earlier `--after` filter, is
+skipped; to archive it, run `sync-full` without `--refresh-labels`. Even when
+your account excludes Spam and Trash, the refresh still updates archived
+messages now in either folder while still skipping new mail there. Afterward,
+the usual post-sync cache refresh publishes your label changes unless you pass
+`--no-build-cache`.
 
-The scan preserves the consumed History cursor. A source with no saved cursor,
-such as one synced only with `--after`, keeps none. The scan does not consume
-History or infer deletion from absence. Later ordinary sync replays available changes from
-that cursor, including new mail and deletions during the scan. A message
-deleted from Gmail while the scan runs keeps its archived labels until that
-later sync processes the deletion.
-Labels are read message by message, not as one atomic mailbox snapshot.
+The scan preserves the consumed History cursor, and if a source has no saved
+cursor (for example, one synced only with `--after`), the scan does not create
+one. An ordinary refresh does not consume History or infer deletion from
+absence. Later ordinary sync replays available changes from that cursor,
+including new mail and deletions during the scan. If a message is deleted from
+Gmail while the scan runs, it keeps its archived labels until that later sync
+processes the deletion. msgvault reads labels message by message, not as one
+atomic mailbox snapshot.
 
-Metadata errors, a label created in Gmail after the scan started, or a failed
-label or checkpoint save stop the scan. Labels already saved stay saved. Run
-the same command again to continue from the failed page with Gmail's current
-labels; `--noresume` starts the refresh from the beginning. A refresh never
-resumes an interrupted ordinary `sync-full`; it starts its own scan.
+The scan stops if it hits a metadata error, encounters a label created in Gmail
+after the scan started, or fails to save labels or a checkpoint. Labels already
+saved stay saved. To continue from the failed page with Gmail's current labels,
+run the same command again; to start the refresh over from the beginning, pass
+`--noresume`. A refresh never resumes an interrupted ordinary `sync-full`; it
+starts its own scan.
 
-Already-pending History recovery takes precedence and is reported in the sync
-log. It retains its broader recovery phases, including absence reconciliation
-and History catch-up.
+If History recovery is already pending, that recovery takes precedence and is
+reported in the sync log. Pending History recovery retains its broader recovery
+phases, including absence reconciliation and History catch-up.
 
 ### Gmail Spam and Trash coverage
 
@@ -1955,11 +1972,12 @@ Check a configured Hex meeting folder and register its recorder identity.
 msgvault add-hex [identifier]
 ```
 
-Uses `[[hex]]` and its required `account_email`. With one entry, the identifier
-can be omitted. Remote mode reads on the recorder; same-host mode reads on the
-daemon's host. Re-registration resets remote upload receipts. Keep the daemon
-running for same-host scheduled capture, or keep `sync-hex <identifier> --watch`
-running on the remote recorder.
+This command reads your `[[hex]]` configuration and its required
+`account_email`. If you have only one entry, you can omit the identifier. In
+remote mode, msgvault reads on the recorder; in same-host mode, it reads on the
+daemon's host. Re-registering resets remote upload receipts. For scheduled
+capture, keep the daemon running in same-host mode, or keep
+`sync-hex <identifier> --watch` running on the remote recorder.
 
 ## sync-hex
 
@@ -3376,10 +3394,11 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 Import messages from an Android `msgstore.db` or Apple `ChatStorage.sqlite`
 WhatsApp database, an encrypted Android `msgstore.db.crypt15` backup with
 `--key-file`, or one unpacked per-chat TXT file with `--format text`. Apple
-imports include text and URL messages, participants, and available names. They
-link text and URL replies to quoted messages archived from the same Apple
-source, including messages imported in the same run. Native Apple attachments
-are skipped.
+imports include text, URL, and captioned image, video, document, and GIF
+messages (recording missing-file attachment metadata), participants, and
+available names. They link text and URL replies to quoted messages archived
+from the same Apple source, including messages imported in the same run.
+Uncaptioned native Apple media messages and media downloads are skipped.
 
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
@@ -3403,7 +3422,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
+| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports do not download media files |
 | `--limit` | No | Database only: limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
@@ -3802,8 +3821,9 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | (required) | Account handle; lowercased with a leading `@` removed |
-| `--self-name` | (required) | Exact decoded export display name used to mark sent messages; does not confirm identity |
+| `--self-name` | (required) | Exact decoded export display name used to mark sent messages |
 | `--limit` | `0` | Maximum new messages per run; zero imports all; negatives rejected |
+| `--no-default-identity` | `false` | Do not auto-confirm the account owner's default identity for this source |
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only
@@ -4635,29 +4655,30 @@ msgvault diagnose-gmail-inventory --source-id 1
 msgvault diagnose-gmail-inventory --source-id 1 --json --limit 1000
 ```
 
-This command observes IDs only. It does not sync, refetch, repair, delete,
-or change archive data or recorded sync results. It uses the source's existing
-Gmail credentials. The selected source must be an existing Gmail account that
-is neither merged into another account nor kept only as history. Legacy sources
-with an empty type use the existing Gmail convention. The authenticated Gmail
-address must match the account address saved for that source; aliases or an
-outdated address require an explicit account configuration correction before
-comparing.
+Use this command to inspect message IDs only, without changing anything in your
+archive. It does not sync, refetch, repair, delete, or change archive data or
+recorded sync results. The command uses the source's existing Gmail credentials
+and requires an existing Gmail account that is neither merged into another
+account nor kept only as history. Legacy sources with an empty type follow the
+existing Gmail convention. The authenticated Gmail address must match the
+account address saved for that source; if you use an alias or have an outdated
+address, correct the account configuration explicitly before comparing.
 
-The diagnostic opens the archive read-only. Connecting can start the local
-daemon, which retains its normal startup and scheduled work. Authentication
-can invoke configured credential commands and refresh stored tokens. The
-`--timeout` budget covers diagnostic collection after the daemon connection
-is ready; it does not include daemon startup.
+The diagnostic opens your archive read-only. Connecting can start the local
+daemon, which keeps its normal startup and scheduled work, and authentication
+can invoke configured credential commands and refresh stored tokens. Your
+`--timeout` budget covers diagnostic collection after the daemon connection is
+ready and does not include daemon startup.
 
-The comparison includes every ID returned by Gmail, including Spam and Trash,
-without a search query or label filter. Earlier filtered or limited syncs may
-explain differences; the diagnostic does not reconstruct their exclusions.
-Archived IDs come from the `source_message_id` field for that source, including
-hidden messages and messages marked deleted from Gmail. Hidden messages still
-count as archived. History retained only from merged accounts may contain IDs
-from a different mailbox and is excluded, with the message count reported.
-Message content and attachment download exclusions do not remove a message ID.
+On the Gmail side, the comparison includes every ID Gmail returns, including
+Spam and Trash, without a search query or label filter. Earlier filtered or
+limited syncs may explain differences you see, and the diagnostic does not
+reconstruct their exclusions. On the archive side, IDs come from the
+`source_message_id` field for that source, including hidden messages (which
+still count as archived) and messages marked deleted from Gmail. History
+retained only from merged accounts may contain IDs from a different mailbox and
+is excluded, with the message count reported. Message content and attachment
+download exclusions do not remove a message ID.
 
 | Flag | Default | Contract |
 |---|---|---|
@@ -4668,12 +4689,13 @@ Message content and attachment download exclusions do not remove a message ID.
 | `--max-pages` | `10000` | Maximum Gmail response pages, including empty pages. Range 1–1000000. |
 | `--timeout` | `30m` | Positive duration for the diagnostic, including archive reads and Gmail retries. |
 
-Each difference has `count`, `ids`, and `omitted`. The display limit never
-changes the counts or hides the number of omitted IDs. Increase `--limit` to
-retrieve more IDs. `remote_count` is the number of unique IDs actually observed;
-`remote_observations` also counts repetitions. `shared_count` counts IDs observed
-in both places. No message bodies, original email data, attachment files or
-recorded sync outcomes are read for this comparison.
+Each difference reports `count`, `ids`, and `omitted`. The `--limit` display
+cap never changes those counts or hides the number of omitted IDs; to retrieve
+more IDs, increase `--limit`. In the summary, `remote_count` is the number of
+unique IDs actually observed, `remote_observations` also counts repetitions,
+and `shared_count` counts IDs observed in both places. This comparison does not
+read message bodies, original email data, attachment files, or recorded sync
+outcomes.
 
 | `status` | Meaning |
 |---|---|
@@ -4681,37 +4703,38 @@ recorded sync outcomes are read for this comparison.
 | `partial` | Gmail listing stopped on an error, cancellation, deadline, invalid response, repeated next-page marker or resource limit. `remote_only` contains observed candidates only. |
 | `inconclusive` | A comparison could not be established, or Gmail listing ended but the authenticated account could not be verified or its History ID changed or was unknown. |
 
-`local_complete` and `remote_complete` describe the two collections separately.
-`reason` gives a machine-readable explanation; text output describes that reason
-in words. An archive message limit or database error prevents comparison rather
-than treating an incomplete read as the full archive. Archive read failures can
-leave counts unset at zero; consult `local_complete` before interpreting them.
-On partial or inconclusive results, `local_not_observed` is `null` and
-`local_unassessed` counts archived IDs whose Gmail presence remains unknown.
-`remote_only` is `null` when no Gmail observations could be compared. Non-complete
-results return an error exit status after writing the available report. Errors
-opening or validating the archive, or invalid arguments, produce no report.
+`local_complete` and `remote_complete` track your archive and Gmail collections
+separately. `reason` gives a machine-readable explanation, and text output
+describes that same reason in words. An archive message limit or a database
+error prevents comparison rather than treating an incomplete read as your full
+archive. Archive read failures can leave counts unset at zero; check
+`local_complete` before you interpret them. On `partial` or `inconclusive`
+results, `local_not_observed` is `null` and `local_unassessed` counts archived
+IDs whose presence in Gmail remains unknown. `remote_only` is `null` when Gmail
+listing never started. Any non-`complete` result writes the available report
+and then returns an error exit status. Errors opening or validating the
+archive, or invalid arguments, produce no report.
 
 The command reads archived IDs from one consistent database view (a SQL read
-snapshot), then releases that view before contacting Gmail. Gmail's listing
-does **not** promise that all pages describe the mailbox at one instant.
-The [Gmail listing API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list)
-provides a next-page token to retrieve the following page and an estimated
-count. The command follows tokens even through empty pages and ignores the
-estimate when deciding completion. History IDs are Gmail's markers of mailbox
-changes. The command compares them before and after listing to detect observed
-changes. Matching markers do not make Gmail and the archive a single consistent
-view. A sync, merge or account change after archived IDs were read may make
-differences temporary. Repeat the observation after activity has settled when
-investigating a candidate.
+snapshot) and releases that view before contacting Gmail. Gmail's listing does
+**not** promise that all pages describe the mailbox at one instant. The
+[Gmail listing API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list)
+provides a next-page token for the following page and an estimated count; the
+command follows those tokens even through empty pages and ignores the estimate
+when deciding completion. History IDs are Gmail's markers of mailbox changes,
+and the command compares them before and after listing to detect observed
+changes. Matching markers do not make Gmail and your archive a single consistent
+view: a sync, merge, or account change after archived IDs were read may make
+differences temporary. When you investigate a candidate, repeat the observation
+after activity has settled.
 
-Messages found in Gmail but absent from the archive are investigation candidates.
-A sync may still be copying them, or earlier filters may have intentionally
-excluded them. Archived IDs not observed in a completed Gmail listing may be
-legitimate retained deletions.
-Neither differences nor equal ID sets verify saved original emails (RAW),
-attachments, extracted message data, full-text search (FTS), or stored files.
-Use `verify` and the existing targeted audits for those separate questions.
+Messages found in Gmail but absent from your archive are investigation
+candidates: a sync may still be copying them, or earlier filters may have
+intentionally excluded them. Archived IDs not observed in a completed Gmail
+listing may be legitimate retained deletions. Neither differences nor equal ID
+sets verify saved original emails (RAW), attachments, extracted message data,
+full-text search (FTS), or stored files. For those separate questions, use
+`verify` and the existing targeted audits.
 
 ## verify
 
@@ -4746,12 +4769,12 @@ msgvault attachment verify --limit 100 --json
 msgvault attachment verify --after-id 123 --limit 100 --max-bytes 1073741824 --timeout 2m
 ```
 
-This owner-only command runs in the selected daemon and uses its shared
-loose/packed readers. It does not contact Gmail. Unlike `verify`, it reads
-attachment files. Unlike `backup verify`, it checks references in the live
-archive. Daemons older than API schema 5.91.0 reject the command; upgrade the
-daemon before using it. Delegated agents and read-only remote-client keys cannot
-run this archive-wide diagnostic.
+This owner-only command runs inside your selected daemon with its shared
+loose/packed readers and does not contact Gmail. Unlike `verify`, it reads
+attachment files; unlike `backup verify`, it checks references in your live
+archive. Delegated agents and read-only remote-client keys cannot run this
+archive-wide diagnostic. Daemons older than API schema 5.91.0 reject the
+command; upgrade the daemon before you use it.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -4761,28 +4784,29 @@ run this archive-wide diagnostic.
 | `--timeout` | `2m` | Bound selection and reads; allowed range 1s–1h. Cancellation is observed between I/O calls, so a blocked filesystem call can exceed the deadline. |
 | `--json` | `false` | Emit the report as JSON instead of human-readable output. |
 
-Selection includes all retained attachment rows, even on hidden messages,
-messages marked deleted locally or at the source, and preserved source-merge
-occurrences. Each row contributes a content slot and, when present, a thumbnail
-slot. The command reads no message text or RAW MIME. It does not discover
-attachments whose SQL rows are absent.
+Across pages, selection includes all retained attachment rows, even on hidden
+messages, messages marked deleted locally or at the source, and preserved
+source-merge occurrences. Every row adds a content slot and, when present, a
+thumbnail slot. The command reads no message text or RAW MIME, and it does not
+discover attachments whose SQL rows are absent.
 
-HTTP(S)/MXC addresses, importer placeholders (`inline:pending:`, `matrix:mxc://`,
-`discord:pending:`, `slack:pending:`, `slackdump:skipped:`, `slackdump:missing:`,
-`slackdump:available:`, `chatwoot:attachment:`, `chatwoot:recording:`,
-`chatwoot:part:`, `imessage:`), and `excluded:` markers do not name retained
-local files. Without a retained hash, an explicit policy skip is an intentional
-omission; pending or failed downloads remain not materialized.
-A local path without an expected hash remains inconclusive, including when the
-row records a policy skip.
+Some locators do not name retained local files: HTTP(S)/MXC addresses,
+`excluded:` markers, and importer placeholders (`inline:pending:`,
+`matrix:mxc://`, `discord:pending:`, `slack:pending:`, `slackdump:skipped:`,
+`slackdump:missing:`, `slackdump:available:`, `chatwoot:attachment:`,
+`chatwoot:recording:`, `chatwoot:part:`, `imessage:`). Without a retained hash,
+an explicit policy skip is an intentional omission, while pending or failed
+downloads remain not materialized. A local path without an expected hash
+remains inconclusive, including when the row records a policy skip.
 
-Valid local hashes are deduplicated within the page, including case aliases and
-hashes shared by content and thumbnails. The reader follows the current pack
-index when present, otherwise canonical loose storage, including compressed
-loose files. It tries selected recorded local paths for legacy loose files only
-when no pack is authoritative. A valid loose copy does not hide an absent or
-corrupt authoritative pack. It checks one readable representation of a hash,
-not every redundant copy or every recorded path outside the page.
+Within a page, msgvault deduplicates valid local hashes, including case
+aliases and hashes shared by content and thumbnails. The reader follows the
+current pack index when present and otherwise uses canonical loose storage,
+including compressed loose files. It tries recorded local paths from selected
+rows for legacy loose files only when no pack is authoritative. A valid loose
+copy does not hide an absent or corrupt authoritative pack. For each hash, the
+reader checks one readable representation rather than every redundant copy or
+every recorded path outside the page.
 
 | Reference status | Established observation |
 |---|---|
@@ -4796,45 +4820,59 @@ not every redundant copy or every recorded path outside the page.
 | `inconclusive` | Invalid metadata, unavailable catalogue, permissions, I/O/close errors, reader limits or an observed authority change prevented a conclusion. |
 | `not_checked` | A byte limit, timeout or cancellation prevented complete verification. |
 
-JSON includes the requested `scope` (with a duration string in `timeout`), start
-and finish times, selected row/reference counts, distinct local content count,
-`contents_opened`, `contents_verified`, `references_verified`,
-`references_affected`, total `bytes_read`, per-status `counts`, and every selected
-reference's internal IDs, kind, hash, expected size, result and bounded reason.
-A shared content's byte count also appears on each reference; use the top-level
-`bytes_read` for physical I/O totals. Details are bounded by the selected rows:
-at most 2,000 slots. No detail truncation conceals failures.
+JSON output includes the requested `scope` (with a duration string in
+`timeout`), start and finish times, selected row and reference counts, the
+distinct local content count, `contents_opened`, `contents_verified`,
+`references_verified`, `references_affected`, total `bytes_read`, per-status
+`counts`, and every selected reference's internal IDs, kind, hash, expected
+size, result, and bounded reason. A shared content's byte count also appears on
+each reference; use the top-level `bytes_read` for physical I/O totals. Details
+are bounded by your selected rows (at most 2,000 slots), and no detail
+truncation conceals failures.
 
-`state=complete` means the traversal finished; consult the result counts for
-faults. `partial` means more rows remain after the selection, or a resource limit
-interrupted checking. `inconclusive` means selected slots could not be verified.
-The command prints its report, then exits nonzero on faults, partial traversal or
-inconclusive checks. SQL selection failures produce an error without a report.
-Transport/output errors also fail; an absent report is never proof of success.
+The `state` field reports one of these values:
 
-Use `next_after_id` as `--after-id` to continue. It advances only past rows without
-unfinished slots; increase the byte budget if one large object prevents progress.
-Cancellation or timeout during a catalogue lookup or recheck leaves that slot
-`not_checked` and stops the page; the resume cursor stays before its row, even
-when the stream was already consumed and closed successfully.
-`more` describes rows beyond the selected page. Each page is a new observation.
-The SQL cursor closes before file reading; there is no global transaction across
-SQL and files. New rows after selection are not covered. Removal, replacement,
-packing, repacking or unpacking can change the result; an observed authority
-change is inconclusive. Undetected changes between observations remain possible.
+- `state=complete` means the traversal finished; check the result counts for
+  faults.
+- `partial` means more rows remain after the selection or a resource limit
+  interrupted checking.
+- `inconclusive` means selected slots could not be verified.
 
-The diagnostic makes no business writes and starts no repair or maintenance job.
-Normal configuration/logging and daemon startup may create auxiliary files or
+The command prints its report and then exits nonzero on faults, partial
+traversal, or inconclusive checks. SQL selection failures return an error
+without a report, and transport or output errors also fail; an absent report is
+never proof of success.
+
+To continue to the next page, pass `next_after_id` to `--after-id`.
+`next_after_id` advances only past rows without unfinished slots; if one large
+object prevents progress, increase the byte budget. If cancellation or a
+timeout occurs during a catalogue lookup or recheck, that slot is left
+`not_checked`, the page stops, and the resume cursor stays before its row even
+when the stream was already consumed and closed successfully. `more` describes
+rows beyond the selected page.
+
+Each page is a new observation. The SQL cursor closes before file reading, with
+no global transaction across SQL and files, and new rows added after selection
+are not covered. Removal, replacement, packing, repacking, or unpacking can
+change the result: an observed authority change is inconclusive, and undetected
+changes between observations remain possible. The diagnostic itself makes no
+business writes and starts no repair or maintenance job, though normal
+configuration, logging, and daemon startup may create auxiliary files or
 perform ordinary daemon initialization and scheduled work independently.
 
-For missing MIME files, investigate the existing [targeted local repair](#repair-derived)
-only if valid retained RAW can supply them. That repair preserves existing
-corrupt evidence and does not repair a missing authoritative pack. Restore lost
-loose files or packs from a known good backup under its recovery procedure;
-[backup restore](#backup-restore) publishes a snapshot into a target directory,
-not an automatic in-place repair. Investigate catalogue or inconclusive results
-before choosing a repair. No result certifies all archive content, RAW validity,
-missing occurrences, historical completeness or future durability.
+If the report flags issues, match your next step to what failed:
+
+- For missing MIME files, investigate the existing
+  [targeted local repair](#repair-derived) only if valid retained RAW can
+  supply them. That repair preserves existing corrupt evidence and does not
+  repair a missing authoritative pack.
+- For lost loose files or packs, restore them from a known good backup under
+  its recovery procedure; [backup restore](#backup-restore) publishes a snapshot
+  into a target directory, not an automatic in-place repair.
+- For catalogue or inconclusive results, investigate before choosing a repair.
+
+No result certifies all archive content, RAW validity, missing occurrences,
+historical completeness, or future durability.
 
 ## stats
 
@@ -5029,6 +5067,24 @@ search. See
 [filename suggestion limits](architecture/search-ranking.md#filename-suggestions)
 and the [API contract](api-server.md#filename-suggestions).
 
+### person who-knows
+
+On unreleased `main`, find the people who wrote about a topic. Search operators in the topic are refused. Matched declared topics print as `declared: ...`.
+
+```bash
+msgvault person who-knows <topic words...> [flags]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `10` | Saved people, 1–50 |
+| `--evidence` | `3` | Citations per person, 1–10 |
+| `--after`, `--before` | none | RFC3339 or YYYY-MM-DD; after is inclusive, before is exclusive. Narrows messages only; declared topics have no date |
+| `--json` | false | Return the API JSON |
+
+See [topic search](usage/people.md#find-who-knows-about-a-topic) for scoring
+and exclusions.
+
 ### person track, tiers, provider, sweep, and facts
 
 Tracking chooses which profiles automatic maintenance can process; it does not
@@ -5049,7 +5105,8 @@ grant provider consent or enroll a person in briefs.
 | `person provider history [name] [--person <id>]` | Inspect redacted runs and attempts |
 | `person sweep run [--person <id>] [--limit 25] [--if-fingerprint <fingerprint>]` | Run a bounded maintenance pass for tracked people, or only the one named |
 | `person sweep status` | Read redacted progress and usage |
-| `person sweep history [--person <id>] [--limit 20]` | Read recent maintenance attempts |
+| `person sweep history [--person <id>] [--limit 20]` | List recent runs and attempts with their IDs, times, status, and counts. Leaves out profile values and message text |
+| `person sweep show <attempt-id> [--json]` | Show what one attempt decided and why, including profile values and message excerpts (owner only) |
 | `person facts catalog [--include-sensitive]` | List eligible fields, their keys, and revisions |
 | `person facts evidence <person-id>` | Inspect saved supporting evidence |
 | `person facts evidence-status <person-id>` | Inspect changes to evidence support |
@@ -5059,18 +5116,20 @@ grant provider consent or enroll a person in briefs.
 | `person facts pin <person-id> <kind> <key>` | Protect a field's current or empty value |
 | `person facts unpin <person-id> <kind> <key>` | Allow automatic resolution for the field again |
 
-Claim reads include `kind` (`fact`, `event`, `preference`)
-and `status` (`fresh`, `stale`, or `expired`). Kind comes from the claim's saved
-identity. The shipped primary channel, contact frequency, “ask me about,” interest, and favorites
-categories are preferences even if renamed. Custom attributes without an end
-date are facts. Other time-bounded claims are events, and employment claims
-remain facts regardless of an end date. Preference identity takes precedence.
+Claim reads include `kind` (`fact`, `event`, or `preference`) and `status`
+(`fresh`, `stale`, or `expired`). A claim's kind comes from its saved identity,
+with preference identity taking precedence: the shipped primary channel, contact
+frequency, “ask me about,” interest, and favorites categories stay preferences
+even if you rename them. Employment claims remain facts regardless of an end
+date. Custom attributes without an end date are facts, while other time-bounded
+claims are events.
 
-Freshness uses the newest currently supported evidence that is not future-dated: facts stay fresh for
-365 days, events for 7 days, and preferences for 90 days. A claim
-without eligible evidence is stale. A claim expires exactly at `valid_until`,
-regardless of evidence freshness. `latest_supported_at` reports the evidence
-time when available. These read fields do not change inference packets.
+Freshness uses the newest currently supported evidence that is not future-dated:
+facts stay fresh for 365 days, events for 7 days, and preferences for 90 days. A
+claim without eligible evidence is stale, though any claim expires exactly at
+`valid_until` regardless of evidence freshness. When available,
+`latest_supported_at` reports the evidence time. These read fields do not change
+inference packets.
 
 All of these commands accept `--json`. Pass catalog keys, not slugs, for fact
 pins. Evidence, claims, and decisions accept an exact `--target`, and
@@ -5358,32 +5417,38 @@ the `all` policy. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 
-`create --github <login>` makes a person from a public GitHub profile. It
-binds the person to the `github` participant for the lowercase login and
-creates that participant when the archive has none. The
-[GitHub source](usage/github.md) and GitHub notification mail use the same
-identity, so existing and future threads for that participant belong to the new
-person. GitHub's name, company, blog, and public email become unapproved
+`create --github <login>` creates a person from a public GitHub profile. It binds
+the person to the `github` participant for the lowercase login, creating that
+participant if the archive has none. The [GitHub source](usage/github.md) and
+GitHub notification mail use the same identity, so existing and future threads
+for that participant belong to the new person. You can combine `--github` only
+with `--json` and `--if-exists`. A login that already has a person is refused,
+or returned unchanged when you pass `--if-exists return`. Organization accounts
+are refused.
+
+The daemon queries GitHub with its configured token (`[github] token_file` or
+`token_env`, or `MSGVAULT_GITHUB_TOKEN` in its environment if neither is set).
+GitHub shows the public email only to an authenticated request. This lookup
+works with scheduled GitHub sync disabled and leaves the sync setting unchanged.
+
+GitHub's name, company, blog, and public email are saved as unapproved
 GitHub-sourced card values that cite `https://github.com/<login>`. To export
 them to the configured CardDAV write target, run `person publish <id> --preview`
-and then `person publish <id> --approve <token>`. The
-daemon asks GitHub with its configured token (`[github] token_file` or
-`token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment). The lookup works
-with scheduled GitHub sync disabled and leaves the sync setting unchanged.
-GitHub shows the public email only to an authenticated request. `--github`
-accepts only `--json` and `--if-exists`. A login that already has a person is
-refused, or returned unchanged with `--if-exists return`. Organization accounts
-are refused. A value that does not validate is left out. An email another
-person's card or an unlinked participant holds is left out and reported. An
-email already linked to the new person's own participants is kept. If several
-organizations match the company and `--org` could not pick one, the company is
-left out. Add it with
-`msgvault employment add --person <id> --organization <id>`. A blog that is a
-bare domain gets `https://`. A blog with another scheme, or one that is not a
-valid address, is left out. A profile with no name uses an observed name
-from the login's linked participants, else the login. The company appears on
-the proposed card for approval. Like `--org`, it reuses a matching organization
-or creates one when none matches.
+and then `person publish <id> --approve <token>`. Any value that does not
+validate is left out. Each field follows these rules:
+
+- **Name.** If the profile has no name, msgvault uses an observed name from the
+  login's linked participants, or falls back to the login.
+- **Email.** If another person's card or an unlinked participant holds the
+  email, msgvault leaves it out and reports it. An email already linked to the
+  new person's own participants is kept.
+- **Blog.** A bare domain gets `https://`. A blog with another scheme, or one
+  that is not a valid address, is left out.
+- **Company.** Like `--org`, a company reuses a matching organization or creates
+  one when none matches, and appears on the proposed card for approval. If
+  several organizations match the company and `--org` could not pick one,
+  msgvault leaves it out; add it with
+  `msgvault employment add --person <id> --organization <id>`.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no
@@ -5464,12 +5529,12 @@ shipped definitions and full workflow.
 
 ## person delivery policies
 
-Only the owner can manage delivery policies. Choose one target for
-`read-delivery-policy`, `set-delivery-policy` or `clear-delivery-policy`.
-Read the target first and use the returned revision in place of the example
-number. A stale revision fails with `revision_conflict`. Saved address reads and
+Only the owner can manage delivery policies. Choose one target per call to
+`read-delivery-policy`, `set-delivery-policy`, or `clear-delivery-policy`. Read
+the target first and pass its returned revision in place of the example number;
+a stale revision fails with `revision_conflict`. Saved address reads and
 receipts include the exact domain rule when no address or person rule applies.
-Read the account separately to check its fallback or veto.
+To check the account's fallback or veto, read the account separately.
 
 ```bash
 msgvault person read-delivery-policy --source-id 42
@@ -5479,36 +5544,38 @@ msgvault person set-delivery-policy --domain example.com send_allowed --expected
 msgvault person clear-delivery-policy --domain example.com --expected-revision 2 --reason 'Review individually'
 ```
 
-Each target accepts `send_allowed` or `draft_only`. Only an account accepts
-`off`, which blocks every send through that account, including
-[comment replies](#comment-reply) and [calendar guest notifications](usage/calendar.md#control-events).
-Drafting stays available.
+Targets accept `send_allowed` or `draft_only`, except international (`xn--`)
+domains, which accept only `draft_only`. Only an account accepts `off`, which
+blocks every send through that account, including
+[comment replies](#comment-reply) and
+[calendar guest notifications](usage/calendar.md#control-events). Drafting stays
+available.
 
-Public comment replies and calendar guest notifications still work with no
-account rule. The default `draft_only` blocks neither. Set `draft_only` or
-`off` explicitly to block both, including dry runs. For Google Calendar, set the rule
-on the Gmail or calendar source. An IMAP rule for the same address doesn't
-block invitations.
+Without an account rule, public comment replies and calendar guest notifications
+still work; the default `draft_only` blocks neither. To block both, including
+dry runs, set `draft_only` or `off` explicitly on the account. For Google
+Calendar, set the rule on either the Gmail or the calendar source; an IMAP rule
+for the same address doesn't block invitations.
 
-When the account is not `off`, msgvault checks these rules in order and
-uses the first one that applies to the recipient.
+When the account is not `off`, msgvault checks these rules in order and uses the
+first one that applies to the recipient:
 
 1. A saved email address, selected by `<person-uid> --endpoint <email>`.
 2. A person, selected by `<person-uid>`. Approving all routes requires
-   `--person-all-routes`. Addresses added later need fresh approval.
-3. An exact lowercase ASCII email domain, selected by `--domain`. Use the
-   IDNA ASCII spelling (`xn--`) for international names. List subdomains separately,
-   including `www`.
+   `--person-all-routes`, and addresses added later need fresh approval.
+3. An exact lowercase ASCII email domain, selected by `--domain`. For
+   international names, use the IDNA ASCII spelling (`xn--`), which accepts only
+   `draft_only`. List subdomains separately, including `www`.
 4. One source account, selected by `--source-id`. The default is `draft_only`.
 
-When checking a send, msgvault can allow an email address through a domain
-or account rule only if it is saved and declared for exactly one person.
+During a send check, msgvault can allow an email address through a domain or
+account rule only if the address is saved and declared for exactly one person.
 Addresses with a non-ASCII domain or an `xn--` label need address or person
-approval. An address rule covers only its own spelling. Stale approvals still
-block sending. msgvault has no email sender.
+approval. An address rule covers only its own spelling, and stale approvals
+still block sending. msgvault has no email sender.
 
-[Direct Beeper chats](#message-send) use only the person and account rules
-and still require the provider grant. Clearing a rule restores inheritance.
+[Direct Beeper chats](#message-send) use only the person and account rules and
+still require the provider grant. Clearing a rule restores inheritance.
 
 ---
 
@@ -5903,14 +5970,14 @@ opt in to cross-source deduplication.
 | `--no-backup` | Skip the database backup before merging |
 | `-y`, `--yes` | Skip confirmation prompt |
 
-Chat mode requires one Beeper `--account` and `--dry-run` or `--yes`. Apply requires
-at least one token from a dry run. Tokens bind the rows to hide and their match
-evidence; changes to either fail the batch atomically. Renames and new unmatched
-messages do not invalidate a token. Possible overlaps needing review are not
-necessarily duplicates. Ambiguous copies and unique historical evidence remain
-visible. Undo restores visibility;
-`deletion purge-deduped` permanently purges selected hidden rows. See
-[Deduplication](usage/deduplication.md) for details.
+To use chat mode, pass one Beeper `--account` together with `--dry-run` or
+`--yes`. Applying changes requires at least one token from a dry run. Each token
+binds the rows to hide and their match evidence; if either changes, the batch
+fails atomically. Renames and new unmatched messages do not invalidate a token.
+Possible overlaps needing review are not necessarily duplicates, and ambiguous
+copies and unique historical evidence stay visible. Undoing a run restores
+visibility, while `deletion purge-deduped` permanently purges selected hidden
+rows. See [Deduplication](usage/deduplication.md) for details.
 
 ---
 
@@ -6052,13 +6119,12 @@ Run read-only health checks on the archive. Each check is a subcommand.
 
 ### doctor fts
 
-Compare a bounded page of search documents with stored message text, subjects,
-senders, recipient search fields and saved voice transcripts, through the
-configured daemon.
-This command opens the archive read-only.
-It does not repair, migrate, rebuild, synchronize, or contact message providers.
-Daemon startup and scheduled work keep their normal lifecycle effects; use an
-isolated copy with scheduled work disabled for operator verification.
+Compare a bounded page of search documents with your stored message text,
+subjects, senders, recipient search fields, and saved voice transcripts through
+the configured daemon. This command opens the archive read-only and does not
+repair, migrate, rebuild, synchronize, or contact message providers. Daemon
+startup and scheduled work keep their normal lifecycle effects; for operator
+verification, use an isolated copy with scheduled work disabled.
 
 ```bash
 msgvault doctor fts --limit 100 --timeout 30s --json
@@ -6072,75 +6138,93 @@ msgvault doctor fts --cursor '<next_cursor>' --json
 | `--cursor` | Empty | Resume the reported interval on the same archive and indexing format |
 | `--json` | `false` | Emit one bounded JSON report instead of text |
 
-Selection includes all persisted messages, including source-deleted and hidden
-rows, in increasing internal ID order. The first page fixes `through_id` to the
-largest visible ID. The cursor binds that bound and the completed prefix to the
-archive identity, backend and indexing format. Keep cursors private with the
-reports: they contain archive identity, but no message content or provider IDs.
-A cursor is a continuation, not an authorization token or a saved SQL snapshot.
+Selection includes all persisted messages in increasing internal ID order,
+including source-deleted and hidden rows. The first page fixes `through_id` to
+the largest visible ID, and the returned cursor binds `through_id` and the
+completed prefix to the archive identity, backend, and indexing format. Keep
+cursors private with your reports: they contain archive identity, though no
+message content or provider IDs. A cursor is a continuation, not an
+authorization token or a saved SQL snapshot.
 
-Each entry has `state` of `matched`, `defect`, or `inconclusive`. `issues` can
-contain `missing`, `obsolete_version` (PostgreSQL), `document_mismatch`,
-`auxiliary_mismatch` (PostgreSQL phrase-search fields), or `identity_mismatch`
-(SQLite row identity). An inconclusive entry may also have a proven issue;
-`defects` counts entries with issues, and `inconclusive` counts unfinished
-comparisons. These counts can overlap. No private text or raw SQL error is
-included. `empty_document` identifies an empty expected document; a matching
-empty document is legitimate.
+Each entry reports a `state` (`matched`, `defect`, or `inconclusive`) and an
+`issues` list that can contain:
 
-The report always identifies `backend`. With `backend: "sqlite"`,
-`indexing_version: 0` means the version is not applicable: SQLite has no
-PostgreSQL-style document version. Zero does not mean missing or obsolete;
-use the entry state and issues for those findings. With `backend: "postgres"`,
-`indexing_version` reports the expected format, currently 3.
+- `missing`
+- `obsolete_version` (PostgreSQL)
+- `document_mismatch`
+- `auxiliary_mismatch` (PostgreSQL phrase-search fields)
+- `identity_mismatch` (SQLite row identity)
 
-PostgreSQL uses the current v3 preparation, vector construction and NULL-safe
-`search_fts_fields` comparison. A current version alone does not establish a
-match. An empty vector differs from a legitimate v3 empty document, which still
-contains separators. If the expected vector itself overflows, the result is
-`inconclusive`, with `expected_vector_overflow`; no cause is inferred from a
-stored empty vector. SQLite compares the five FTS5 content columns and row
-identity. Saved voice transcripts share the Cc column on SQLite and use a
-separate field on PostgreSQL. These checks compare saved search documents. They
-do not verify the underlying index structure, how text was extracted from
-original messages or split into search terms, or the original message bytes.
-Existing database integrity checks cover a different dimension.
+An inconclusive entry may also carry a proven issue. In the summary, `defects`
+counts entries with issues and `inconclusive` counts unfinished comparisons;
+these counts can overlap. Reports include no private text or raw SQL errors.
+`empty_document` identifies an empty expected document, and a matching empty
+document is legitimate.
 
-Inputs are limited to 1,000,000 bytes per document field and 256 recipients.
-The recipient address/name preflight allows 1,000,000 bytes on SQLite or
-1,000,000 characters on PostgreSQL. SQLite reads and measures bytes so embedded
-NUL characters cannot hide a suffix. SQL bounds text before transfer. Inputs
-exceeding those limits yield `inconclusive` with
-`input_limit`; a truncated comparison never establishes a match. Missing body
-rows use the empty-body rule of stored-message indexing. Indexing paths that
-supply their own documents can differ from this stored-data rule, for example
-when they take Beeper sender names from raw payloads. A mismatch
-establishes that difference, not its cause or a provider ingestion defect.
+The report always identifies `backend` and `indexing_version`. On
+`backend: "sqlite"`, `indexing_version: 0` means document versioning is not
+applicable: SQLite has no PostgreSQL-style document version. Zero does not mean
+missing or obsolete; check entry `state` and `issues` for those findings. On
+`backend: "postgres"`, `indexing_version` reports the expected format,
+currently 3.
 
-Each message uses one read-only SQL snapshot, with repeatable read on PostgreSQL
-and a read transaction on SQLite. A concurrent commit cannot split that
-message's comparison. Different messages and pages can see different commits.
-Deletion after selection is `inconclusive`. Later insertions and writes behind
-the cursor are outside the guarantee, including late commits with lower IDs.
-Use a quiescent copy for a stable full traversal, and restart from the first page
-after repair or when a fresh assessment is needed.
+Each backend compares saved search documents in its own way:
 
-`complete` describes exhaustion of the selected interval for this page. `outcome`
-is `ok` only when selection completed, all comparisons were conclusive, and no
-defects were found. It is `defects` for a completed conclusive page with defects,
-and `incomplete` for remaining pages, inconclusive entries, SQL failures or
-interruption. Only `ok` exits successfully. Counts apply to each report; retain
-and combine every page, since a final successful page does not clear earlier
-findings. Inconclusive entries are recorded and advance the cursor; review their
-internal IDs and repeat a fresh traversal after resolving the limitation.
-Cancellation, timeout and SQL failure leave the interrupted row eligible in
-`next_cursor`. If transport cancellation or an output failure loses the report,
-retry the original cursor; repeating observations is safe. No checkpoint is
-written to the archive.
+- **PostgreSQL.** Uses the current v3 preparation, vector construction, and a
+  NULL-safe `search_fts_fields` comparison. A current version alone does not
+  establish a match. An empty vector differs from a legitimate v3 empty
+  document, which still contains separators. If the expected vector itself
+  overflows, the result is `inconclusive` with `expected_vector_overflow`; no
+  cause is inferred from a stored empty vector. Saved voice transcripts use a
+  separate field.
+- **SQLite.** Compares the five FTS5 content columns and row identity. Saved
+  voice transcripts share the Cc column.
+
+These checks compare saved search documents. They do not verify the
+underlying index structure, how text was extracted from original messages or
+split into search terms, or the original message bytes; existing database
+integrity checks cover a different dimension.
+
+Inputs are limited to 1,000,000 bytes per document field and 256 recipients. The
+recipient address/name preflight allows 1,000,000 bytes on SQLite or 1,000,000
+characters on PostgreSQL. SQLite reads and measures bytes so embedded NUL
+characters cannot hide a suffix, and SQL bounds text before transfer. Inputs
+exceeding those limits yield `inconclusive` with `input_limit`; a truncated
+comparison never establishes a match. Missing body rows use the empty-body rule
+of stored-message indexing. Indexing paths that supply their own documents can
+differ from that stored-data rule, for example when they take Beeper sender
+names from raw payloads; a mismatch establishes that difference, not its cause
+or a provider ingestion defect.
+
+Each message uses one read-only SQL snapshot (repeatable read on PostgreSQL, or
+a read transaction on SQLite), and a concurrent commit cannot split that
+message's comparison. Different messages and pages can still see different
+commits. Deletion after selection is `inconclusive`, and later insertions and
+writes behind the cursor, including late commits with lower IDs, are outside
+the guarantee. For a stable full traversal, use a quiescent copy, and restart
+from the first page after repair or whenever you need a fresh assessment.
+
+`complete` reports whether this page exhausted the selected ID interval.
+`outcome` summarizes the page and determines the exit status (only `ok` exits
+successfully):
+
+- `ok` means selection completed, all comparisons were conclusive, and no
+  defects were found.
+- `defects` means a completed conclusive page found defects.
+- `incomplete` means pages remain, entries were inconclusive, a SQL failure
+  occurred, or the run was interrupted.
+
+Counts apply to each report; keep and combine every page, because a final
+successful page does not clear earlier findings. Inconclusive entries are
+recorded and advance the cursor; review their internal IDs and repeat a fresh
+traversal after resolving the limitation. Cancellation, timeout, and SQL
+failure leave the interrupted row eligible in `next_cursor`. If transport
+cancellation or an output failure loses the report, retry the original cursor;
+repeating observations is safe, and no checkpoint is written to the archive.
 
 Older daemons reject `doctor fts` through the CLI runner's command allowlist.
-An API version shared with another feature does not establish command support.
-Use a CLI and daemon that both contain this command.
+An API version shared with another feature does not establish command support;
+use a CLI and daemon that both contain this command.
 
 ## rebuild-fts
 
@@ -6630,9 +6714,10 @@ it.
 
 Each listener publishes its actual bound port after startup (including when
 started on port zero) and removes its record on orderly shutdown. `status` skips
-records whose process has exited or whose process-start identity cannot be
-verified, including when another process reuses the PID. Stdio sessions do not
-listen on a port and do not appear. An empty JSON list means no HTTP listeners
+records when it can tell the process exited or another process reused its PID.
+When a Linux sandbox shares the host's msgvault home but can't check the host
+PID, the listener appears as `unchecked` (`"pid_unchecked": true` in JSON).
+Stdio sessions do not listen on a port and do not appear. An empty JSON list means no HTTP listeners
 were found in this application's configured data directory.
 
 Start the Model Context Protocol server to connect AI assistants to your
@@ -6813,14 +6898,17 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
+`status` exits 0 even when no daemon is running. For a health check, add
+`--check`, which exits 1 unless the daemon answers its health endpoint.
+
 When no daemon is running, `status` also shows the path to the background
 daemon's log, `serve.log`, if that file exists. If you run `msgvault serve`
 yourself, in a terminal or as a service, its errors go to that terminal or the
 service's output instead, even after a restart from the Web UI, and any
 `serve.log` is from an earlier background run.
 
-These lifecycle commands take no command-specific flags; they read `config.toml`
-and any [runtime environment overrides](configuration.md#environment-variables).
+These lifecycle commands read `config.toml` and any
+[runtime environment overrides](configuration.md#environment-variables).
 See [Web UI & API Server](/docs/api-server/) for endpoints, or inspect the
 generated OpenAPI contract with `msgvault openapi` or `/openapi.json` on a
 running server. See [Configuration](/docs/configuration/#server) for server
@@ -7433,9 +7521,15 @@ account, even if that account still shows a copy. The error gives one
 then remove the account again.
 
 Attachment files are removed only when no other account references the same
-content hash. A Discord bot token stays stored while another registered guild
-uses it and is deleted once its last source is removed. The daemon rebuilds the
-shared Parquet analytics cache automatically.
+content hash. The daemon rebuilds the shared Parquet analytics cache
+automatically.
+
+A sign-in stays stored while anything else in msgvault still uses it, and the
+command says what does. For example, Gmail, Google Calendar, Google Contacts and
+SMS backups from Google Drive can share one Google sign-in. Microsoft mail,
+Microsoft calendar, Beeper and Discord sign-ins can also serve several accounts.
+The sign-in is deleted with its last user, and Google access is revoked. If
+msgvault cannot check what uses a sign-in, it keeps it.
 
 People fact evidence that quoted the account's messages keeps its record but
 loses the quoted text. Backups made before the removal still contain it.
@@ -7818,9 +7912,11 @@ them. Fast search and sender totals update after the next cache refresh.
 share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
 message, and it never contacts message providers. Re-syncing live sources whose
-importers restore reappearing messages (such as Slack, Discord, Signal, msmail,
+importers restore reappearing messages (such as Slack, Discord, msmail,
 CalDAV, or inline) clears the mark if the message is synced again before
-`msgvault gc` runs.
+`msgvault gc` runs. Signal Android backup imports keep deletion marks across
+reruns so older backups cannot restore messages deleted for everyone; clear a
+manual mark on a Signal message with `--undo`.
 
 ```bash
 msgvault deletion mark --ids 101,102,103
@@ -8338,17 +8434,19 @@ msgvault policy set SOURCE_ID CONVERSATION_ID full
 msgvault policy reset SOURCE_ID CONVERSATION_ID
 ```
 
-`list` always prints JSON. Saved CLI overrides win over config. `reset` restores
-config or automatic selection. JSON includes the effective tier, roster
-count with known/unknown status, last activity, override origin and `staged: false`.
-Set/reset enforce eligibility immediately and request an analytics rebuild when
-automatic rebuilding is enabled. Derived cleanup failures are reported as pending
-for daemon retry. Completion does not mean the cache has finished rebuilding.
+`list` always prints JSON, including each conversation's effective tier, roster
+count with known/unknown status, last activity, override origin, and
+`staged: false`. Saved CLI overrides take precedence over config, and `reset`
+restores config or automatic selection. Both `set` and `reset` enforce
+eligibility right away; when automatic rebuilding is enabled, they also request
+an analytics rebuild. If derived cleanup fails, the command reports it as
+pending for the daemon to retry. When the command finishes, the cache may still
+be rebuilding.
 
-For Slack, Slackdump, Beeper, Discord and Teams, `TIER` can also be `stub` or
-`skip`. Other sources reject both. Stored history stays. The section linked above
-covers what each tier keeps, the Discord user ID that `stub` needs, and how to
-bring back messages after loosening a tier.
+For Slack, Slackdump, Beeper, Discord, and Teams, `TIER` can also be `stub` or
+`skip`, while other sources reject both. Stored history stays intact. The
+section linked above explains what each tier keeps, the Discord user ID that
+`stub` needs, and how to bring back messages after loosening a tier.
 
 ## import-tiktok
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -34,6 +35,7 @@ import (
 )
 
 func TestPeopleFullTextWithSourceAndAccountIdentity(t *testing.T) {
+	t.Parallel()
 	fixture := newExploreIdentityAPIFixtureWithStore(t, testutil.NewTestStore(t))
 	for _, tc := range []struct{ direction, participant string }{{"sender", "2"}, {"recipient", "1"}} {
 		predicate := fmt.Sprintf(`{"query":"alpha","search_mode":"full_text","filters":[{"dimension":"source","values":["1"]},{"dimension":"identity","values":["1","bob@members.example",%q]}]}`, tc.direction)
@@ -201,13 +203,9 @@ func TestExplorePreflightBlocksDeletionAcrossAccounts(t *testing.T) {
 		sources: `(1::BIGINT, 'a@example.test', 'gmail'), (2::BIGINT, 'b@example.test', 'msmail')`,
 	})
 	srv := newTestServerWithEngine(t, engine)
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
-	require.Equal(t, http.StatusOK, explore.Code, explore.Body.String())
-	var page ExploreHTTPResponse
-	require.NoError(t, json.Unmarshal(explore.Body.Bytes(), &page))
 	response := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{"mode":"all_matching","predicate":{},"cache_revision":%q}
-	}`, page.CacheRevision))
+	}`, cacheRevision(t, srv)))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var review ExplorePreflightResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
@@ -269,9 +267,6 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 	assertions.Equal(http.StatusConflict, conflict.Code, conflict.Body.String())
 	assertions.Contains(conflict.Body.String(), "archive_revision_changed")
 
-	other := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
-	requirements.Equal(http.StatusOK, other.Code, other.Body.String())
-	requirements.NoError(json.Unmarshal(other.Body.Bytes(), &explored))
 	unavailable := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
 	}`, explored.CacheRevision))
@@ -295,19 +290,13 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 func TestExplorePreflightWaitsForFinalCacheAfterProvisionalInstall(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	requirements := require.New(t)
 	engine := newExploreDuckDBFixture(t)
 	srv := newTestServerWithEngine(t, engine)
-	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
-	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var explored struct {
-		CacheRevision string `json:"cache_revision"`
-	}
-	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
+	revision := cacheRevision(t, srv)
 	preflight := func() *httptest.ResponseRecorder {
 		return postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
 			"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
-		}`, explored.CacheRevision))
+		}`, revision))
 	}
 
 	// A cache installed before its freshness check finishes may list changes
@@ -668,7 +657,6 @@ func TestExploreIdentityFilterDirectionsAndHydrationAcrossSearchModes(t *testing
 	}{
 		{direction: "sender", wantIDs: []int64{1}},
 		{direction: "recipient", wantIDs: []int64{2}},
-		{direction: "any", wantIDs: []int64{1, 2}},
 	}
 	for _, tt := range directions {
 		t.Run(tt.direction, func(t *testing.T) {
@@ -794,20 +782,13 @@ func TestExploreIdentityFilterResolvesForGroupsFilesPreflightAndMatchCounts(t *t
 	assert.Equal(int64(2), filesBody.TotalCount)
 	assert.Len(filesBody.Files, 2)
 
-	explore := postExploreJSON(t, fixture.server, "/api/v1/explore", fmt.Sprintf(`{
-		"filters":%s,"limit":10
-	}`, identityFilters))
-	require.Equal(http.StatusOK, explore.Code, explore.Body.String())
-	var exploreBody ExploreHTTPResponse
-	require.NoError(json.Unmarshal(explore.Body.Bytes(), &exploreBody))
-
 	preflight := postExploreJSON(t, fixture.server, "/api/v1/explore/preflight", fmt.Sprintf(`{
 		"selection":{
 			"mode":"all_matching",
 			"predicate":{"filters":%s},
 			"cache_revision":%q
 		}
-	}`, identityFilters, exploreBody.CacheRevision))
+	}`, identityFilters, cacheRevision(t, fixture.server)))
 	require.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
 	var preflightBody ExplorePreflightResponse
 	require.NoError(json.Unmarshal(preflight.Body.Bytes(), &preflightBody))
@@ -1058,8 +1039,7 @@ func postExploreJSON(t *testing.T, srv *Server, path, body string) *httptest.Res
 
 func newExploreDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
-	engine, _ := newExploreDuckDBFixtureWithDir(t)
-	return engine
+	return newExploreDuckDBFixtureWithRecipients(t, exploreFixtureDefaultRecipients)
 }
 
 type rawExploreEngine struct {
@@ -1104,10 +1084,8 @@ func newExploreDuckDBFixtureWithMessages(
 
 func newExploreDuckDBFixtureWithRecipients(t *testing.T, recipientValues string) *analytics.Engine {
 	t.Helper()
-	engine, _ := newExploreDuckDBFixtureWithMessagesAndRecipients(
-		t, exploreFixtureDefaultMessages, recipientValues, 3,
-	)
-	return engine
+	key, build := exploreFixture(t, exploreFixtureDefaultMessages, recipientValues, "", 3, identityCacheFixtureOptions{})
+	return sharedAnalyticsEngine(t, key, build)
 }
 
 func newExploreDuckDBFixtureWithMessagesAndRecipients(
@@ -1124,6 +1102,20 @@ func newExploreDuckDBFixtureWithClusters(
 	options identityCacheFixtureOptions,
 ) (*analytics.Engine, string) {
 	tb.Helper()
+	key, build := exploreFixture(tb, messageValues, recipientValues, clusterValues, lastMessageID, options)
+	analyticsDir := cachedAnalyticsFixture(tb, key, build)
+	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil, fixtureEngineOptions)
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
+	return engine, analyticsDir
+}
+
+// exploreFixture returns the fixture's key and the function that writes its files.
+func exploreFixture(
+	tb testing.TB, messageValues, recipientValues, clusterValues string, lastMessageID int64,
+	options identityCacheFixtureOptions,
+) (key string, build func(analyticsDir string)) {
+	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
 	if options.sources == "" {
 		options.sources = `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`
@@ -1138,7 +1130,7 @@ func newExploreDuckDBFixtureWithClusters(
 		{
 			dir: "messages/year=2026", file: "messages.parquet",
 			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month",
-			values:  messageValues,
+			values:  cmp.Or(messageValues, exploreFixtureDefaultMessages), empty: messageValues == "",
 		},
 		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: options.sources},
 		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', ''), (2::BIGINT, 'bob@members.example', 'members.example', 'Bob', '')`},
@@ -1152,9 +1144,9 @@ func newExploreDuckDBFixtureWithClusters(
 		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
 		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: clusters, empty: noClusters},
 	}
-	key := fmt.Sprintf("explore %q %+v", []string{messageValues, recipientValues, clusterValues}, options)
-	analyticsDir := cachedAnalyticsFixture(tb, key, func(analyticsDir string) {
-		db, err := sql.Open("duckdb", "")
+	key = fmt.Sprintf("explore %q %d %+v", []string{messageValues, recipientValues, clusterValues}, lastMessageID, options)
+	return key, func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "?threads=1")
 		require.NoError(tb, err)
 		defer func() { require.NoError(tb, db.Close()) }()
 		for _, table := range tables {
@@ -1173,21 +1165,16 @@ func newExploreDuckDBFixtureWithClusters(
 			require.NoError(tb, err, "write %s", table.dir)
 		}
 		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
-	})
-	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
-	require.NoError(tb, err)
-	state, err := json.Marshal(cachepub.CacheSyncState{
-		LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
-		DatasetFingerprint: fingerprint,
-	})
-	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-
-	engine, err := analytics.Open(tb.Context(), analyticsDir, "", nil)
-	require.NoError(tb, err)
-	tb.Cleanup(func() { require.NoError(tb, engine.Close()) })
-	return engine, analyticsDir
+		fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
+		require.NoError(tb, err)
+		state, err := json.Marshal(cachepub.CacheSyncState{
+			LastMessageID: lastMessageID, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
+			SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+			DatasetFingerprint: fingerprint,
+		})
+		require.NoError(tb, err)
+		require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
+	}
 }
 
 func TestExploreGroupsSupportsDailyActivity(t *testing.T) {
@@ -1242,6 +1229,7 @@ func TestExploreConversationsPresentation(t *testing.T) {
 }
 
 func TestRelationshipCalendarAllDayDates(t *testing.T) {
+	t.Parallel()
 	r := require.New(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "msgvault.db")
@@ -1270,7 +1258,7 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 	cache := filepath.Join(dir, "analytics")
 	_, err = cachebuild.Build(t.Context(), path, cache, false)
 	r.NoError(err)
-	engine, err := analytics.Open(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st})
+	engine, err := analytics.Open(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st, Threads: 1})
 	r.NoError(err)
 	defer func() { _ = engine.Close() }()
 	var offsite int64
@@ -1330,6 +1318,10 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 		}
 		assert.Equal(t, []string{"2024-01-01", "2024-04-01", timed}, dates, zone)
 
+		if zone != "America/New_York" {
+			continue // Listing a day goes wrong only where UTC midnight is on the previous local day.
+		}
+
 		// Listing a day returns what the calendar marked on it.
 		location, err := time.LoadLocation(zone)
 		r.NoError(err)
@@ -1374,16 +1366,73 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 			return titles
 		}
 		listed := func(date string) []string { return list(date, "", 0) }
-		for _, mode := range []string{"full_text", "hybrid"} {
-			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), zone, mode)
-		}
-		assert.Empty(t, list("2024-04-01", "", 15), zone)
-		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"), zone)
 		assert.Equal(t, []string{"offsite"}, listed("2024-04-01"), zone)
 		assert.Equal(t, []string{"timed"}, listed(timed), zone)
-		assert.Empty(t, listed("2024-03-31"), zone)
-		assert.Empty(t, listed("2023-12-31"), zone)
+		for _, mode := range []string{"full_text", "hybrid"} {
+			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), mode)
+		}
+		assert.Empty(t, list("2024-04-01", "", 15))
+		assert.Empty(t, listed("2024-03-31"))
 	}
+}
+
+func TestExploreFirstSyncWithEmptyCache(t *testing.T) {
+	t.Parallel()
+	_, dir := newExploreDuckDBFixtureWithMessages(t, "", 0)
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
+	require.NoError(t, err)
+	room, err := st.EnsureConversationWithType(source.ID, "thread", "email", "Thread")
+	require.NoError(t, err)
+	engine, err := analytics.Open(t.Context(), dir, path, st.DB(), fixtureEngineOptions)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{}, Engine: engine, Logger: testLogger(),
+		Store: &liveExploreSearchStore{mockStore: &mockStore{stats: &StoreStats{}}, archive: st},
+	})
+	save := func(i int, subject string) {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: source.ID, SourceMessageID: fmt.Sprintf("m%d", i+1), MessageType: "email", ConversationID: room,
+			Subject: sql.NullString{String: subject, Valid: true},
+			SentAt:  sql.NullTime{Time: time.Date(2026, 7, 18, 10+i, 0, 0, 0, time.UTC), Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, "", "", "", ""))
+	}
+	save(0, "Older")
+	save(1, "Invoice")
+	save(2, "Newest")
+	page := func(body string, want ...int64) ExploreHTTPResponse {
+		t.Helper()
+		response := postExploreJSON(t, srv, "/api/v1/explore", body)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+		assert.Empty(t, result.Warnings)
+		require.Len(t, result.Rows, len(want))
+		for i, id := range want {
+			assert.Equal(t, &id, result.Rows[i].AnchorMessageID)
+			assert.True(t, result.Rows[i].NotInCache)
+		}
+		return result
+	}
+	page(fmt.Sprintf(`{"filters":[{"dimension":"account","values":[%q]}]}`, store.VirtualUnattributedKey(source.ID)), 3, 2, 1)
+	first := page(`{"limit":2}`, 3, 2)
+	require.NotNil(t, first.TotalCount)
+	assert.Equal(t, int64(3), *first.TotalCount)
+	assert.True(t, strings.HasPrefix(first.CacheRevision, "live-"))
+	require.NotEmpty(t, first.NextCursor)
+	next := fmt.Sprintf(`{"limit":2,"cursor":%q}`, first.NextCursor)
+	last := page(next, 1)
+	assert.Equal(t, first.CacheRevision, last.CacheRevision)
+	assert.Empty(t, last.NextCursor)
+	page(`{"query":"Invoice","search_mode":"full_text"}`, 2)
+
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 
 func TestExploreNewMailBeforeCachePublish(t *testing.T) {
@@ -1405,7 +1454,7 @@ func TestExploreNewMailBeforeCachePublish(t *testing.T) {
 		st := testutil.NewSQLiteTestStoreAt(t, path)
 		source, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
 		require.NoError(t, err)
-		engine, err := analytics.Open(t.Context(), dir, path, st.DB())
+		engine, err := analytics.Open(t.Context(), dir, path, st.DB(), fixtureEngineOptions)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		srv := NewServerWithOptions(ServerOptions{

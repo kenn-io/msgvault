@@ -5,12 +5,10 @@ package cmd
 import (
 	"bytes"
 	"io"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/clisearch"
 	"hegel.dev/go/hegel"
 )
 
@@ -53,25 +51,6 @@ func TestCLISearchOutputErrors(t *testing.T) {
 		rootCmd.SetArgs(args)
 		require.ErrorIs(ht, executeRootContext(t.Context(), rootCmd), io.ErrClosedPipe)
 		assert.NotContains(ht, stderr.String(), "Usage:")
-	})
-}
-
-func TestCLISearchResultEligibility(t *testing.T) {
-	if helpTestSubprocess(t) {
-		return
-	}
-	ensureHelpLayout(rootCmd)
-	hegel.Test(t, func(ht *hegel.T) {
-		task := hegel.Draw(ht, hegel.SampledFrom(cliSearchTasks))
-		query := task.query + " " + hegel.Draw(ht, hegel.Text())
-		limit := hegel.Draw(ht, hegel.Integers(1, 20))
-		results := clisearch.Search(rootCmd, query, limit, cliSearchOptions())
-		require.NotEmpty(ht, results)
-		for _, result := range results {
-			assert.NotContains(ht, cliSearchExcluded, result.Command)
-			command, _, err := rootCmd.Find(strings.Fields(strings.TrimPrefix(result.Command, "msgvault ")))
-			require.NoError(ht, err)
-			assert.False(ht, isHelpOnlyGroup(command))
-		}
-	})
+		// Each case indexes the whole command tree twice.
+	}, hegel.WithTestCases(4))
 }

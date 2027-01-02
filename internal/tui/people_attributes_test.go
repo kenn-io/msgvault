@@ -791,12 +791,12 @@ func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) 
 		model, _ = sendKey(t, model, input)
 	}
 
-	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	assert.Contains(tuitest.StripANSI(model.peopleState.form.View(&model.styles)), "Ctrl+S saves")
+	_, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	require.NotNil(save)
 	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	assert.Equal("line1\nline2", *backend.setRequests[0].Value.Text)
-	assert.Contains(tuitest.StripANSI(model.peopleState.form.View(&model.styles)), "Ctrl+S saves")
 }
 
 func TestPeopleLongTextEditPreservesMultilineDraftAcrossStaleReload(t *testing.T) {
@@ -881,6 +881,9 @@ func TestPeopleAttributeEscapeCancelsBeforeBackendMutation(t *testing.T) {
 	model, cmd := sendKey(t, model, keyEsc())
 
 	assert.Nil(cmd)
+	model, cmd = sendKey(t, model, key('y'))
+
+	assert.Nil(cmd)
 	assert.Empty(backend.setRequests)
 	assert.Equal(contactform.None, model.peopleState.form.Overlay)
 	assert.Equal(modalQuitConfirm, model.modal, "People form must consume Esc before root modal")
@@ -936,4 +939,140 @@ func TestPeopleContactTabWaitsForContactLoad(t *testing.T) {
 	assert.Nil(t, cmd)
 	assert.Equal(t, peopleTabOverview, model.peopleState.tab)
 	assert.Equal(t, uint64(5), model.peopleState.requestID)
+}
+
+func openPeopleAttributeForm(
+	t *testing.T, backend *fakePeopleAttributesBackend, field store.AttributeFieldType, current string,
+) Model {
+	t.Helper()
+	definition := tuitest.EditableDefinition(
+		"nickname", "Nickname", store.AttributeValueText, field, store.AttributeCardinalitySingle,
+	)
+	group := peoplebrowser.AttributeGroup{Definition: definition}
+	open := keyEnter()
+	if current != "" {
+		group.Current = []store.PersonAttributeValue{peopleValue(9, 0, definition, tuitest.TextValue(current))}
+		open = key('e')
+	}
+	model := peopleAttributesModel(backend, group)
+	if current != "" {
+		model, _ = sendKey(t, model, keyDown())
+	}
+	model, _ = sendKey(t, model, open)
+	require.Equal(t, contactform.AttributeValue, model.peopleState.form.Overlay)
+	return model
+}
+
+func TestPeopleFormEscapeAsksBeforeDiscardingChanges(t *testing.T) {
+	tests := []struct {
+		name string
+		open func(t *testing.T) Model
+		edit tea.KeyPressMsg
+	}{
+		{name: "new field name", edit: key('x'), open: func(t *testing.T) Model {
+			t.Helper()
+			model, _ := sendKey(t, peopleAttributesModel(&fakePeopleAttributesBackend{}), key('n'))
+			return model
+		}},
+		{name: "new field type", edit: keyRight(), open: func(t *testing.T) Model {
+			t.Helper()
+			model, _ := sendKey(t, peopleAttributesModel(&fakePeopleAttributesBackend{}), key('n'))
+			model, _ = sendKey(t, model, keyTab())
+			return model
+		}},
+		{name: "added value", edit: key('x'), open: func(t *testing.T) Model {
+			t.Helper()
+			return openPeopleAttributeForm(t, &fakePeopleAttributesBackend{}, store.AttributeFieldText, "")
+		}},
+		{name: "edited value", edit: key('x'), open: func(t *testing.T) Model {
+			t.Helper()
+			return openPeopleAttributeForm(t, &fakePeopleAttributesBackend{}, store.AttributeFieldText, "Al")
+		}},
+		{name: "edited long text", edit: key('x'), open: func(t *testing.T) Model {
+			t.Helper()
+			return openPeopleAttributeForm(t, &fakePeopleAttributesBackend{}, store.AttributeFieldTextarea, "one\n\ttwo")
+		}},
+		{name: "brief command", edit: key('x'), open: func(t *testing.T) Model {
+			t.Helper()
+			backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}}
+			model, _ := sendKey(t, peopleBriefModel(backend, testPersonBrief()), key(':'))
+			return model
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert := assert.New(t)
+			untouched, _ := sendKey(t, test.open(t), keyEsc())
+			assert.Equal(contactform.None, untouched.peopleState.form.Overlay, "an unchanged form closes at once")
+
+			model := test.open(t)
+			overlay := model.peopleState.form.Overlay
+			model, _ = sendKey(t, model, test.edit)
+			edited := tuitest.StripANSI(model.renderView())
+
+			model, _ = sendKey(t, model, keyEsc())
+			assert.Equal(overlay, model.peopleState.form.Overlay)
+			assert.Contains(tuitest.StripANSI(model.renderView()), "Discard unsaved changes?")
+
+			model, cmd := sendKey(t, model, keyEnter())
+			assert.Nil(cmd, "only y discards")
+			assert.Contains(tuitest.StripANSI(model.renderView()), "Discard unsaved changes?")
+
+			model, _ = sendKey(t, model, keyEsc())
+			assert.Equal(edited, tuitest.StripANSI(model.renderView()), "Esc returns to the edited form")
+
+			model, _ = sendKey(t, model, keyEsc())
+			model, _ = sendKey(t, model, key('n'))
+			assert.Equal(edited, tuitest.StripANSI(model.renderView()), "n returns to the edited form")
+
+			model, _ = sendKey(t, model, keyEsc())
+			model, _ = sendKey(t, model, key('y'))
+			assert.Equal(contactform.None, model.peopleState.form.Overlay)
+		})
+	}
+}
+
+func TestPeopleFormEscapeWaitsForPendingSave(t *testing.T) {
+	t.Run("value", func(t *testing.T) {
+		assert := assert.New(t)
+		model := openPeopleAttributeForm(t, &fakePeopleAttributesBackend{}, store.AttributeFieldText, "")
+		model, _ = sendKey(t, model, key('x'))
+		model, save := sendKey(t, model, keyEnter())
+		saved := tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
+
+		model, _ = sendKey(t, model, keyEsc())
+		assert.Equal(contactform.AttributeValue, model.peopleState.form.Overlay)
+		view := tuitest.StripANSI(model.renderView())
+		assert.Contains(view, "Saving value...")
+		assert.NotContains(view, "Esc cancels")
+
+		model = sendMsg(t, model, saved)
+		assert.Equal(contactform.None, model.peopleState.form.Overlay)
+		assert.Contains(model.peopleState.attributesNotice, "Value saved")
+	})
+
+	t.Run("new field", func(t *testing.T) {
+		assert := assert.New(t)
+		definition := tuitest.EditableDefinition(
+			"nickname", "Nickname", store.AttributeValueText,
+			store.AttributeFieldText, store.AttributeCardinalitySingle,
+		)
+		model := peopleAttributesModel(&fakePeopleAttributesBackend{createdDefinition: &definition})
+		model, _ = sendKey(t, model, key('n'))
+		model, _ = sendKey(t, model, key('x'))
+		for range 3 {
+			model, _ = sendKey(t, model, keyTab())
+		}
+		model, save := sendKey(t, model, keyEnter())
+		created := tuitest.CommandMessage[peopleFieldCreatedMsg](t, save)
+
+		model, _ = sendKey(t, model, keyEsc())
+		assert.Equal(contactform.NewField, model.peopleState.form.Overlay)
+		view := tuitest.StripANSI(model.renderView())
+		assert.Contains(view, "Saving field...")
+		assert.NotContains(view, "Esc cancels")
+
+		model = sendMsg(t, model, created)
+		assert.Equal(contactform.AttributeValue, model.peopleState.form.Overlay)
+	})
 }

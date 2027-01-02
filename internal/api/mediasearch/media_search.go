@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
 )
 
 type Handler struct {
@@ -253,12 +254,12 @@ type mediaSearchScopeError struct{ err error }
 func (e *mediaSearchScopeError) Error() string { return e.err.Error() }
 func (e *mediaSearchScopeError) Unwrap() error { return e.err }
 
-func searchEligible(o store.MessageMediaOccurrence, origin string, revisions map[int64]string) bool {
+func searchEligible(o docbank.MessageMediaOccurrence, origin string, revisions map[int64]string) bool {
 	return o.RetentionState == mediadelivery.RetentionRetained && o.VaultUID != "" && o.DocbankSourceID != "" &&
 		o.SourceVersionID != "" && o.ContentVersionID != "" && transcriptRevisionMatches(o, origin, revisions[o.AttachmentID])
 }
 
-func (reader *MessageRecordingReader) searchRevisions(ctx context.Context, occurrences []store.MessageMediaOccurrence) (map[int64]string, error) {
+func (reader *MessageRecordingReader) searchRevisions(ctx context.Context, occurrences []docbank.MessageMediaOccurrence) (map[int64]string, error) {
 	ids := make([]int64, 0, len(occurrences))
 	seen := make(map[int64]bool)
 	for _, o := range occurrences {
@@ -270,7 +271,7 @@ func (reader *MessageRecordingReader) searchRevisions(ctx context.Context, occur
 	return mediasubmit.MediaRevisions(ctx, reader.Store, ids)
 }
 
-func mediaSearchSource(o store.MessageMediaOccurrence) docbankmedia.SearchMediaSource {
+func mediaSearchSource(o docbank.MessageMediaOccurrence) docbankmedia.SearchMediaSource {
 	return docbankmedia.SearchMediaSource{SourceID: o.DocbankSourceID, SourceVersionID: o.SourceVersionID, ContentVersionID: o.ContentVersionID}
 }
 
@@ -284,7 +285,8 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 		response.Partial = true
 		response.Degradations = append(response.Degradations, "semantic_unconfigured")
 	}
-	occurrences, err := reader.Store.ListMediaSearchOccurrences(ctx, reader.Destination, scope)
+	repo := docbank.New(reader.Store)
+	occurrences, err := repo.ListMediaSearchOccurrences(ctx, reader.Destination, scope)
 	if err != nil {
 		return response, err
 	}
@@ -305,7 +307,7 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 	if len(selectors) > docbankmedia.MaxSearchVersions {
 		return response, errMediaSearchScope
 	}
-	supplied := []store.MessageMediaOccurrence{}
+	supplied := []docbank.MessageMediaOccurrence{}
 	for _, o := range occurrences {
 		if searchEligible(o, "generated", nil) && o.SuppliedInputID != "" {
 			supplied = append(supplied, o)
@@ -365,7 +367,7 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 	if err != nil {
 		return response, &mediaSearchScopeError{err}
 	}
-	current, err := reader.Store.ListMediaSearchOccurrences(ctx, reader.Destination, scope)
+	current, err := repo.ListMediaSearchOccurrences(ctx, reader.Destination, scope)
 	if err != nil {
 		return response, err
 	}
@@ -375,7 +377,7 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 		response.Partial = response.Partial || selection.Completeness != "complete"
 	}
 	supplied = supplied[:0]
-	fresh := make(map[string]store.MessageMediaOccurrence, len(current))
+	fresh := make(map[string]docbank.MessageMediaOccurrence, len(current))
 	for _, o := range current {
 		fresh[o.OccurrenceRef] = o
 		if oversized[mediaSearchSource(o)] {
@@ -389,18 +391,18 @@ func (reader *MessageRecordingReader) SearchRecordings(ctx, remoteCtx context.Co
 	if err != nil {
 		return response, err
 	}
-	before := make(map[string]store.MessageMediaOccurrence, len(occurrences))
+	before := make(map[string]docbank.MessageMediaOccurrence, len(occurrences))
 	for _, o := range occurrences {
 		before[o.OccurrenceRef] = o
 		if _, exists := fresh[o.OccurrenceRef]; !exists {
 			response.Partial = true
 		}
 	}
-	response.UnavailableOccurrences, err = reader.Store.MediaSearchLocalGaps(ctx, reader.Destination, scope)
+	response.UnavailableOccurrences, err = repo.MediaSearchLocalGaps(ctx, reader.Destination, scope)
 	if err != nil {
 		return response, err
 	}
-	currentSources := make(map[docbankmedia.SearchMediaSource][]store.MessageMediaOccurrence)
+	currentSources := make(map[docbankmedia.SearchMediaSource][]docbank.MessageMediaOccurrence)
 	for _, o := range current {
 		previous, exists := before[o.OccurrenceRef]
 		source := mediaSearchSource(o)

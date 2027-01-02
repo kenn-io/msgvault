@@ -3,7 +3,6 @@ package cmd
 import (
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -39,35 +38,30 @@ func TestServeFlagsOverrideMalformedEnvironment(t *testing.T) { //nolint:paralle
 
 func TestDaemonChildCommandsPreserveEffectiveServeConfig(t *testing.T) {
 	requirements := require.New(t)
-	home := t.TempDir()
-	requirements.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[server]\ndaemon_auto_start = false\n[analytics]\nengine = 'sql'\n"), 0o600))
+	// The archive has a recent cache, so the build-cache child has nothing to build.
+	cached, st := singleMessageArchive.open(t)
+	requirements.NoError(st.Close())
+	home := cached.Data.DataDir
+	requirements.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[server]\ndaemon_auto_start = false\n[analytics]\nengine = 'sql'\nmin_rebuild_interval = '6h'\n"), 0o600))
 	t.Setenv("MSGVAULT_API_PORT", "invalid")
 	t.Setenv("MSGVAULT_BIND_ADDR", "")
 	t.Setenv("MSGVAULT_REMOTE_URL", "")
 	cfg, err := config.LoadWithOverrides("", home, config.RuntimeOverrides{BindAddr: new("127.0.0.1"), APIPort: new(8181)})
 	requirements.NoError(err)
 	requirements.NoError(prepareServeConfig(cfg))
+	requirements.Equal(cached.DatabaseDSN(), cfg.DatabaseDSN())
 	for _, tc := range []struct {
 		name, bind string
-		cache      bool
 	}{
-		{"cli flags", "127.0.0.1", false},
-		{"cache flags", "127.0.0.1", true},
-		{"cli default bind", "", false},
-		{"cache default bind", "", true},
+		{"cache flags", "127.0.0.1"},
+		{"cache default bind", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			childConfig := *cfg
 			childConfig.Server.BindAddr = tc.bind
 			ctx := testInvocationContext(t.Context(), &childConfig, invocationOptions{homeDir: home})
-			var command *exec.Cmd
-			var err error
-			if !tc.cache {
-				command, err = newDaemonCLISubprocessCommand(ctx, []string{"repair-encoding"}, nil, "")
-			} else {
-				command, err = newBuildCacheSubprocessCommand(ctx, buildCacheModeDefault)
-			}
+			command, err := newBuildCacheSubprocessCommand(ctx, buildCacheModeScheduledAuto)
 			require.NoError(err)
 			stdout, stderr, err := runChildCommandForTest(t.Context(), command)
 			require.NoError(err, "%s%s", stdout, stderr)

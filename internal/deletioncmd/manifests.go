@@ -2,17 +2,16 @@ package deletioncmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -21,15 +20,14 @@ import (
 
 // Runtime connects the deletion commands to the CLI's configuration and daemon runner.
 type Runtime struct {
-	Open               func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
-	DataDir            func(*cobra.Command) (string, error)
-	IsDaemonSubprocess func() bool
-	RunDaemon          func(*cobra.Command, []string) error
-	UsageError         func(*cobra.Command, error) error
+	Open           func(context.Context, daemonanalytics.Intent) (*daemonclient.Client, error)
+	ManifestConfig func(*cobra.Command) (string, *slog.Logger, error)
+	RunDaemon      func(*cobra.Command, []string) error
+	UsageError     func(*cobra.Command, error) error
 }
 
-func openManager(dataDir string) (*deletion.Manager, error) {
-	manager, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
+func openManager(dataDir string, logger *slog.Logger) (*deletion.Manager, error) {
+	manager, err := deletion.NewManagerWithLogger(filepath.Join(dataDir, "deletions"), logger)
 	if err != nil {
 		return nil, fmt.Errorf("create manager: %w", err)
 	}
@@ -37,7 +35,6 @@ func openManager(dataDir string) (*deletion.Manager, error) {
 }
 
 func (r Runtime) List() *cobra.Command {
-	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "list-deletions",
 		Short: "List pending and recent deletion batches",
@@ -47,52 +44,62 @@ Shows pending, in-progress, completed, and failed deletion batches
 with their ID, status, message count, and creation date. Use --json for
 full, untruncated batch IDs suitable for show-deletion and delete-staged.`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
-			if err != nil {
-				return err
-			}
-			if !r.IsDaemonSubprocess() {
-				return r.RunDaemon(cmd, args)
-			}
-			manager, err := openManager(dataDir)
-			if err != nil {
-				return err
-			}
-			return listBatches(manager, cmd.OutOrStdout(), jsonOutput)
-		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON with full batch IDs")
+	clioutput.BindResult(cmd, func(cmd *cobra.Command, _ []string) (deletionBatches, error) {
+		dataDir, logger, err := r.ManifestConfig(cmd)
+		if err != nil {
+			return deletionBatches{}, err
+		}
+		manager, err := openManager(dataDir, logger)
+		if err != nil {
+			return deletionBatches{}, err
+		}
+		return listBatches(manager)
+	}, writeDeletionsJSON, writeDeletionsTable)
+	cmd.Flags().Lookup("json").Usage = "Output as JSON with full batch IDs"
+	if r.RunDaemon != nil {
+		clioutput.RunFirst(cmd, func(cmd *cobra.Command, args []string) (bool, error) {
+			if _, _, err := r.ManifestConfig(cmd); err != nil {
+				return false, err
+			}
+			return true, r.RunDaemon(cmd, args)
+		})
+	}
 	return cmd
 }
 
-func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
+// deletionBatches holds every deletion batch, grouped by status.
+type deletionBatches struct {
+	pending, inProgress, completed, failed, cancelled []*deletion.Manifest
+}
+
+func listBatches(mgr *deletion.Manager) (deletionBatches, error) {
 	pending, err := mgr.ListPending()
 	if err != nil {
-		return fmt.Errorf("list pending deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list pending deletions: %w", err)
 	}
 	inProgress, err := mgr.ListInProgress()
 	if err != nil {
-		return fmt.Errorf("list in-progress deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list in-progress deletions: %w", err)
 	}
 	completed, err := mgr.ListCompleted()
 	if err != nil {
-		return fmt.Errorf("list completed deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list completed deletions: %w", err)
 	}
 	failed, err := mgr.ListFailed()
 	if err != nil {
-		return fmt.Errorf("list failed deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list failed deletions: %w", err)
 	}
 	cancelled, err := mgr.ListCancelled()
 	if err != nil {
-		return fmt.Errorf("list cancelled deletions: %w", err)
+		return deletionBatches{}, fmt.Errorf("list cancelled deletions: %w", err)
 	}
 
-	if jsonOutput {
-		return writeDeletionsJSON(w, pending, inProgress, completed, failed, cancelled)
-	}
+	return deletionBatches{pending: pending, inProgress: inProgress, completed: completed, failed: failed, cancelled: cancelled}, nil
+}
 
-	if len(pending) == 0 && len(inProgress) == 0 && len(completed) == 0 && len(failed) == 0 && len(cancelled) == 0 {
+func writeDeletionsTable(w io.Writer, batches deletionBatches) error {
+	if len(batches.pending) == 0 && len(batches.inProgress) == 0 && len(batches.completed) == 0 && len(batches.failed) == 0 && len(batches.cancelled) == 0 {
 		_, _ = fmt.Fprintln(w, "No deletion batches found.")
 		_, _ = fmt.Fprintln(w, "\nTo stage messages for deletion, use the TUI or create a manifest manually.")
 		return nil
@@ -120,11 +127,11 @@ func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
 		_ = tw.Flush()
 	}
 
-	printManifestTable("Pending", pending)
-	printManifestTable("In Progress", inProgress)
-	printManifestTable("Completed (recent)", limitManifests(completed, 10))
-	printManifestTable("Failed", failed)
-	printManifestTable("Cancelled (recent)", limitManifests(cancelled, 10))
+	printManifestTable("Pending", batches.pending)
+	printManifestTable("In Progress", batches.inProgress)
+	printManifestTable("Completed (recent)", limitManifests(batches.completed, 10))
+	printManifestTable("Failed", batches.failed)
+	printManifestTable("Cancelled (recent)", limitManifests(batches.cancelled, 10))
 
 	return nil
 }
@@ -132,7 +139,8 @@ func listBatches(mgr *deletion.Manager, w io.Writer, jsonOutput bool) error {
 // writeDeletionsJSON emits every deletion batch as a JSON array with full
 // (untruncated) IDs so the output can be fed directly to show-deletion or
 // delete-staged. Unlike the table view it is not limited to recent batches.
-func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
+func writeDeletionsJSON(w io.Writer, batches deletionBatches) error {
+	groups := [][]*deletion.Manifest{batches.pending, batches.inProgress, batches.completed, batches.failed, batches.cancelled}
 	out := make([]map[string]any, 0)
 	for _, manifests := range groups {
 		for _, m := range manifests {
@@ -151,9 +159,7 @@ func writeDeletionsJSON(w io.Writer, groups ...[]*deletion.Manifest) error {
 			out = append(out, row)
 		}
 	}
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-
-	return json.MarshalEncode(enc, out, json.Deterministic(true))
+	return clioutput.WriteIndentedJSON(w, out)
 }
 
 func (r Runtime) Show() *cobra.Command {
@@ -162,7 +168,7 @@ func (r Runtime) Show() *cobra.Command {
 		Short: "Show details of a deletion batch",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
+			dataDir, logger, err := r.ManifestConfig(cmd)
 			if err != nil {
 				return err
 			}
@@ -170,11 +176,11 @@ func (r Runtime) Show() *cobra.Command {
 			if batchID == "" {
 				return errors.New("batch ID is required")
 			}
-			if !r.IsDaemonSubprocess() {
+			if r.RunDaemon != nil {
 				return r.RunDaemon(cmd, args)
 			}
 
-			manager, err := openManager(dataDir)
+			manager, err := openManager(dataDir, logger)
 			if err != nil {
 				return err
 			}
@@ -184,7 +190,7 @@ func (r Runtime) Show() *cobra.Command {
 				return fmt.Errorf("get manifest: %w", err)
 			}
 
-			fmt.Print(manifest.FormatSummary())
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), manifest.FormatSummary())
 			return nil
 		},
 	}
@@ -203,18 +209,18 @@ Examples:
   msgvault cancel-deletion --all`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			dataDir, err := r.DataDir(cmd)
+			dataDir, logger, err := r.ManifestConfig(cmd)
 			if err != nil {
 				return err
 			}
 			if cancelAll && len(args) > 0 {
 				return r.UsageError(cmd, errors.New("cannot use --all with a batch ID argument"))
 			}
-			if !r.IsDaemonSubprocess() {
+			if r.RunDaemon != nil {
 				return r.RunDaemon(cmd, args)
 			}
 
-			manager, err := openManager(dataDir)
+			manager, err := openManager(dataDir, logger)
 			if err != nil {
 				return err
 			}
@@ -240,33 +246,33 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 			}
 			for _, m := range manifests {
 				if err := manager.CancelManifest(m.ID); err != nil {
-					fmt.Printf("  Failed to cancel %s: %v\n", m.ID, err)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Failed to cancel %s: %v\n", m.ID, err)
 				} else {
-					fmt.Printf("  Cancelled: %s\n", m.ID)
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Cancelled: %s\n", m.ID)
 					count++
 				}
 			}
 		}
 		if len(listErrors) > 0 {
 			for _, e := range listErrors {
-				fmt.Fprintf(os.Stderr, "Warning: failed to list batches: %v\n", e)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to list batches: %v\n", e)
 			}
 		}
 		if count == 0 {
 			if len(listErrors) > 0 {
 				return errors.New("could not list batches to cancel")
 			}
-			fmt.Println("No pending, in-progress, or failed batches to cancel.")
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No pending, in-progress, or failed batches to cancel.")
 		} else {
-			fmt.Printf("Cancelled %d batch(es).\n", count)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Cancelled %d batch(es).\n", count)
 		}
 		return nil
 	}
 
 	if len(args) == 0 {
 		// List available batches to help the user
-		fmt.Println("No batch ID specified. Available batches:")
-		fmt.Println()
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No batch ID specified. Available batches:")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		found := false
 		for _, item := range []struct {
 			label  string
@@ -281,14 +287,14 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 				continue
 			}
 			for _, m := range manifests {
-				fmt.Printf("  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  [%s] %s (%d messages)\n", item.label, m.ID, len(m.GmailIDs))
 				found = true
 			}
 		}
 		if !found {
-			fmt.Println("  (none)")
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  (none)")
 		}
-		fmt.Println()
+		_, _ = fmt.Fprintln(cmd.OutOrStdout())
 		return r.UsageError(cmd, errors.New("provide a batch ID or use --all"))
 	}
 
@@ -297,7 +303,7 @@ func (r Runtime) cancelBatches(cmd *cobra.Command, manager *deletion.Manager, ar
 		return fmt.Errorf("cancel manifest: %w", err)
 	}
 
-	fmt.Printf("Cancelled deletion batch: %s\n", batchID)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Cancelled deletion batch: %s\n", batchID)
 	return nil
 }
 

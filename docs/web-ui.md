@@ -11,7 +11,7 @@ your contact directory, and check whether sync and indexing jobs have finished.
 It comes embedded in the release binary and runs under `msgvault serve`, and
 you do not need a separate web application process.
 
-AI assistants reach the same archive through the [MCP server](usage/chat.md),
+[AI assistants](usage/ai-assistant.md) reach the same archive through MCP,
 and scripts use the [HTTP API](api-server.md). Any saved views, staged
 deletions, or people edits you make in one place show up in the others.
 
@@ -40,11 +40,12 @@ restores its saved state when you leave. On
 windows narrower than 900 pixels, **Open navigation** opens a drawer instead.
 
 Across the top bar, you have global search and **Display**. **Display** sets
-the theme and density for the current tab, and on the ungrouped Messages table
-it also offers **Columns**. **Reader position** appears when the results area
-is at least 960 pixels wide. To clear temporary theme and density overrides and
-return to the saved defaults in [Settings](#settings-and-restart-behavior),
-select **Use Settings defaults**.
+the theme and density, and on the ungrouped Messages table it also offers
+**Columns**. **Reader position** appears when the results area is at least 960
+pixels wide. You can also change the theme and density under **Appearance** in
+[Settings](#settings-and-restart-behavior). Your browser remembers them for each
+web address. By default, the port changes if the daemon's saved port is missing or
+unavailable when it starts. To keep the same port, set a fixed `server.api_port`.
 
 Global search works from every workspace. Press `/` outside a text field to
 focus the search box. In Messages and Files, results update as you type, and
@@ -269,7 +270,7 @@ size. On windows 640 pixels wide or narrower, the reader fills the results
 area, and **Back to results** or Escape returns you to the list. Above 640
 pixels, the preview drops below the results whenever the results area is
 narrower than 960 pixels, then restores your right-side layout once there is
-room again. Escape closes the reader. Next/previous result shortcuts move
+room again. Escape clears any selected rows first, then closes the reader. Next/previous result shortcuts move
 between ordinary message previews and are inactive while a recording match is
 open.
 
@@ -480,7 +481,7 @@ saved profiles, including people with no archived messages. To link observed
 identities, check multiple observed people and select **Merge**. To delete
 saved profiles in bulk, select them from the list.
 
-With **People** sorted by **Closest**, the list also shows saved people’s keep-in-touch list or custom frequency and due status. In **Filter**, **Keep in touch** narrows the ranked People list to overdue, due within 0–3660 UTC days (including overdue), no list, or unknown due date. Clear search, Saved, and profile filters to use it. Unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
+When you sort **People** by **Closest**, the list also shows any keep-in-touch list or custom frequency and any due status for saved people. Open **Filter** and choose **Keep in touch** to narrow the ranked People list to people who are overdue, due within 0–3660 UTC days (including overdue), on no list, or with an unknown due date. To use the **Keep in touch** filter, sort by **Closest** and clear search, **Saved**, and profile filters; unsaved clusters have no cadence. **Due date updating** marks stale cadence without claiming a current due date.
 
 Selecting a person or domain opens three tabs: **Messages**, **Files**, and
 **Details**. **Messages** uses the same table and reader as the Messages
@@ -743,9 +744,11 @@ bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
 Status and **Sync now** requests time out after 20 seconds. If a sync fails to
 start, **Sync now** becomes **Retry**; select **Refresh** to check source
-status without starting another sync. If **Sync now** times out, refresh before
-trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
-select **Retry**.
+status without starting another sync. While an archive upgrade is running, the
+page asks you to try again in a few minutes, and the button stays **Sync now**.
+The notice goes away once the upgrade is done. If **Sync now** times out, refresh
+before trying again; the daemon may have accepted the request. A failed first
+load keeps its error on screen until you select **Retry**.
 
 When the scheduler holds the sync lock without an active run, the UI makes up
 to eight automatic refresh attempts, including failed or timed-out requests.
@@ -878,7 +881,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
 | `Enter` | Open or drill into the focused row |
-| `Esc` | Close the current layer or restore the prior context |
+| `Esc` | Clear the selection, then close the current layer or restore the prior context. A reader or person page that covers the list closes first |
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |
@@ -980,12 +983,10 @@ Saving makes targeted edits to `config.toml` while preserving your comments. If
 another browser or a hand edit changes the configuration first, msgvault
 rejects the stale edit; reload before saving again.
 
-A theme or density saved under **Appearance** applies to the open tab at once
-unless a **Display** menu override is active in that tab, in which case the
-override still wins. To return to the saved values, choose **Use Settings
-defaults** in **Display**. A saved default search mode does not change the
-search you already have open, and tabs you open later in this browser without a
-mode in their link use it.
+Changes to the theme and density under **Appearance** apply at once, without
+**Save changes**. They affect only the browser you're using. A saved
+default search mode does not change the search you already have open, and tabs
+you open later in this browser without a mode in their link use it.
 
 Host-managed values, such as the listener address and the server API key
 (`server.api_key`), show their current value under **Set in config.toml**.

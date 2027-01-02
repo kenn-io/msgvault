@@ -2,11 +2,9 @@ package cmd
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -16,7 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/visibility"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -61,25 +58,6 @@ func notFoundMessageErr(ref string, cause error) error {
 	}
 }
 
-// inputNotFoundErr reports err as "file not found" when the failed call was
-// reading the selected input path itself; other failures pass through.
-func inputNotFoundErr(path string, err error) error {
-	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return err
-	}
-	pathErr, ok := errors.AsType[*fs.PathError](err)
-	if !ok {
-		return err
-	}
-	if abs, absErr := filepath.Abs(path); pathErr.Path != path && (absErr != nil || pathErr.Path != abs) {
-		return err
-	}
-	// JSON quoting keeps a name with a newline on one line.
-	name := filepath.Base(path)
-	quoted := textutil.JSONString(name)
-	return &cliError{Kind: cliNotFoundKind, Code: "file_not_found", Message: fmt.Sprintf("file not found: %s: %s", quoted, err), ExitCode: 4, Err: err}
-}
-
 func validationErr(cmd *cobra.Command, err error) error {
 	if err == nil {
 		return nil
@@ -113,6 +91,10 @@ func ExitCode(err error) int {
 }
 
 func classifyCLIError(cmd *cobra.Command, err error) *cliError {
+	return classifyCommandError(cmd, err, isBackupScanner())
+}
+
+func classifyCommandError(cmd *cobra.Command, err error, inDaemon bool) *cliError {
 	result := &cliError{Kind: "internal", Code: "internal", Message: err.Error(), ExitCode: 1, Err: err}
 	if explicit, ok := errors.AsType[*cliError](err); ok {
 		*result = *explicit
@@ -157,6 +139,25 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Code = "message_not_found"
 			result.ExitCode = 4
 			result.Hint = "find message IDs with 'msgvault search <query> --json'"
+		} else if errors.Is(err, errLocalDaemonAutoStartDisabled) {
+			result.Kind = cliUnavailableKind
+			result.Code = cliUnavailableKind
+			result.ExitCode = 7
+			result.Hint = "check 'msgvault daemon status' before retrying"
+		} else if isNetworkError(err) {
+			// Check network errors before fs.ErrNotExist so a missing Unix
+			// socket (*net.OpError wrapping ENOENT) stays unavailable (exit 7).
+			result.Kind = cliUnavailableKind
+			result.Code = cliUnavailableKind
+			result.ExitCode = 7
+			// A network failure inside the daemon is an upstream error.
+			if !inDaemon {
+				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
+			}
+		} else if errors.Is(err, fs.ErrNotExist) {
+			result.Kind = cliNotFoundKind
+			result.Code = cliNotFoundKind
+			result.ExitCode = 4
 		} else if kind := opserr.KindOf(err); kind == opserr.KindInvalid || kind == opserr.KindNotFound {
 			result.ExitCode = 3
 			if kind == opserr.KindNotFound {
@@ -164,19 +165,6 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			}
 			result.Kind = kindForExit(result.ExitCode)
 			result.Code = result.Kind
-		} else if errors.Is(err, errLocalDaemonAutoStartDisabled) {
-			result.Kind = cliUnavailableKind
-			result.Code = cliUnavailableKind
-			result.ExitCode = 7
-			result.Hint = "check 'msgvault daemon status' before retrying"
-		} else if _, ok := errors.AsType[net.Error](err); ok {
-			result.Kind = cliUnavailableKind
-			result.Code = cliUnavailableKind
-			result.ExitCode = 7
-			// Inside the daemon's subprocess the daemon is already running.
-			if !isDaemonCLISubprocess() {
-				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
-			}
 		}
 		if result.Hint == "" {
 			result.Hint = hintForAPICode(code)
@@ -198,6 +186,27 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 		result.Code = result.Kind
 	}
 	return result
+}
+
+// isNetworkError reports whether err carries a network error rather than a
+// local OS errno. syscall.Errno implements Timeout and Temporary, so it
+// satisfies net.Error even inside local filesystem PathErrors (e.g. ENOENT).
+func isNetworkError(err error) bool {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[*net.AddrError](err); ok {
+		return true
+	}
+	if netErr, ok := errors.AsType[net.Error](err); ok {
+		if _, isErrno := netErr.(syscall.Errno); !isErrno {
+			return true
+		}
+	}
+	return false
 }
 
 func explicitExitCode(err error) (int, bool) {
@@ -242,7 +251,7 @@ func recoveryHint(err error) string {
 var apiExitCodes = map[string]int{
 	"invalid_args": 2, "from_ambiguous": 2,
 	"invalid_from": 3, "invalid_source": 3, "invalid_parent": 3, "invalid_mailbox": 3, "index_scope_mismatch": 3,
-	"message_not_found": 4, "raw_message_not_found": 4, "draft_not_found": 4, "source_not_found": 4,
+	"message_not_found": 4, "raw_message_not_found": 4, "draft_not_found": 4, "source_not_found": 4, "person_not_found": 4,
 	"vector_not_enabled": 5, "draft_disabled": 5,
 	"index_stale": 6, "index_building": 6, "revision_mismatch": 6, "draft_exists": 6, "draft_conflict": 6, "sync_active": 6, "agent_read_busy": 6,
 	"unsupported_provider": 7, "unsupported_keywords": 7, "archive_unsupported": 7,

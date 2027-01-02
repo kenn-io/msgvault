@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
 const (
@@ -21,21 +24,21 @@ const (
 var ErrInvalidActivityRequest = errors.New("invalid activity request")
 
 type ActivityRef struct {
-	Ref              string            `json:"ref"`
-	MessageID        int64             `json:"message_id"`
-	Kind             ActivityRefKind   `json:"kind"`
-	Channel          ActivityChannel   `json:"channel"`
-	OccurredAt       time.Time         `json:"occurred_at"`
-	LocalDate        string            `json:"local_date"`
-	Timezone         string            `json:"timezone"`
-	UTCOffsetMinutes int               `json:"utc_offset_minutes"`
-	DateOrigin       string            `json:"date_origin"`
-	DatePrecision    string            `json:"date_precision"`
-	Direction        ActivityDirection `json:"direction"`
-	SourceID         int64             `json:"source_id"`
-	ConversationID   *int64            `json:"conversation_id,omitzero" nullable:"false"`
-	Role             ActivityRole      `json:"role"`
-	Evidence         ActivityEvidence  `json:"evidence"`
+	Ref              string                   `json:"ref"`
+	MessageID        int64                    `json:"message_id"`
+	Kind             activityrecord.RefKind   `json:"kind"`
+	Channel          activityrecord.Channel   `json:"channel"`
+	OccurredAt       time.Time                `json:"occurred_at"`
+	LocalDate        string                   `json:"local_date"`
+	Timezone         string                   `json:"timezone"`
+	UTCOffsetMinutes int                      `json:"utc_offset_minutes"`
+	DateOrigin       string                   `json:"date_origin"`
+	DatePrecision    string                   `json:"date_precision"`
+	Direction        activityrecord.Direction `json:"direction"`
+	SourceID         int64                    `json:"source_id"`
+	ConversationID   *int64                   `json:"conversation_id,omitzero" nullable:"false"`
+	Role             activityrecord.Role      `json:"role"`
+	Evidence         activityrecord.Evidence  `json:"evidence"`
 }
 
 type PersonDaysRequest struct {
@@ -404,19 +407,19 @@ func (row *activityRefRow) build() (ActivityRef, bool) {
 	return ActivityRef{
 		Ref:              row.kind.String + ":" + strconv.FormatInt(row.messageID.Int64, 10),
 		MessageID:        row.messageID.Int64,
-		Kind:             ActivityRefKind(row.kind.String),
-		Channel:          ActivityChannel(row.channel.String),
+		Kind:             activityrecord.RefKind(row.kind.String),
+		Channel:          activityrecord.Channel(row.channel.String),
 		OccurredAt:       row.occurredAt.Time.UTC(),
 		LocalDate:        row.localDate.String,
 		Timezone:         row.timezone.String,
 		UTCOffsetMinutes: int(row.offset.Int64),
 		DateOrigin:       row.dateOrigin.String,
 		DatePrecision:    row.datePrecision.String,
-		Direction:        ActivityDirection(row.direction.String),
+		Direction:        activityrecord.Direction(row.direction.String),
 		SourceID:         row.sourceID.Int64,
-		ConversationID:   nullInt64Pointer(row.conversationID),
-		Role:             ActivityRole(row.role.String),
-		Evidence:         ActivityEvidence(row.evidence.String),
+		ConversationID:   dbcore.NullInt64(row.conversationID),
+		Role:             activityrecord.Role(row.role.String),
+		Evidence:         activityrecord.Evidence(row.evidence.String),
 	}, true
 }
 
@@ -720,9 +723,9 @@ func (s *Store) contactStateTxContext(
 		state.LastInboundRef = activityStoredRef(inboundKind, inboundID)
 		state.LastOutboundRef = activityStoredRef(outboundKind, outboundID)
 		if channel.Valid {
-			state.LastContactChannel = ActivityChannel(channel.String)
+			state.LastContactChannel = activityrecord.Channel(channel.String)
 		}
-		state.LastContactSourceID = nullInt64Pointer(sourceID)
+		state.LastContactSourceID = dbcore.NullInt64(sourceID)
 		if owner.Valid {
 			state.LastContactOwner = owner.String
 		}
@@ -776,7 +779,7 @@ func (s *Store) contactStateTxContext(
 		return ContactState{}, fmt.Errorf("infer contact channel: %w", err)
 	}
 	if err == nil {
-		state.InferredChannel = ActivityChannel(inferred)
+		state.InferredChannel = activityrecord.Channel(inferred)
 	}
 	if state.Stale {
 		if err := s.refreshContactActivityViewTx(ctx, tx, personID, &state); err != nil {
@@ -851,23 +854,23 @@ func (s *Store) refreshContactActivityViewTx(ctx context.Context, tx *loggedTx, 
 	state.FirstContactRef = activityStoredRef(first.refKind, sql.NullInt64{Int64: first.messageID, Valid: true})
 	state.LastContactAt = timePointerUTC(last.occurredAt)
 	state.LastContactRef = activityStoredRef(last.refKind, sql.NullInt64{Int64: last.messageID, Valid: true})
-	state.LastContactChannel = ActivityChannel(last.channel)
-	state.LastContactSourceID = nullInt64Pointer(last.sourceID)
+	state.LastContactChannel = activityrecord.Channel(last.channel)
+	state.LastContactSourceID = dbcore.NullInt64(last.sourceID)
 	state.LastContactOwner = last.owner.String
 	state.InteractionCount = int64(len(evidence))
 	channelCounts := make(map[string]int)
 	for _, row := range evidence {
 		channelCounts[row.channel]++
-		if row.direction == string(DirectionInbound) {
+		if row.direction == string(activityrecord.DirectionInbound) {
 			state.LastInboundAt = timePointerUTC(row.occurredAt)
 			state.LastInboundRef = activityStoredRef(row.refKind, sql.NullInt64{Int64: row.messageID, Valid: true})
 		}
-		if row.direction == string(DirectionOutbound) {
+		if row.direction == string(activityrecord.DirectionOutbound) {
 			state.LastOutboundAt = timePointerUTC(row.occurredAt)
 			state.LastOutboundRef = activityStoredRef(row.refKind, sql.NullInt64{Int64: row.messageID, Valid: true})
 		}
 	}
-	state.InferredChannel = ActivityChannel(selectMostCommonActivityChannel(channelCounts))
+	state.InferredChannel = activityrecord.Channel(selectMostCommonActivityChannel(channelCounts))
 	return nil
 }
 
@@ -905,36 +908,36 @@ func selectMostCommonActivityChannel(counts map[string]int) string {
 func (s *Store) contactStateFreshnessTxContext(
 	ctx context.Context,
 	tx *loggedTx,
-) (ContactRevisions, bool, error) {
+) (activityrecord.Revisions, bool, error) {
 	identity, err := s.currentIdentityRevisionTxContext(ctx, tx)
 	if err != nil {
-		return ContactRevisions{}, false,
+		return activityrecord.Revisions{}, false,
 			fmt.Errorf("read contact identity revision: %w", err)
 	}
-	account, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
+	account, err := dbcore.AccountIdentityRevision(ctx, tx)
 	if err != nil {
-		return ContactRevisions{}, false,
+		return activityrecord.Revisions{}, false,
 			fmt.Errorf("read contact account identity revision: %w", err)
 	}
-	revisions := ContactRevisions{
+	revisions := activityrecord.Revisions{
 		IdentityRevision:        identity,
 		AccountIdentityRevision: account,
 	}
-	reconciled, err := s.activityEpochReconciledTx(ctx, tx, revisions)
+	reconciled, err := activityrecord.EpochReconciled(ctx, tx, revisions)
 	if err != nil {
-		return ContactRevisions{}, false,
+		return activityrecord.Revisions{}, false,
 			fmt.Errorf("read reconciled contact epoch: %w", err)
 	}
 	var pending int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT CASE WHEN `+activityProjectionPendingSQL+` OR EXISTS (
+		SELECT CASE WHEN `+activityrecord.ProjectionPendingSQL+` OR EXISTS (
 			SELECT 1
 			FROM archive_metadata
 			WHERE key IN (?, ?)
 		) THEN 1 ELSE 0 END
-	`, activityTimezoneActiveKey, activityDirectLimitActiveKey,
+	`, activityrecord.TimezoneActiveKey, activityrecord.DirectLimitActiveKey,
 	).Scan(&pending); err != nil {
-		return ContactRevisions{}, false,
+		return activityrecord.Revisions{}, false,
 			fmt.Errorf("check pending contact projections: %w", err)
 	}
 	return revisions, pending != 0 || !reconciled, nil

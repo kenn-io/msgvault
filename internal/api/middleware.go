@@ -416,16 +416,15 @@ func (s *Server) apiRequestAuthorized(r *http.Request) bool {
 // requestGateEligible reports whether the request should participate in the
 // operation gate. Owner, session, and loopback requests register as waiters or
 // holders on any gated route. Delegated callers reach this predicate on
-// /api/v1/cli/run and /api/v1/calendar/control. CLI requests use
-// cliRunGateDecision; calendar control acquires the gate only for actual writes. Other
-// delegated reads use a SQL snapshot during scoped route admission.
+// /api/v1/cli/draft and /api/v1/calendar/control. Drafts and calendar control
+// acquire the mutation gate only for writes. Other delegated reads use a SQL snapshot during scoped route admission.
 // Remote clients reach the gate only for collection writes they are granted.
 // Unauthenticated requests (AuthModeRequired) pass straight through so they
 // reach the API auth layer without touching gate state.
 func (s *Server) requestGateEligible(r *http.Request) bool {
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated {
-		return r.URL.Path == "/api/v1/cli/run" || r.URL.Path == "/api/v1/calendar/control"
+		return r.URL.Path == "/api/v1/cli/draft" || r.URL.Path == "/api/v1/calendar/control"
 	}
 	if auth.Mode == AuthModeRemoteClient {
 		return auth.RemoteClient.CollectionsWrite && strings.HasPrefix(r.URL.Path, "/api/v1/cli/collections")

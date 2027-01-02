@@ -41,6 +41,7 @@ type localEmbeddingsController struct {
 	// guarded by handle.mu. Settings report it until restart, even after the
 	// shared choice changes.
 	followed, followedURL string
+	policyReady           <-chan struct{}
 }
 
 // sharedServerApp is msgvault's name in the shared choice's app list.
@@ -239,6 +240,10 @@ func (c *localEmbeddingsController) Disable(ctx context.Context) error {
 		}
 		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "multimodal"}, Values: values})
 	}
+	// Reranking needs search by meaning, so the config rejects one without the other.
+	if loaded.Vector.Rerank.Enabled {
+		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "rerank"}, Values: map[string]any{"enabled": false}})
+	}
 	remove := config.CaseInsensitiveKeyRemovals(keys, tomlTableVector, "enabled", true)
 	saved, err := config.EditConfigTablesAfter(loaded.ConfigFilePath(), snapshot.ETag, remove, edits)
 	if err != nil {
@@ -269,6 +274,15 @@ func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.
 func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
+	}
+	// Without an enabled vector lane, vector init completes before the first
+	// policy pass. Startup adoption runs only once, so wait before it builds.
+	if c.policyReady != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.policyReady:
+		}
 	}
 	snapshot, loaded, err := c.settledSettings(ctx)
 	if err != nil {
@@ -341,7 +355,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		return err
 	}
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
-	if err != nil || status.DownloadBytes != 0 {
+	if err != nil || !status.Installed {
 		return err
 	}
 	return c.enable(ctx, report, true, nil)

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
@@ -55,6 +56,12 @@ var (
 			is_edited, hidden_text_present, embedding_revision,
 			has_fts, fts_saturated, fts_subj, fts_body, fts_from, fts_to, fts_cc, fts_voice
 		)` + messageUpsertConflictCoreSQL + `
+		rfc822_message_id = CASE
+			WHEN NOT COALESCE(messages.is_sent, TRUE)
+				AND NULLIF(excluded.rfc822_message_id, '') IS NOT NULL
+				THEN excluded.rfc822_message_id
+			ELSE COALESCE(NULLIF(messages.rfc822_message_id, ''), excluded.rfc822_message_id)
+		END,
 		has_attachments = excluded.has_attachments,
 		attachment_count = excluded.attachment_count,
 		is_sent = COALESCE(excluded.is_sent, messages.is_sent),
@@ -105,8 +112,8 @@ func canBatchPersistMessagesPG(batch []*MessagePersistData) bool {
 		if d.Conversation != nil || d.Delivery != nil || d.Metadata != nil ||
 			d.SyncRunItem != nil || d.MIMEAttachmentReplacement != nil || d.ClearRawHistory ||
 			len(d.Attachments) > 0 || !d.PreserveLabels || d.IndexStoredFTS ||
-			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe ||
-			IsEmailMessageType(m.MessageType) || IsMeetingMessageType(m.MessageType) ||
+			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe || m.ReplaceRFC822MessageID ||
+			IsEmailMessageType(m.MessageType) || activityrecord.IsMeetingMessageType(m.MessageType) ||
 			m.MessageType == messageTypeCalendarEvent ||
 			hasUsableFromEnvelope(d.Recipients) ||
 			(d.FTS != nil && ftsDocMayOverflowPG(*d.FTS)) {
@@ -212,7 +219,7 @@ func (s *Store) persistMessagesBatchPG(
 	}
 	for _, prior := range priors {
 		pt := nullStringValue(prior.messageType)
-		if IsEmailMessageType(pt) || IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
+		if IsEmailMessageType(pt) || activityrecord.IsMeetingMessageType(pt) || pt == messageTypeCalendarEvent || prior.hasStoredFromEnvelope {
 			return nil, false, nil
 		}
 	}

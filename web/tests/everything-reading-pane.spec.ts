@@ -679,6 +679,7 @@ for (const [messageType, role] of [['slack', 'message card'], ['whatsapp', 'chat
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
     test(`sets reactions apart from the message text`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2027-01-01T12:00:00Z'));
       const messages = [41, 42, 43].map(id => ({
         ...recordingMessage, id, conversation_id: 7, subject: '', from: id === 41 ? 'Alexandria Montgomery-Williams of the Northern Regional Office and Field Operations' : 'Ann Lee <ann.lee@example.com>', to: ['Bo'], message_type: messageType,
         reply_to_message_id: id > 41 ? 41 : undefined,

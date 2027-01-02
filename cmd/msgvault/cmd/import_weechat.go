@@ -2,18 +2,17 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/weechat"
 )
 
-func newImportWeechatCmd() *cobra.Command {
-	var me []string
+func newImportWeechatCmd(run importRunner) *cobra.Command {
+	var opts weechat.ImportOptions
 	var timezone string
-	var settled bool
 	cmd := &cobra.Command{
 		Use:   "weechat <log-dir>",
 		Short: "Import WeeChat IRC logs",
@@ -60,48 +59,15 @@ Examples:
 			if err != nil {
 				return usageErr(cmd, fmt.Errorf("--timezone: %w", err))
 			}
-			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
-			}
-			return runImportWeechat(cmd, weechat.ImportOptions{LogDir: args[0], Me: me, Location: location, Settled: settled})
+			opts.LogDir, opts.Location = args[0], location
+			return run(cmd, args, func(ctx context.Context, archive importcmd.Archive) error { return archive.Weechat(ctx, opts) })
 		},
 	}
-	cmd.Flags().StringArrayVar(&me, "me", nil, "your IRC nick; repeat for each nick you have used (required)")
+	cmd.Flags().StringArrayVar(&opts.Me, "me", nil, "your IRC nick; repeat for each nick you have used (required)")
 	cmd.Flags().StringVar(&timezone, "timezone", "", "IANA timezone of local log times; UTC times ignore it (required on Windows)")
-	cmd.Flags().BoolVar(&settled, "settled", false, "WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes")
+	cmd.Flags().BoolVar(&opts.Settled, "settled", false, "WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes")
 	_ = cmd.MarkFlagRequired("me")
 	return cmd
 }
 
-func runImportWeechat(cmd *cobra.Command, opts weechat.ImportOptions) error {
-	state := invocationFromCommand(cmd)
-	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
-	}
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Re-run to continue.")
-	defer stop()
-	opts.Logger = state.logger
-	summary, importErr := weechat.Import(ctx, st, opts)
-	if summary.Networks == 0 {
-		return importErr
-	}
-	// The importer confirms the --me nicks itself; a network name is not an
-	// address, so no default identity is added here. The import committed:
-	// a stop request that lands now must not skip the migration that follows.
-	migrationErr := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), st, state)
-	cacheErr := rebuildCacheAfterWrite(ctx, state.cfg.DatabaseDSN(), state)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "WeeChat IRC import: %d logs on %d networks\n  Messages: %d added, %d already archived\n  Skipped:  %d joins, parts and notices, %d malformed lines\n",
-		summary.Files, summary.Networks, summary.MessagesAdded, summary.MessagesSkipped, summary.EventsSkipped, summary.MalformedLines)
-	if summary.MessagesDeferred > 0 {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Deferred: %d (re-run after logs settle, or pass --settled if WeeChat is not writing them)\n",
-			summary.MessagesDeferred)
-	}
-	return errors.Join(importErr, migrationErr, cacheErr)
-}
-
-func init() { importCmd.AddCommand(newImportWeechatCmd()) }
+func init() { importCmd.AddCommand(newImportWeechatCmd(forwardImport)) }

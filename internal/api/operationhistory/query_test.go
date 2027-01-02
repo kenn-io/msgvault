@@ -10,13 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api/apitest"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 )
 
 const operationTestArchive = "archive-fixture-01"
 
 func TestOperationCursorQueryParsesDefaultsAndNormalizedFilters(t *testing.T) {
 	t.Parallel()
-	codec := NewCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationlog.New(operationTokenTestStore(t)))
 	startedFrom := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	startedBefore := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	fractionalFrom := time.Date(2026, 8, 1, 0, 0, 0, 100000000, time.UTC)
@@ -56,7 +57,7 @@ func TestOperationCursorQueryParsesDefaultsAndNormalizedFilters(t *testing.T) {
 
 func TestOperationCursorQueryRejectsDuplicateUnknownAndNoncanonicalParameters(t *testing.T) {
 	t.Parallel()
-	codec := NewCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationlog.New(operationTokenTestStore(t)))
 	tests := []struct {
 		name     string
 		rawQuery string
@@ -93,7 +94,7 @@ func TestOperationCursorQueryExcludesLimitAndBindsCompleteNormalizedFilters(t *t
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	codec := NewCodec(operationTokenTestStore(t))
+	codec := NewCodec(operationlog.New(operationTokenTestStore(t)))
 	first := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/operations/runs?state=failed&limit=10&lane=messages&kind=source_sync&started_from=2026-08-01T00%3A00%3A00Z&started_before=2026-09-01T00%3A00%3A00Z", nil)
 	parsedFirst, err := parseOperationRunsQuery(first, codec, operationTestArchive)

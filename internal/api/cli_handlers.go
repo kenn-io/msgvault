@@ -44,6 +44,7 @@ import (
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/store/visibility"
 )
 
@@ -54,14 +55,18 @@ type CLIStore interface {
 	GetStatsForScope(sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayName(query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccount(sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByName(name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDs(name string) ([]int64, error)
-	ListCollections() ([]*store.CollectionWithSources, error)
-	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
-	AddSourcesToCollection(name string, sourceIDs []int64) error
-	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
+	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
+	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
+	CreateCollectionContext(
+		ctx context.Context,
+		name, description string,
+		sourceIDs []int64,
+	) (*store.Collection, error)
+	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
+	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
 	RenameCollectionContext(ctx context.Context, name, newName string) error
-	DeleteCollection(name string) error
+	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
 	GetSourceByID(id int64) (*store.Source, error)
@@ -90,17 +95,6 @@ type ContextCLIStore interface {
 	GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) (*store.Stats, error)
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccountContext(ctx context.Context, sourceType, accountEmail string) ([]*store.Source, error)
-	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
-	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
-	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
-	CreateCollectionContext(
-		ctx context.Context,
-		name, description string,
-		sourceIDs []int64,
-	) (*store.Collection, error)
-	AddSourcesToCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	RemoveSourcesFromCollectionContext(ctx context.Context, name string, sourceIDs []int64) error
-	DeleteCollectionContext(ctx context.Context, name string) error
 	UpdateSourceDisplayNameContext(ctx context.Context, sourceID int64, displayName string) error
 	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	GetSourceByIDContext(ctx context.Context, id int64) (*store.Source, error)
@@ -171,37 +165,6 @@ func (s *requestCLIStore) GetSourcesByTypeAndAccount(
 	sourceType, accountEmail string,
 ) ([]*store.Source, error) {
 	return s.contextStore.GetSourcesByTypeAndAccountContext(s.ctx, sourceType, accountEmail)
-}
-
-func (s *requestCLIStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
-	return s.contextStore.GetCollectionByNameContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) GetCollectionSourceIDs(name string) ([]int64, error) {
-	return s.contextStore.GetCollectionSourceIDsContext(s.ctx, name)
-}
-
-func (s *requestCLIStore) ListCollections() ([]*store.CollectionWithSources, error) {
-	return s.contextStore.ListCollectionsContext(s.ctx)
-}
-
-func (s *requestCLIStore) CreateCollection(
-	name, description string,
-	sourceIDs []int64,
-) (*store.Collection, error) {
-	return s.contextStore.CreateCollectionContext(s.ctx, name, description, sourceIDs)
-}
-
-func (s *requestCLIStore) AddSourcesToCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.AddSourcesToCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) RemoveSourcesFromCollection(name string, sourceIDs []int64) error {
-	return s.contextStore.RemoveSourcesFromCollectionContext(s.ctx, name, sourceIDs)
-}
-
-func (s *requestCLIStore) DeleteCollection(name string) error {
-	return s.contextStore.DeleteCollectionContext(s.ctx, name)
 }
 
 func (s *requestCLIStore) UpdateSourceDisplayName(sourceID int64, displayName string) error {
@@ -934,13 +897,13 @@ type cliMessageAddress struct {
 }
 
 type cliMessageAttachment struct {
-	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
-	ID          int64                        `json:"id"`
-	Filename    string                       `json:"filename"`
-	MimeType    string                       `json:"mime_type"`
-	Size        int64                        `json:"size"`
-	ContentHash string                       `json:"content_hash"`
-	URL         string                       `json:"url,omitempty"`
+	Docbank     []ledger.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                         `json:"id"`
+	Filename    string                        `json:"filename"`
+	MimeType    string                        `json:"mime_type"`
+	Size        int64                         `json:"size"`
+	ContentHash string                        `json:"content_hash"`
+	URL         string                        `json:"url,omitempty"`
 }
 
 type cliScope struct {
@@ -1444,17 +1407,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if !cliRunCommandAllowed(req.Args) {
+	auth := s.requestAuthentication(r)
+	if auth.Mode == AuthModeDelegated || !cliRunCommandAllowed(req.Args) {
 		apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
-	}
-	auth := s.requestAuthentication(r)
-	if auth.Mode == AuthModeDelegated {
-		if !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			apiwire.WriteError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
-			return
-		}
-		req.Grant = auth.Grant
 	}
 	if flag := forwardedCLIPathFlag(r, req.Args); flag != "" {
 		apiwire.WriteError(w, http.StatusForbidden, "forwarded_path_forbidden",
@@ -1544,7 +1500,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1850,13 +1806,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
-	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftSendAs(args) {
-		return len(args) >= 2
-	}
-	if IsCLIRunDraftLifecycle(args) {
+	if IsCLIRunMessageSend(args) {
 		return len(args) >= 2
 	}
 	if args[0] == "attachment" {
@@ -1885,7 +1835,7 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
 			switch args[2] {
-			case "run", "status", "history":
+			case "run", "status", "history", "show":
 				return true
 			}
 		case "tiers":
@@ -2041,10 +1991,12 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
+		flags.Bool("commitments", false, "")
 		flags.String("if-fingerprint", "", "")
 		flags.String("fingerprint", "", "")
 	case "history":
@@ -2246,21 +2198,28 @@ func (s *Server) configuredPeopleProviderKeyEnv() string {
 }
 
 func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
-	if s.cfg == nil {
+	cfg, ok := s.currentConfig()
+	if !ok {
 		return peoplesweep.Config{}, false
+	}
+	return cfg.People.Sweep, true
+}
+
+// currentConfig reads the config file as it is now, so an edit applies before
+// the daemon restarts.
+func (s *Server) currentConfig() (*config.Config, bool) {
+	if s.cfg == nil {
+		return nil, false
 	}
 	snapshot, err := config.ReadConfigFile(s.cfg.ConfigFilePath())
 	if err != nil {
-		return peoplesweep.Config{}, false
+		return nil, false
 	}
 	if !snapshot.Exists {
-		return s.cfg.People.Sweep, true
+		return s.cfg, true
 	}
 	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
-	if err != nil {
-		return peoplesweep.Config{}, false
-	}
-	return loaded.People.Sweep, true
+	return loaded, err == nil
 }
 
 func (s *Server) cliDedupDeleteStore() (CLIDedupDeleteStore, *apiwire.HTTPError) {
@@ -3095,7 +3054,7 @@ func (s *Server) handleCLICollections(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	collections, err := cliStore.ListCollections()
+	collections, err := cliStore.ListCollectionsContext(r.Context())
 	if err != nil {
 		s.logger.Error("failed to list CLI collections", "error", err)
 		apiwire.WriteError(w, http.StatusInternalServerError, "internal_error", "Failed to list collections")
@@ -3132,7 +3091,7 @@ func (s *Server) handleCLICollection(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	coll, err := cliStore.GetCollectionByName(name)
+	coll, err := cliStore.GetCollectionByNameContext(r.Context(), name)
 	if err != nil {
 		if errors.Is(err, store.ErrCollectionNotFound) {
 			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
@@ -3167,7 +3126,7 @@ func (s *Server) handleCLICollectionMembers(w http.ResponseWriter, r *http.Reque
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
 		return
 	}
-	ids, err := bindCLIStoreContext(r.Context(), cliStore).GetCollectionSourceIDs(name)
+	ids, err := cliStore.GetCollectionSourceIDsContext(r.Context(), name)
 	if errors.Is(err, store.ErrCollectionNotFound) {
 		apiwire.WriteError(w, http.StatusNotFound, "not_found", "Collection not found")
 		return
@@ -3270,7 +3229,7 @@ func (s *Server) deleteCLICollection(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.Delete(cliStore, name)
+	result, err := collectionops.Delete(ctx, cliStore, name)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -3412,7 +3371,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	// everything. Non-mutating outcomes leave the revision untouched, so
 	// the cheap synchronous derived refresh succeeds and is sufficient.
 	if result.Outcome == identityops.AddOutcomeAdded {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3435,7 +3394,7 @@ func (s *Server) importCLIIdentities(
 
 	result, err := identityops.Import(ctx, discoveryStore, req)
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		return result, s.operationError(
@@ -3518,7 +3477,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 		return writeEvent(identityops.DiscoverEvent{Type: "progress", Progress: &progress})
 	})
 	if discoveryAddedIdentity(result.Applied) {
-		s.scheduleAccountIdentityCacheRebuild(r.Context())
+		s.scheduleAccountIdentityCacheRebuild()
 	}
 	if err != nil {
 		if !streamStarted {
@@ -3652,7 +3611,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	// skip-synchronous-refresh path as addCLIIdentity: one scheduled
 	// background full rebuild and a stale cache report until it lands.
 	if result.Removed > 0 {
-		s.scheduleAccountIdentityCacheRebuild(ctx)
+		s.scheduleAccountIdentityCacheRebuild()
 		result.CacheState = identityCacheStateStale
 	} else {
 		result.CacheState = s.refreshIdentityCacheState(ctx)
@@ -3675,19 +3634,22 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 // kick nothing schedules a build at all — the daemon only re-evaluates
 // staleness at startup and after syncs — so direction and relationship
 // analytics would silently serve stale is_from_me values until then.
-func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
+func (s *Server) scheduleAccountIdentityCacheRebuild() {
 	builder, ok := s.store.(CLICacheBuilder)
 	if !ok {
 		s.logger.Warn("account identity changed but no cache builder is available; " +
 			"is_from_me analytics stay stale until the next cache build")
 		return
 	}
-	// WithoutCancel: the build must outlive the HTTP request that queued it.
-	buildCtx := context.WithoutCancel(ctx)
+	// The build outlives the request, but shutdown cancels it. The next
+	// build detects the outstanding identity revision and repairs the cache.
+	finishIdle, _ := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
 	go func() {
+		defer finishIdle()
+
 		// Background gate work, not request work: nothing waits on this
 		// build, and it must not preempt a scheduled sync holding the gate.
-		done, ok := s.beginBackgroundOperationGateWork(buildCtx, "an analytics cache rebuild")
+		done, ok := s.beginBackgroundOperationGateWork(s.importContext, "an analytics cache rebuild")
 		if !ok {
 			s.logger.Warn("analytics cache rebuild after account identity change did not start; " +
 				"is_from_me analytics stay stale until the next cache build")
@@ -3695,7 +3657,7 @@ func (s *Server) scheduleAccountIdentityCacheRebuild(ctx context.Context) {
 		}
 		defer done()
 		discard := func(CLICacheBuildEvent) error { return nil }
-		if err := builder.BuildCLICache(buildCtx, false, discard); err != nil {
+		if err := builder.BuildCLICache(s.importContext, false, discard); err != nil && s.importContext.Err() == nil {
 			s.logger.Error("analytics cache rebuild after account identity change failed", "error", err)
 		}
 	}()
@@ -3727,6 +3689,13 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusBadRequest, "missing_id", "Message id is required")
 		return
 	}
+	includeSenderClass := true
+	if parsed, present, err := apiwire.QueryBool(r, "include_sender_class"); err != nil {
+		apiwire.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	} else if present {
+		includeSenderClass = parsed
+	}
 
 	msg, err := s.resolveCLIMessage(r, idStr)
 	if err != nil {
@@ -3749,12 +3718,14 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := ""
-	if len(msg.From) == 1 {
-		from = msg.From[0].Email
+	if includeSenderClass {
+		from := ""
+		if len(msg.From) == 1 {
+			from = msg.From[0].Email
+		}
+		msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
+		msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
 	}
-	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
-	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
 	if !s.maskMessageDetail(w, r, msg) {
 		return
 	}
@@ -4168,7 +4139,7 @@ func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection 
 	case account != "":
 		return resolveCLIAccountScope(ctx, st, account)
 	case collection != "":
-		return resolveCLICollectionScope(st, collection)
+		return resolveCLICollectionScope(ctx, st, collection)
 	default:
 		return cliScope{}, nil
 	}
@@ -4190,19 +4161,19 @@ func resolveCLIAccountScope(ctx context.Context, st CLIStore, input string) (cli
 	return cliScope{Account: scope}, err
 }
 
-func resolveCLICollectionScope(st CLIStore, input string) (cliScope, error) {
-	ids, err := st.GetCollectionSourceIDs(input)
+func resolveCLICollectionScope(ctx context.Context, st CLIStore, input string) (cliScope, error) {
+	ids, err := st.GetCollectionSourceIDsContext(ctx, input)
 	if err != nil {
-		return resolveMissingCLICollectionScope(st, input, err)
+		return resolveMissingCLICollectionScope(ctx, st, input, err)
 	}
 	return cliScope{Account: collectionops.Scope{Input: input}, Collection: &store.CollectionWithSources{Name: input, SourceIDs: ids}}, nil
 }
 
-func resolveMissingCLICollectionScope(st CLIStore, input string, lookupErr error) (cliScope, error) {
+func resolveMissingCLICollectionScope(ctx context.Context, st CLIStore, input string, lookupErr error) (cliScope, error) {
 	if !errors.Is(lookupErr, store.ErrCollectionNotFound) {
 		return cliScope{}, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, lookupErr))
 	}
-	collScope, err := collectionops.ResolveCollection(st, input)
+	collScope, err := collectionops.ResolveCollection(ctx, st, input)
 	return cliScope{Account: collectionops.Scope{Input: collScope.Input}, Collection: collScope.Collection}, err
 }
 

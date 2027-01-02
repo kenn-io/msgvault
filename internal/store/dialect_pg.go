@@ -812,6 +812,7 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE person_enrichment_attempts ADD COLUMN IF NOT EXISTS provider_started_at TIMESTAMPTZ`, "person_enrichment_attempts.provider_started_at"},
 		{`ALTER TABLE person_enrichment_attempts ADD COLUMN IF NOT EXISTS dispatch_authorized_at TIMESTAMPTZ`, "person_enrichment_attempts.dispatch_authorized_at"},
 		{`ALTER TABLE person_enrichment_work ADD COLUMN IF NOT EXISTS has_fresh_trigger BOOLEAN NOT NULL DEFAULT FALSE`, "person_enrichment_work.has_fresh_trigger"},
+		{`ALTER TABLE person_carddav_inference_state ADD COLUMN IF NOT EXISTS approved_vcard_version TEXT`, "person_carddav_inference_state.approved_vcard_version"},
 	}
 }
 
@@ -1017,7 +1018,7 @@ var exclusiveLockTables = []string{
 	"sync_operations",
 	"source_import_items", "sync_run_items", "sync_checkpoints",
 	"imap_folder_state", "imap_message_memberships", "imap_drafts", "gmail_drafts", "chat_drafts", "beeper_drafts",
-	"loop_decisions", "loop_message_evidence",
+	"loop_decisions", "loop_message_evidence", "message_commitments", "commitment_decisions",
 	"meta_comment_replies",
 }
 
@@ -1056,35 +1057,34 @@ func (d *PostgreSQLDialect) beginExclusive(ctx context.Context, conn *sql.Conn, 
 	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return err
 	}
-	rollback := func(err error) error {
-		_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		return err
-	}
+	handedOff := false
+	defer rollbackManualUnlessDone(ctx, conn, &handedOff)
 	// Disable the pool's statement timeout before the fence: waiting behind a
 	// long policy refresh must not time out source removal or channel purge.
 	if _, err := conn.ExecContext(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
-		return rollback(err)
+		return err
 	}
 	if preFence != nil {
 		if err := preFence(); err != nil {
-			return rollback(err)
+			return err
 		}
 	}
 	if _, err := conn.ExecContext(ctx,
 		"INSERT INTO archive_metadata (key, value) VALUES ($1, '0') ON CONFLICT DO NOTHING",
 		identityRevisionKey); err != nil {
-		return rollback(err)
+		return err
 	}
 	if _, err := conn.ExecContext(ctx,
 		"UPDATE archive_metadata SET value = value WHERE key = $1",
 		identityRevisionKey); err != nil {
-		return rollback(err)
+		return err
 	}
 	if _, err := conn.ExecContext(ctx,
 		"LOCK TABLE "+strings.Join(exclusiveLockTables, ", ")+" IN EXCLUSIVE MODE",
 	); err != nil {
-		return rollback(err)
+		return err
 	}
+	handedOff = true
 	return nil
 }
 

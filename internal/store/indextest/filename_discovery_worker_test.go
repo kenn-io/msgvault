@@ -14,7 +14,9 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -35,7 +37,7 @@ func TestFilenameDiscoveryBootstrapCancellation(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(status.Generation)
 	_, err = f.Store.GetAttachmentChangeConsumer(t.Context(), "filename-discovery/v1")
-	require.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing)
+	require.ErrorIs(err, attachmentjournal.ErrConsumerMissing)
 	ready := storetest.FilenameReady(t, f.Store)
 	assert.Equal("synthetic.pdf", filenameEntryName(t, f.Store, ready.Generation, id))
 	require.ErrorIs(f.Store.ResetFilenameDiscoveryContext(ctx), context.Canceled)
@@ -110,7 +112,7 @@ func watchFilenameWrites(t *testing.T, s *store.Store) *filenameWriteCounter {
 	conn, err := s.DB().Conn(t.Context())
 	require.NoError(t, err)
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		if !ok {
 			return fmt.Errorf("expected SQLite connection, got %T", driverConn)
 		}

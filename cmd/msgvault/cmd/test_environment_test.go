@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/importcmd"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -50,11 +51,16 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_HELPER_MODE") == "mail-checkpoint" {
 		TestHelperProcess(nil)
 	}
-	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
-		runPlannerRefreshChild()
-	}
 	// Commands open throwaway databases with production durability.
 	sqliteutil.SkipDiskSyncForTests()
+	duckdbutil.SkipExtensionSignaturesForTest()
+	// The locked repair test re-execs this test binary through the real launcher.
+	if isDaemonBuildCacheChild() && os.Args[len(os.Args)-1] == "--locked" {
+		if err := ExecuteContext(context.Background()); err != nil {
+			os.Exit(ExitCode(err))
+		}
+		os.Exit(0)
+	}
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token desktop.TokenFunc, qps float64) *desktop.Client {
 		return desktop.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
@@ -83,7 +89,9 @@ func TestMain(m *testing.M) {
 	remoteAPISchemaCheckEnabled = false
 	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
 		localEmbeddingsDir = func() (string, error) { return filepath.Join(home, "embeddings"), nil }
-		return setupCLITestEnvironment(context.Background(), root, home)
+		reused := filepath.Join(root, "reused-archives")
+		testutil.AllowSQLiteStoreReuse(reused)
+		return errors.Join(os.Mkdir(reused, 0o700), setupCLITestEnvironment(context.Background(), root, home))
 	}))
 }
 
@@ -94,33 +102,6 @@ func useRealCacheRebuild(t *testing.T) {
 	afterWrite, afterRemoval := buildCacheAfterWrite, buildCacheAfterRemoval
 	buildCacheAfterWrite, buildCacheAfterRemoval = cachebuild.BuildAuto, cachebuild.BuildLocked
 	t.Cleanup(func() { buildCacheAfterWrite, buildCacheAfterRemoval = afterWrite, afterRemoval })
-}
-
-// recordCacheRebuilds replaces the analytics cache build for writes to cfg's
-// archive. The result holds one entry for each requested build: the number of
-// messages that the archive had committed by then. A parallel test must not
-// call it.
-func recordCacheRebuilds(t *testing.T, cfg *config.Config) *[]int {
-	t.Helper()
-	var committed []int
-	previous := buildCacheAfterWrite
-	buildCacheAfterWrite = func(ctx context.Context, dbPath, analyticsDir string, _ ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
-		assert.Equal(t, cfg.DatabaseDSN(), dbPath)
-		assert.Equal(t, cfg.AnalyticsDir(), analyticsDir)
-		st, err := store.OpenReadOnlyContext(ctx, dbPath)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = st.Close() }()
-		var messages int
-		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages`).Scan(&messages); err != nil {
-			return nil, err
-		}
-		committed = append(committed, messages)
-		return &cachebuild.Result{ExportedCount: int64(messages)}, nil
-	}
-	t.Cleanup(func() { buildCacheAfterWrite = previous })
-	return &committed
 }
 
 func setupCLITestEnvironment(ctx context.Context, root, home string) error {
@@ -195,7 +176,7 @@ func checkCLILocalSourceDefaults(t *testing.T, caller string, st *store.Store, c
 	require.NotEmpty(t, home)
 	require.NotEqual(t, caller, home)
 	require.Equal(t, home, cfg.Data.DataDir)
-	path, err := defaultChatDBPath()
+	path, err := importcmd.DefaultChatDBPath()
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, "Library", "Messages", "chat.db"), path)
 

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,7 +11,7 @@ func TestConversationPolicyPublicationRetriesSQLiteSnapshotUpgrade(t *testing.T)
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	st := sqliteTestStore(t)
 	st.DB().SetMaxOpenConns(2)
 	ctx, err := st.CaptureConversationPolicyWork(t.Context())
 	requirements.NoError(err)

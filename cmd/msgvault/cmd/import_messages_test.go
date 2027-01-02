@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -21,9 +23,7 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg := lifecycleTestConfig(t.TempDir())
-	ctx := withStoreResolverConfig(t, cfg)
+	f := newDaemonImportFixture(t)
 	dir := t.TempDir()
 	photo := filepath.Join(dir, "photo.jpg")
 	require.NoError(os.WriteFile(photo, []byte("synthetic jpeg bytes"), 0o600))
@@ -37,34 +37,20 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	require.NoError(os.WriteFile(path, []byte(
 		line("m-1", `, "attachments": [{"path": `+strconv.Quote(photo)+`}]`)+line("m-2", "")), 0o600))
 
-	run := func() (string, error) {
-		cmd := newImportMessagesCmd()
-		var out bytes.Buffer
-		cmd.SetContext(ctx)
-		cmd.SetOut(&out)
-		cmd.SetErr(&out)
-		cmd.SetArgs([]string{path})
-		err := cmd.Execute()
-		return out.String(), err
-	}
-
-	out, err := run()
+	out, _, err := f.run(t.Context(), "import-messages", path)
 	require.NoError(err)
-	assert.Equal("chat-log: 2 created, 0 updated, 0 unchanged\n"+
+	assert.Contains(out, "chat-log: 2 created, 0 updated, 0 unchanged\n"+
 		"Messages: 2 created, 0 updated, 0 unchanged, 0 lines skipped\n"+
-		"Attachments: 1 stored, 0 not stored\n", out)
+		"Attachments: 1 stored, 0 not stored\n")
 
 	require.NoError(os.WriteFile(path, []byte(line("m-1", "")+"not json\n"+line("m-3", "")), 0o600))
-	out, err = run()
+	out, errOut, err := f.run(t.Context(), "import-messages", path)
 	require.ErrorContains(err, "1 line was not imported")
-	assert.Contains(out, "line 2: ")
+	assert.Contains(errOut, "line 2: ")
 	assert.Contains(out, "Messages: 1 created, 0 updated, 1 unchanged, 1 line skipped\n")
 
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
 	var attachments, messages int
-	require.NoError(st.DB().QueryRowContext(t.Context(),
+	require.NoError(f.store.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*), COUNT(DISTINCT message_id) FROM attachments`).Scan(&attachments, &messages))
 	assert.Equal(1, attachments)
 	assert.Equal(1, messages)
@@ -77,6 +63,8 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.APIPort = 0
 	cfg.Vector.Enabled = false
+	// The client resolves its own server key while the daemon starts MCP.
+	clientCfg := *cfg
 	t.Setenv(daemonStartupCacheBuildEnv, "")
 	buildStarted := make(chan struct{})
 	startBuild := make(chan struct{})
@@ -131,12 +119,17 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 			`"sent_at":"2026-03-01T10:00:00Z","title":"North",`+
 			`"body_text":"north marigold"}}`+"\n"), 0o600))
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newImportMessagesCmd()
+	previous := streamCacheBuild
+	streamCacheBuild = func(ctx context.Context, _ buildCacheMode, _ func(api.CLICacheBuildEvent) error) error {
+		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		return err
+	}
+	t.Cleanup(func() { streamCacheBuild = previous })
+	cmd := newImportMessagesCmd(forwardImport)
 	var out bytes.Buffer
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetContext(testInvocationContext(t.Context(), &clientCfg, invocationOptions{}))
 	cmd.SetOut(&out)
-	cmd.SetErr(&out)
+	cmd.SetErr(io.Discard) // says so when it has to wait for the build
 	cmd.SetArgs([]string{path})
 	close(startBuild)
 	select {

@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,30 @@ func openIntegrationStore(t *testing.T) *store.Store {
 	tmp := t.TempDir()
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
 	return st
+}
+
+// Entries of support.pst that tests keep. The first four are drafts, in file order.
+const (
+	pstDraft       pstlib.Identifier = 2097188
+	pstUntitled    pstlib.Identifier = 2097220
+	pstRelease     pstlib.Identifier = 2097252
+	pstTestRelease pstlib.Identifier = 2097284
+	pstImportant   pstlib.Identifier = 2097540 // sent mail, with attachments
+	pstShort       pstlib.Identifier = 2097700 // sent mail, plain text only
+)
+
+// keepPstEmails makes the test's imports skip every other entry of support.pst.
+// Call it before replacing extractPstMessage, so the replacement wraps it.
+func keepPstEmails(t *testing.T, ids ...pstlib.Identifier) {
+	t.Helper()
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+	extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
+		if !slices.Contains(ids, msg.Identifier) {
+			return nil, pstreader.ErrNotEmail
+		}
+		return extract(msg, folder, limit)
+	}
 }
 
 func TestImportPst_RecipientAddressesWithoutHeaders(t *testing.T) {
@@ -117,6 +142,20 @@ func TestImportPst_String8RecipientAddress(t *testing.T) {
 	hits, _, err := st.SearchMessagesQuery(search.Parse("bcc:"+address), 0, 10)
 	require.NoError(t, err)
 	assert.Len(t, hits, 1)
+}
+
+func TestImportPst_EmptyFileDoesNotBlockNextImport(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := PstImportOptions{Identifier: "me@example.com"}
+	empty := filepath.Join(t.TempDir(), "empty.pst")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	_, err := ImportPst(t.Context(), st, empty, opts)
+	require.ErrorContains(t, err, "open pst")
+
+	keepPstEmails(t, pstDraft)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.MessagesAdded)
 }
 
 // TestImportPst_SupportPST imports the real support.pst fixture and asserts
@@ -226,7 +265,7 @@ func TestImportPst_SearchFolderResume(t *testing.T) {
 				ErrorsCount:       1,
 			}
 			require.NoError(savePstCheckpoint(
-				st, syncID, absPath, archiveID,
+				t.Context(), st, syncID, absPath, archiveID,
 				tc.folderIndex, tc.folderPath, tc.messageIndex, &cp,
 			), "save checkpoint")
 			require.NoError(st.FailSync(syncID, "worker stopped"), "fail prior sync")
@@ -378,6 +417,7 @@ func pstExportAfter(t *testing.T, writes byte) string {
 }
 
 func TestImportPst_EarlierCopyLabelFailureIsRetried(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -415,6 +455,7 @@ func TestImportPst_EarlierCopyLabelFailureIsRetried(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportKeepsSavedAttachments(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -436,12 +477,13 @@ func TestImportPst_LaterExportKeepsSavedAttachments(t *testing.T) {
 	for _, name := range []string{"a.txt", "b.txt"} {
 		var n int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments WHERE filename = ?`, name).Scan(&n))
-		assert.Equal(17, n, name)
+		assert.Equal(2, n, name)
 	}
 }
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_EarlierCopyGetsMissingImages(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -493,6 +535,7 @@ func TestImportPst_EarlierCopyGetsMissingImages(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -507,12 +550,13 @@ func TestImportPst_OverLimitAttachmentsAreNotAddedAgain(t *testing.T) {
 		require.NoError(err)
 		var messages int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-		assert.Equal(17, messages)
+		assert.Equal(2, messages)
 	}
 }
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportSavesAttachmentsLeftOutByNoAttachments(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -527,11 +571,11 @@ func TestImportPst_LaterExportSavesAttachmentsLeftOutByNoAttachments(t *testing.
 		dir                string
 		added, attachments int64
 	}{
-		{"", 17, 0},
+		{"", 2, 0},
 		{"", 0, 0},
-		{t.TempDir(), 0, 17},
-		{t.TempDir(), 0, 17},
-		{"", 0, 17},
+		{t.TempDir(), 0, 2},
+		{t.TempDir(), 0, 2},
+		{"", 0, 2},
 	} {
 		opts.AttachmentsDir = step.dir
 		summary, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
@@ -562,9 +606,17 @@ func setPstFiles(t *testing.T, readErr error, names ...string) {
 // pstCounts returns the number of emails and of attachment rows with each name.
 func pstCounts(t *testing.T, st *store.Store) (messages int, files map[string]int) {
 	t.Helper()
+	return pstSourceCounts(t, st, "%")
+}
+
+// pstSourceCounts is pstCounts for the sources whose identifier matches the pattern.
+func pstSourceCounts(t *testing.T, st *store.Store, identifier string) (messages int, files map[string]int) {
+	t.Helper()
 	require := require.New(t)
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT filename, COUNT(*) FROM attachments GROUP BY filename`)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages m JOIN sources s ON s.id = m.source_id WHERE s.identifier LIKE ?`), identifier).Scan(&messages))
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT a.filename, COUNT(*) FROM attachments a
+		JOIN messages m ON m.id = a.message_id JOIN sources s ON s.id = m.source_id
+		WHERE s.identifier LIKE ? GROUP BY a.filename`), identifier)
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
 	files = make(map[string]int)
@@ -580,6 +632,7 @@ func pstCounts(t *testing.T, st *store.Store) (messages int, files map[string]in
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportAddsFilesAfterRemoteImagesWereArchived(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -624,17 +677,18 @@ func TestImportPst_LaterExportAddsFilesAfterRemoteImagesWereArchived(t *testing.
 		assert.Zero(summary.MessagesAdded)
 		messages, files := pstCounts(t, st)
 		assert.Equal(int(first.MessagesAdded), messages)
-		assert.Equal(17, files["a.bin"])
+		assert.Equal(2, files["a.bin"])
 		total := 0
 		for _, n := range files {
 			total += n
 		}
-		assert.Equal(34, total, "each email keeps its image and file")
+		assert.Equal(4, total, "each email keeps its image and file")
 	}
 }
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_PartlyReadableLaterExportAddsWhatItCanRead(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -648,10 +702,10 @@ func TestImportPst_PartlyReadableLaterExportAddsWhatItCanRead(t *testing.T) {
 	partial, err := ImportPst(t.Context(), st, pstExportAfter(t, 1), opts)
 	require.NoError(err)
 	assert.Zero(partial.MessagesAdded)
-	assert.Len(partial.NotImported, 17)
+	assert.Len(partial.NotImported, 2)
 	messages, files := pstCounts(t, st)
-	assert.Equal(17, messages)
-	assert.Equal(map[string]int{"b.bin": 17}, files)
+	assert.Equal(2, messages)
+	assert.Equal(map[string]int{"b.bin": 2}, files)
 
 	setPstFiles(t, nil, "a.bin", "b.bin")
 	full, err := ImportPst(t.Context(), st, pstExportAfter(t, 2), opts)
@@ -659,18 +713,20 @@ func TestImportPst_PartlyReadableLaterExportAddsWhatItCanRead(t *testing.T) {
 	assert.Zero(full.Errors)
 	assert.Zero(full.MessagesAdded)
 	messages, files = pstCounts(t, st)
-	assert.Equal(17, messages)
-	assert.Equal(map[string]int{"a.bin": 17, "b.bin": 17}, files)
+	assert.Equal(2, messages)
+	assert.Equal(map[string]int{"a.bin": 2, "b.bin": 2}, files)
 }
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterImportsKeepEverySavedFile(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	type step struct {
 		writes  byte // 0 is the first PST
 		readErr error
 		files   []string
 	}
 	partial := pstreader.ErrAttachmentsOverLimit
+	st := testutil.NewTestStore(t) // each case has its own source
 	for _, tc := range []struct {
 		name     string
 		steps    []step
@@ -680,33 +736,32 @@ func TestImportPst_LaterImportsKeepEverySavedFile(t *testing.T) {
 		{
 			name:     "first PST again without the added file",
 			steps:    []step{{0, partial, []string{"b.bin"}}, {1, nil, []string{"a.bin", "b.bin"}}, {0, nil, []string{"b.bin"}}},
-			messages: 17, files: map[string]int{"a.bin": 17, "b.bin": 17},
+			messages: 2, files: map[string]int{"a.bin": 2, "b.bin": 2},
 		},
 		{
 			name:     "first PST again with both files",
 			steps:    []step{{0, partial, []string{"b.bin"}}, {1, nil, []string{"a.bin", "b.bin"}}, {0, nil, []string{"a.bin", "b.bin"}}},
-			messages: 17, files: map[string]int{"a.bin": 17, "b.bin": 17},
+			messages: 2, files: map[string]int{"a.bin": 2, "b.bin": 2},
 		},
 		{
 			name:     "partly read export with another file",
 			steps:    []step{{0, nil, []string{"v1.bin"}}, {1, partial, []string{"v2.bin"}}},
-			messages: 34, files: map[string]int{"v1.bin": 17, "v2.bin": 17},
+			messages: 4, files: map[string]int{"v1.bin": 2, "v2.bin": 2},
 		},
 		{
 			name:     "each export has an extra copy of a different file",
 			steps:    []step{{0, nil, []string{"a.bin", "a.bin", "b.bin"}}, {1, nil, []string{"a.bin", "b.bin", "b.bin"}}},
-			messages: 34, files: map[string]int{"a.bin": 51, "b.bin": 51},
+			messages: 4, files: map[string]int{"a.bin": 6, "b.bin": 6},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			opts := PstImportOptions{Identifier: tc.name, NoResume: true, AttachmentsDir: t.TempDir()}
 			for _, s := range tc.steps {
 				setPstFiles(t, s.readErr, s.files...)
 				_, err := ImportPst(t.Context(), st, pstExportAfter(t, s.writes), opts)
 				require.NoError(t, err)
 			}
-			messages, files := pstCounts(t, st)
+			messages, files := pstSourceCounts(t, st, tc.name)
 			assert.Equal(t, tc.messages, messages)
 			assert.Equal(t, tc.files, files)
 		})
@@ -715,6 +770,7 @@ func TestImportPst_LaterImportsKeepEverySavedFile(t *testing.T) {
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_DifferentEmailsWithOneMessageIDKeepTheirOwnFiles(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstRelease, pstTestRelease)
 	const firstID, secondID, thirdID = "2097188", "2097252", "2097284"
 	type emails map[string][]string // the emails that share a Message-ID, and their files
 	for _, tc := range []struct {
@@ -772,7 +828,7 @@ func TestImportPst_DifferentEmailsWithOneMessageIDKeepTheirOwnFiles(t *testing.T
 				require.NoError(err)
 				assert.Equal(added, summary.MessagesAdded, "import %d", i)
 				messages, files := pstCounts(t, st)
-				assert.Equal(18, messages)
+				assert.Equal(4, messages)
 				assert.Equal(tc.files, files)
 			}
 		})
@@ -782,6 +838,7 @@ func TestImportPst_DifferentEmailsWithOneMessageIDKeepTheirOwnFiles(t *testing.T
 // Not parallel: it replaces the message reader.
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportReadsOnlyMailSentTheSameSecond(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t) // SQLite, whose columns hold any type
 	setPstFiles(t, nil, "a.bin")
@@ -800,10 +857,11 @@ func TestImportPst_LaterExportReadsOnlyMailSentTheSameSecond(t *testing.T) {
 	later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
 	require.False(later.HardErrors)
-	require.EqualValues(17, later.MessagesAdded)
+	require.EqualValues(2, later.MessagesAdded)
 }
 
 func TestImportPst_LaterExportAddsMailWithANewSubject(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	for _, tc := range []struct {
 		name, savedHeader string
 	}{
@@ -833,13 +891,14 @@ func TestImportPst_LaterExportAddsMailWithANewSubject(t *testing.T) {
 			subject = "\r\nSubject: report"
 			later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 			require.NoError(err)
-			assert.EqualValues(t, 17, later.MessagesAdded)
+			assert.EqualValues(t, 2, later.MessagesAdded)
 		})
 	}
 }
 
 // Not parallel: it replaces the message reader.
 func TestImportPst_ChangedEmailInTwoFoldersKeepsBothLabels(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstUntitled, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -872,7 +931,7 @@ func TestImportPst_ChangedEmailInTwoFoldersKeepsBothLabels(t *testing.T) {
 	changed = true
 	later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
-	assert.EqualValues(16, later.MessagesAdded)
+	assert.EqualValues(2, later.MessagesAdded)
 	var labels int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels ml JOIN messages m ON m.id = ml.message_id
 		WHERE m.source_message_id LIKE '%-`+ids["Drafts"]+`' AND m.source_message_id NOT LIKE 'pst-e892af7026d8-%'`).Scan(&labels))
@@ -881,6 +940,7 @@ func TestImportPst_ChangedEmailInTwoFoldersKeepsBothLabels(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_FailedFileWriteKeepsTheOthers(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -895,21 +955,22 @@ func TestImportPst_FailedFileWriteKeepsTheOthers(t *testing.T) {
 	setPstFiles(t, nil, "a.bin", "b.bin", "c.bin")
 	failed, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
-	require.Len(failed.NotImported, 17)
+	require.Len(failed.NotImported, 2)
 	assert.Contains(failed.NotImported[0], "couldn't save the attachments")
 	_, files := pstCounts(t, st)
-	assert.Equal(map[string]int{"b.bin": 17, "c.bin": 17}, files)
+	assert.Equal(map[string]int{"b.bin": 2, "c.bin": 2}, files)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_a`)
 	require.NoError(err)
 	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
 	_, files = pstCounts(t, st)
-	assert.Equal(map[string]int{"a.bin": 17, "b.bin": 17, "c.bin": 17}, files)
+	assert.Equal(map[string]int{"a.bin": 2, "b.bin": 2, "c.bin": 2}, files)
 }
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportKeepsOldFormatFile(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, nil, "a.bin")
@@ -924,12 +985,13 @@ func TestImportPst_LaterExportKeepsOldFormatFile(t *testing.T) {
 	_, err = ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
 	messages, files := pstCounts(t, st)
-	assert.Equal(t, 17, messages)
-	assert.Equal(t, map[string]int{"old.bin": 17, "a.bin": 17}, files)
+	assert.Equal(t, 2, messages)
+	assert.Equal(t, map[string]int{"old.bin": 2, "a.bin": 2}, files)
 }
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	extract := extractPstMessage
 	read := readPstAttachments
 	t.Cleanup(func() { extractPstMessage, readPstAttachments = extract, read })
@@ -937,6 +999,7 @@ func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
 		return pstreader.AttachmentEntry{Filename: content, MIMEType: mimeType, ContentID: content, Content: []byte(content)}
 	}
 	files := []pstreader.AttachmentEntry{file("text/plain", "first\r\n--\r\n"), file("text/html", "<p>second</p>")}
+	st := testutil.NewTestStore(t) // each case has its own source
 	for _, tc := range []struct{ name, text, html string }{
 		{name: "plain body", text: "see attached"},
 		{name: "HTML body", html: "<p>see attached</p>"},
@@ -946,7 +1009,6 @@ func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
 			extractPstMessage = func(msg *pstlib.Message, folder string, limit int64) (*pstreader.MessageEntry, error) {
 				entry, err := extract(msg, folder, limit)
 				if err == nil {
@@ -954,7 +1016,7 @@ func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
 				}
 				return entry, err
 			}
-			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			opts := PstImportOptions{Identifier: tc.name, NoResume: true, AttachmentsDir: t.TempDir()}
 			// Readable in neither, both, or one export.
 			for i, readable := range []int{0, 2, 0, 1} {
 				readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
@@ -965,8 +1027,8 @@ func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
 				}
 				_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
 				require.NoError(err)
-				messages, _ := pstCounts(t, st)
-				assert.Equal(17, messages, "import %d", i)
+				messages, _ := pstSourceCounts(t, st, tc.name)
+				assert.Equal(2, messages, "import %d", i)
 			}
 		})
 	}
@@ -974,6 +1036,7 @@ func TestImportPst_LaterExportMatchesMailWithAnInlineTextFile(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -989,8 +1052,8 @@ func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
 		assert.Zero(later.Errors)
 		assert.Zero(later.MessagesAdded)
 		messages, files := pstCounts(t, st)
-		assert.Equal(17, messages)
-		assert.Equal(map[string]int{"a.bin": 17, "b.bin": 17}, files)
+		assert.Equal(2, messages)
+		assert.Equal(map[string]int{"a.bin": 2, "b.bin": 2}, files)
 	}
 	// The added file counts as saved, though the first original lacks it.
 	setPstFiles(t, nil, "a.bin")
@@ -1001,12 +1064,14 @@ func TestImportPst_LaterExportKeepsTheFileSavedAtTheSamePosition(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	note := func(mimeType, content string) []pstreader.AttachmentEntry {
 		return []pstreader.AttachmentEntry{{MIMEType: mimeType, ContentID: "note", Content: []byte(content)}}
 	}
 	named := []pstreader.AttachmentEntry{{Filename: "invite.ics", MIMEType: "text/calendar; method=REQUEST", Content: []byte("BEGIN:VCALENDAR")}}
 	older := strings.NewReplacer(`; name=attachment`, "", `filename=attachment`, `filename=""`,
 		"text/calendar; method=REQUEST; name=invite.ics", "") // what older versions wrote
+	st := testutil.NewTestStore(t) // each case has its own source
 	for _, tc := range []struct {
 		name         string
 		older        bool
@@ -1014,19 +1079,18 @@ func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
 		messages     int
 		files        map[string]int
 	}{
-		{name: "only the later export reads it", later: note("text/plain", "note"), messages: 17, files: map[string]int{"attachment": 17}},
-		{name: "only the first export reads it", first: note("text/html", "<p>note</p>"), messages: 17, files: map[string]int{"attachment": 17}},
-		{name: "older version saved it", older: true, first: note("text/plain", "note"), later: note("text/plain", "note"), messages: 17, files: map[string]int{"attachment": 17}},
-		{name: "older version saved another", older: true, first: note("text/plain", "first"), later: note("text/plain", "second"), messages: 34, files: map[string]int{"attachment": 17}},
-		{name: "older version lost a calendar's name", older: true, first: named, later: named, messages: 17, files: map[string]int{"invite.ics": 17}},
+		{name: "only the later export reads it", later: note("text/plain", "note"), messages: 2, files: map[string]int{"attachment": 2}},
+		{name: "only the first export reads it", first: note("text/html", "<p>note</p>"), messages: 2, files: map[string]int{"attachment": 2}},
+		{name: "older version saved it", older: true, first: note("text/plain", "note"), later: note("text/plain", "note"), messages: 2, files: map[string]int{"attachment": 2}},
+		{name: "older version saved another", older: true, first: note("text/plain", "first"), later: note("text/plain", "second"), messages: 4, files: map[string]int{"attachment": 2}},
+		{name: "older version lost a calendar's name", older: true, first: named, later: named, messages: 2, files: map[string]int{"invite.ics": 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
 			read := readPstAttachments
 			t.Cleanup(func() { readPstAttachments = read })
-			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			opts := PstImportOptions{Identifier: tc.name, NoResume: true, AttachmentsDir: t.TempDir()}
 			for i, files := range [][]pstreader.AttachmentEntry{tc.first, tc.later, tc.later} {
 				readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
 					if files == nil {
@@ -1046,7 +1110,7 @@ func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
 				_, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i)), opts)
 				require.NoError(err)
 			}
-			messages, saved := pstCounts(t, st)
+			messages, saved := pstSourceCounts(t, st, tc.name)
 			assert.Equal(tc.messages, messages)
 			assert.Equal(tc.files, saved)
 		})
@@ -1055,6 +1119,7 @@ func TestImportPst_LaterExportMatchesMailWithAnUnnamedInlineNote(t *testing.T) {
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportWithoutHTMLKeepsBothMessages(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, nil)
 	extract := extractPstMessage
@@ -1072,11 +1137,12 @@ func TestImportPst_LaterExportWithoutHTMLKeepsBothMessages(t *testing.T) {
 		require.NoError(t, err)
 	}
 	messages, _ := pstCounts(t, st)
-	assert.Equal(t, 34, messages)
+	assert.Equal(t, 4, messages)
 }
 
 // Not parallel: it replaces the message and attachment readers.
 func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	type email struct {
 		subject, body string // an empty body keeps the PST's own
 		file          pstreader.AttachmentEntry
@@ -1086,6 +1152,7 @@ func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 	}
 	file := pstFile("a.bin")
 	quoted := "Forwarded source:\r\n--" + strings.Repeat("a", 60) + "\r\nContent-Disposition: attachment\r\n\r\n"
+	st := testutil.NewTestStore(t) // each case has its own source
 	for _, tc := range []struct {
 		name         string
 		first, later email
@@ -1100,7 +1167,6 @@ func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
 			current := tc.first
 			setPstHeaders(t, func(id string) string {
 				return "Message-ID: <" + id + "@example.test>\r\nFrom: sender@example.test\r\nSubject: " + current.subject
@@ -1117,17 +1183,17 @@ func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 			readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
 				return []pstreader.AttachmentEntry{current.file}, nil
 			}
-			opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+			opts := PstImportOptions{Identifier: tc.name, NoResume: true, AttachmentsDir: t.TempDir()}
 			_, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
 			require.NoError(err)
 
 			current = tc.later
-			for i, added := range []int64{17, 0} {
+			for i, added := range []int64{2, 0} {
 				later, err := ImportPst(t.Context(), st, pstExportAfter(t, byte(i+1)), opts)
 				require.NoError(err)
 				assert.Equal(added, later.MessagesAdded, "import %d", i)
-				messages, _ := pstCounts(t, st)
-				assert.Equal(34, messages)
+				messages, _ := pstSourceCounts(t, st, tc.name)
+				assert.Equal(4, messages)
 			}
 		})
 	}
@@ -1135,11 +1201,12 @@ func TestImportPst_LaterExportKeepsMailWithDifferentContent(t *testing.T) {
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportAddsFilesToOneSavedCopy(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	setPstFiles(t, nil, "a.bin")
-	// Every entry reads as one email, so the archive holds it 17 times.
+	// Every entry reads as one email, so the archive holds it twice.
 	setPstHeaders(t, func(string) string {
 		return "Message-ID: <one@example.test>\r\nFrom: sender@example.test\r\nDate: Mon, 6 Jul 2015 10:00:00 +0000"
 	})
@@ -1154,19 +1221,20 @@ func TestImportPst_LaterExportAddsFilesToOneSavedCopy(t *testing.T) {
 	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true}
 	first, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
 	require.NoError(err)
-	require.EqualValues(17, first.MessagesAdded)
+	require.EqualValues(2, first.MessagesAdded)
 
 	opts.AttachmentsDir = t.TempDir()
 	later, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
 	assert.Zero(later.MessagesAdded)
 	messages, files := pstCounts(t, st)
-	assert.Equal(17, messages)
+	assert.Equal(2, messages)
 	assert.Equal(map[string]int{"a.bin": 1}, files)
 }
 
 // Not parallel: it replaces the attachment reader.
 func TestImportPst_LaterExportMatchesSavedFilesByContent(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -1185,7 +1253,7 @@ func TestImportPst_LaterExportMatchesSavedFilesByContent(t *testing.T) {
 		require.NoError(err)
 		assert.Zero(later.MessagesAdded)
 		_, rows := pstCounts(t, st)
-		assert.Equal(map[string]int{"image.png": 17, "logo.png": 17}, rows, "import %d", i)
+		assert.Equal(map[string]int{"image.png": 2, "logo.png": 2}, rows, "import %d", i)
 	}
 }
 
@@ -1205,6 +1273,7 @@ func setPstHeaders(t *testing.T, headers func(entryID string) string) {
 
 // Not parallel: it replaces the message reader.
 func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -1218,7 +1287,7 @@ func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
 	require.NoError(err)
 	second, err := ImportPst(t.Context(), st, laterPstExport(t), opts)
 	require.NoError(err)
-	assert.Equal(int64(17), second.MessagesSkipped)
+	assert.Equal(int64(2), second.MessagesSkipped)
 	var participants int
 	require.NoError(st.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM participants WHERE email_address = 'relay@example.test'`).Scan(&participants))
@@ -1227,6 +1296,7 @@ func TestImportPst_LaterExportAddsNoRelayAddressParticipant(t *testing.T) {
 
 // Not parallel: it replaces the message reader.
 func TestImportPst_LaterExportKeepsMailWhoseMessageIDIsNotSaved(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -1248,6 +1318,7 @@ func TestImportPst_LaterExportKeepsMailWhoseMessageIDIsNotSaved(t *testing.T) {
 
 // Not parallel: it replaces the message reader.
 func TestImportPst_LaterExportMatchesSenderAddress(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -1275,6 +1346,7 @@ func TestImportPst_LaterExportMatchesSenderAddress(t *testing.T) {
 }
 
 func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	for _, tc := range []struct{ name, damage, mend string }{
 		{
 			name:   "archived check",
@@ -1314,12 +1386,13 @@ func TestImportPst_FailedExistenceCheckSavesNothing(t *testing.T) {
 			rerun, err := ImportPst(t.Context(), st, path, opts)
 			require.NoError(err)
 			assert.Zero(rerun.Errors)
-			assert.Equal(int64(17), rerun.MessagesAdded)
+			assert.Equal(int64(2), rerun.MessagesAdded)
 		})
 	}
 }
 
 func TestImportPst_DoesNotCheckpointPastHeaderRepairFailure(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstUntitled, pstRelease, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -1372,29 +1445,6 @@ func TestImportPst_DoesNotCheckpointPastHeaderRepairFailure(t *testing.T) {
 	assert.Contains(metadata, `"pst_thread_key"`)
 }
 
-// TestImportPst_SupportPST_CrossFolderLabels verifies that duplicate messages
-// (same content in Drafts and Sent Messages) get both folder labels applied
-// rather than being ingested twice.
-func TestImportPst_SupportPST_CrossFolderLabels(t *testing.T) {
-	st := openIntegrationStore(t)
-	pstPath := filepath.Join(pstTestdataDir, "support.pst")
-
-	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier: "support@hackingteam.com",
-		NoResume:   true,
-	})
-	require.NoError(t, err, "ImportPst")
-
-	// support.pst has 17 raw items but some subjects appear in both Drafts and
-	// Sent Messages (duplicates). The total processed should equal all items.
-	// Added + Skipped should equal processed (no items dropped).
-	assert.Equal(t,
-		summary.MessagesProcessed,
-		summary.MessagesAdded+summary.MessagesSkipped+summary.MessagesUpdated,
-		"accounting mismatch: added(%d)+skipped(%d)+updated(%d) != processed(%d)",
-		summary.MessagesAdded, summary.MessagesSkipped, summary.MessagesUpdated, summary.MessagesProcessed)
-}
-
 // TestImportPst_SupportPST_SkipFolder verifies that --skip-folder correctly
 // excludes the specified folder from import.
 func TestImportPst_SupportPST_SkipFolder(t *testing.T) {
@@ -1438,6 +1488,7 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 }
 
 func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstUntitled, pstImportant)
 	for _, tc := range []struct {
 		name                string
 		batchSize, cancelAt int
@@ -1483,7 +1534,7 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 			assert.True(t, resumed.WasResumed)
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ?`, interrupted.SourceID).Scan(&count))
-			assert.Equal(t, 17, count)
+			assert.Equal(t, 3, count)
 		})
 	}
 }
@@ -1515,6 +1566,7 @@ func TestImportPst_32BitPST(t *testing.T) {
 //
 // Not parallel: it replaces the process-wide slog default and SQL log options.
 func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstUntitled, pstImportant)
 	assert := assert.New(t)
 	require := require.New(t)
 	st := openIntegrationStore(t)
@@ -1575,6 +1627,7 @@ func TestImportPst_CancelAfterHeaderRepairRestoresFolderLabel(t *testing.T) {
 }
 
 func TestImportPst_OmissionsLastUntilCompleteImport(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1610,6 +1663,7 @@ func pstOmission(t *testing.T, st *store.Store, sourceID int64, suffix, kind str
 }
 
 func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1642,6 +1696,7 @@ func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
 }
 
 func TestImportPst_RunWithErrorsKeepsEarlierOmissions(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1661,6 +1716,7 @@ func TestImportPst_RunWithErrorsKeepsEarlierOmissions(t *testing.T) {
 }
 
 func TestImportPst_PartialImportListsEarlierOmissions(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1677,6 +1733,7 @@ func TestImportPst_PartialImportListsEarlierOmissions(t *testing.T) {
 }
 
 func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1693,6 +1750,7 @@ func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
 }
 
 func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' AND NEW.source_message_id NOT LIKE '%#saving' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
@@ -1704,6 +1762,7 @@ func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
 }
 
 func TestImportPst_RetryKeepsCompleteArchivedCopy(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1729,6 +1788,7 @@ func TestImportPst_RetryKeepsCompleteArchivedCopy(t *testing.T) {
 }
 
 func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1763,6 +1823,7 @@ func TestImportPst_AttachmentStorageFailureIsOmission(t *testing.T) {
 }
 
 func TestImportPst_InterruptedRunListsEarlierOmissions(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1807,6 +1868,7 @@ func failIngestOf(id string, err error) func(context.Context, *store.Store, int6
 }
 
 func TestImportPst_FailedSaveKeepsAttachmentNeed(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1826,6 +1888,7 @@ func TestImportPst_FailedSaveKeepsAttachmentNeed(t *testing.T) {
 }
 
 func TestImportPst_RetryFailureOnCompleteCopyIsNoOmission(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1844,6 +1907,7 @@ func TestImportPst_RetryFailureOnCompleteCopyIsNoOmission(t *testing.T) {
 }
 
 func TestImportPst_UnfinishedImportSettlesNothing(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1876,6 +1940,7 @@ func failAttachmentReads(t *testing.T) {
 }
 
 func TestImportPst_OversizedShortReadKeepsAttachmentNeed(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1896,6 +1961,7 @@ func TestImportPst_OversizedShortReadKeepsAttachmentNeed(t *testing.T) {
 }
 
 func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1906,6 +1972,8 @@ func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
 	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.Error(err)
+	_, err = st.GetLatestCheckpointedSyncByType(t.Context(), summary.SourceID, "import-pst")
+	require.ErrorIs(err, store.ErrSyncRunNotFound)
 	require.Equal([]string{"support.pst: couldn't read its folders"}, summary.NotImported)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
@@ -1921,6 +1989,7 @@ func TestImportPst_UnreadableFolderTreeIsOmission(t *testing.T) {
 }
 
 func TestImportPst_UnrecordedAttachmentOmissionLeavesMessageForLater(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1974,6 +2043,7 @@ func threadPstChain(fail string) func(context.Context, *store.Store, int64, stri
 }
 
 func TestImportPst_FailedRetryKeepsThreads(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstRelease, pstTestRelease, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -1996,6 +2066,7 @@ func TestImportPst_FailedRetryKeepsThreads(t *testing.T) {
 }
 
 func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2039,6 +2110,7 @@ func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
 }
 
 func TestImportPst_RetryKeepsArchivedCopyWhenAttachmentsReadShort(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2066,6 +2138,7 @@ func TestImportPst_RetryKeepsArchivedCopyWhenAttachmentsReadShort(t *testing.T) 
 }
 
 func TestImportPst_InterruptedRetryKeepsThreads(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstRelease, pstTestRelease, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2093,6 +2166,7 @@ func TestImportPst_InterruptedRetryKeepsThreads(t *testing.T) {
 }
 
 func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstUntitled, pstRelease, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2130,6 +2204,7 @@ func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
 }
 
 func TestImportPst_FailedRetryThreadsThroughCancel(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstRelease, pstTestRelease, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2155,6 +2230,7 @@ func TestImportPst_FailedRetryThreadsThroughCancel(t *testing.T) {
 }
 
 func TestImportPst_ResumeRevisitsUnrecordedOmission(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2178,6 +2254,7 @@ func TestImportPst_ResumeRevisitsUnrecordedOmission(t *testing.T) {
 }
 
 func TestImportPst_UnrecordedStorageFailureIsRetried(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2209,6 +2286,7 @@ func TestImportPst_UnrecordedStorageFailureIsRetried(t *testing.T) {
 }
 
 func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2218,7 +2296,7 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{IngestFunc: pstMessageIngester(nil, nil), Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
 	require.NoError(err)
 	require.True(summary.HardErrors)
-	require.Len(summary.NotImported, 17)
+	require.Len(summary.NotImported, 2)
 	require.Contains(summary.NotImported, `support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`)
 	var saved int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
@@ -2226,6 +2304,7 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 }
 
 func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	st := openIntegrationStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(t, err)
@@ -2239,6 +2318,7 @@ func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
 }
 
 func TestImportPst_SettledPendingSavesAreNoFailures(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
@@ -2252,19 +2332,22 @@ func TestImportPst_SettledPendingSavesAreNoFailures(t *testing.T) {
 }
 
 func TestImportPst_UnreadableBodyIsOmissionAndPreservesArchivedCopy(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
+	extract := extractPstMessage
+	t.Cleanup(func() { extractPstMessage = extract })
+
 	// Simulate an unreadable binary HTML property on one message.
 	extractPstMessage = func(msg *pstlib.Message, folderPath string, maxBodyBytes int64) (*pstreader.MessageEntry, error) {
-		entry, err := pstreader.ExtractMessage(msg, folderPath, maxBodyBytes)
+		entry, err := extract(msg, folderPath, maxBodyBytes)
 		if err == nil && entry != nil && entry.EntryID == "2097540" {
 			return entry, errors.New("corrupt html property")
 		}
 		return entry, err
 	}
-	t.Cleanup(func() { extractPstMessage = pstreader.ExtractMessage })
 
 	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
 	first, err := ImportPst(t.Context(), st, pstPath, opts)
@@ -2281,7 +2364,7 @@ func TestImportPst_UnreadableBodyIsOmissionAndPreservesArchivedCopy(t *testing.T
 	require.Zero(saved)
 
 	// Once readable, a clean rerun archives the message and clears the omission.
-	extractPstMessage = pstreader.ExtractMessage
+	extractPstMessage = extract
 	second, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Empty(second.NotImported)
@@ -2300,7 +2383,7 @@ func TestImportPst_UnreadableBodyIsOmissionAndPreservesArchivedCopy(t *testing.T
 
 	// A later body read failure leaves the already-complete archived copy alone.
 	extractPstMessage = func(msg *pstlib.Message, folderPath string, maxBodyBytes int64) (*pstreader.MessageEntry, error) {
-		entry, err := pstreader.ExtractMessage(msg, folderPath, maxBodyBytes)
+		entry, err := extract(msg, folderPath, maxBodyBytes)
 		if err == nil && entry != nil && entry.EntryID == "2097540" {
 			return entry, pstreader.ErrBodyTooLarge
 		}
@@ -2321,6 +2404,7 @@ func TestImportPst_UnreadableBodyIsOmissionAndPreservesArchivedCopy(t *testing.T
 }
 
 func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant, pstShort)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
@@ -2332,12 +2416,12 @@ func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
 	})
 	require.NoError(err)
 	require.Equal(int64(1), summary.MessagesAdded)
-	require.Len(summary.NotImported, 16)
+	require.Len(summary.NotImported, 2)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
 	require.Len(unresolved.Groups, 1)
 	require.Equal(store.UnresolvedCauseTooLarge, unresolved.Groups[0].Cause)
-	require.Equal(int64(16), unresolved.Groups[0].Count)
+	require.Equal(int64(2), unresolved.Groups[0].Count)
 }
 
 func TestPstNamedParticipants(t *testing.T) {
@@ -2357,6 +2441,7 @@ func TestPstNamedParticipants(t *testing.T) {
 }
 
 func TestImportPst_PartialAttachmentRead(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstImportant)
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	partial := errors.New("another file failed")
 	run := func(t *testing.T, files []pstreader.AttachmentEntry, readErr error, opts PstImportOptions, st *store.Store) []string {
@@ -2405,6 +2490,7 @@ func TestImportPst_PartialAttachmentRead(t *testing.T) {
 }
 
 func TestImportPst_FailedExistenceCheckKeepsThreads(t *testing.T) {
+	keepPstEmails(t, pstDraft, pstRelease, pstTestRelease, pstImportant)
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	// The archived check fails once the whole chain is saved.

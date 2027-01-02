@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
@@ -56,7 +58,7 @@ func TestListReplyOwedAndAwaiting(t *testing.T) {
 	assert.Equal(loops.AwaitingReply, result.Loops[0].Kind)
 	assert.Equal(owed, result.Loops[1].Anchor.ID)
 	assert.Equal(loops.ReplyOwed, result.Loops[1].Kind)
-	assert.Equal(store.ChannelEmail, result.Loops[1].Channel)
+	assert.Equal(activityrecord.ChannelEmail, result.Loops[1].Channel)
 }
 
 // endingContext ends with a chosen error when end is called, so a test can
@@ -103,6 +105,7 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 	f := storetest.New(t)
 	waiting := f.PersistEmail(storetest.EmailSpec{Thread: "waiting", From: me, To: []string{"sam@example.test"}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: ago(5 * day)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{me}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: ago(3 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
 	for _, tt := range []struct {
 		name string
 		err  error
@@ -114,7 +117,8 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert := assert.New(t)
 			require := require.New(t)
 			ctx := &endingContext{Context: t.Context(), done: make(chan struct{}), err: tt.err}
-			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, loops.Options{}, now)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			result, err := loops.List(ctx, endAfterFirstConversation{Store: f.Store, ctx: ctx}, opts, now)
 			if errors.Is(tt.err, context.Canceled) {
 				require.ErrorIs(err, context.Canceled)
 				return
@@ -123,6 +127,9 @@ func TestListReturnsCheckedConversationsWhenTheRequestDeadlinePasses(t *testing.
 			assert.True(result.CoverageIncomplete, "a deadline reports incomplete coverage")
 			require.Len(result.Loops, 1, "only the conversation checked in full is returned")
 			assert.Equal(waiting, result.Loops[0].Anchor.ID)
+			again := list(t, f, opts)
+			assert.False(again.CoverageIncomplete)
+			assert.Len(again.Loops, 2, "a partial scan must not replace the full list")
 		})
 	}
 }
@@ -668,12 +675,29 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
 }
 
-// countingStore counts the originals List parses.
+// countingStore counts the conversations and message content List reads.
 type countingStore struct {
 	loops.Store
 
+	scans     int
 	originals int
 	bodies    int
+}
+
+func (c *countingStore) LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error] {
+	c.scans++
+	return c.Store.LoopConversationsContext(ctx, q)
+}
+
+// Other tests can write to unrelated databases on the same PostgreSQL
+// server. Check for those writes independently of the cache's version.
+func serverSnapshot(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var snapshot string
+	if st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT pg_current_snapshot()::text").Scan(&snapshot))
+	}
+	return snapshot
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -757,15 +781,29 @@ func TestLoopActionLeavesQuestionInsideItsGraceUnmarked(t *testing.T) {
 				_, err = loops.Snooze(t.Context(), f.Store, old, nil, now.Add(2*day), now)
 			}
 			require.NoError(err)
-			assert.Empty(list(t, f, loops.Options{}).Loops, "the fresh question stays hidden inside its own grace period")
+			st := &countingStore{Store: f.Store}
+			snapshot := serverSnapshot(t, f.Store)
+			opts := loops.Options{Cache: &loops.Cache{}}
+			hidden, err := loops.List(t.Context(), st, opts, now)
+			require.NoError(err)
+			assert.Empty(hidden.Loops, "the fresh question stays hidden inside its own grace period")
 			marks, err := f.Store.LoopMarksContext(t.Context())
 			require.NoError(err)
 			assert.NotContains(marks, fresh, "the action covers questions whose own grace period has elapsed")
 
-			after, err := loops.List(t.Context(), f.Store, loops.Options{}, now.Add(day))
+			after, err := loops.List(t.Context(), st, opts, now.Add(day))
 			require.NoError(err)
 			require.Len(after.Loops, 1, "the fresh question appears after its own grace, including while the older question is snoozed")
 			assert.Equal(fresh, after.Loops[0].Anchor.ID)
+			if action == "snooze" {
+				expired, err := loops.List(t.Context(), st, opts, now.Add(3*day))
+				require.NoError(err)
+				require.Len(expired.Loops, 1)
+				assert.Equal(old, expired.Loops[0].Anchor.ID)
+				if serverSnapshot(t, f.Store) == snapshot {
+					require.Equal(1, st.scans)
+				}
+			}
 		})
 	}
 }
@@ -866,7 +904,7 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	require.NoError(err)
 	require.Len(result.Loops, 1)
 	assert.Equal(question, result.Loops[0].Anchor.ID)
-	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
+	assert.Equal(activityrecord.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
 }
 
@@ -937,11 +975,44 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
-	addChatQuestion(t, f, "incoming", false, forwarded)
-	addChatQuestion(t, f, "outgoing", true, forwarded)
+	incoming := addChatQuestion(t, f, "incoming", false, forwarded)
+	outgoing := addChatQuestion(t, f, "outgoing", true, forwarded)
 	direct := addChatQuestion(t, f, "direct", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)
 	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
+
+	const body = "Can you send me your bank details today?"
+	for _, id := range []int64{incoming, outgoing, direct} {
+		require.NoError(f.Store.SaveCommitmentReads(t.Context(), []peoplesweep.CommitmentRead{{
+			MessageID: id, BodySHA256: store.CommitmentBodyHash(body),
+			Promises: []peoplesweep.CommitmentPromise{{Summary: "Synthetic", Quote: body}},
+		}}))
+	}
+	result = list(t, f, loops.Options{})
+	require.Len(result.Commitments, 1, "forwarded words are not the sender's promise")
+	assert.Equal(t, direct, result.Commitments[0].MessageID)
+}
+
+func TestListCacheReusesDetectionUntilReply(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: me, To: []string{alex}, Body: "Are you free for lunch?", SentAt: ago(5 * day)})
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	st := &countingStore{Store: f.Store}
+	snapshot := serverSnapshot(t, f.Store)
+	opts := loops.Options{Cache: &loops.Cache{}}
+	first, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	require.Len(t, first.Loops, 1)
+	again, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+	if serverSnapshot(t, f.Store) == snapshot {
+		require.Equal(t, 1, st.scans)
+	}
+	f.PersistEmail(storetest.EmailSpec{Thread: "lunch", From: alex, To: []string{me}, Body: "Friday works for me.", SentAt: ago(day)})
+	after, err := loops.List(t.Context(), st, opts, now)
+	require.NoError(t, err)
+	assert.Empty(t, after.Loops)
 }

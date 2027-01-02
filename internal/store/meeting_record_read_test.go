@@ -71,6 +71,7 @@ func TestMeetingRecordLinkedTranscriptsWithinSourceScope(t *testing.T) {
 }
 
 func TestMeetingRecordUntimedCancellation(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, raw, status, reason string
 	}{
@@ -80,7 +81,7 @@ func TestMeetingRecordUntimedCancellation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			_, event := calendarFixture(t, st, tc.name, tc.raw, "owner@example.com")
 			seeds := []meetinglink.Ref{{Kind: "evt", MessageID: event}}
 			var note, uidNote int64
@@ -123,6 +124,7 @@ func TestMeetingRecordUntimedCancellation(t *testing.T) {
 }
 
 func TestMeetingRecordStandaloneCancellationPartialBounds(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, field, bound, noteStart, recurrence string
 		want                                      time.Time
@@ -138,7 +140,7 @@ func TestMeetingRecordStandaloneCancellationPartialBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			extra, reason := "", "missing event bounds"
 			if tc.recurrence != "" {
 				calendarFixture(t, st, "master", fmt.Sprintf(`{"id":"series","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"},"recurrence":[%q]}`, tc.recurrence), "owner@example.com")
@@ -181,6 +183,7 @@ func TestMeetingRecordStandaloneCancellationPartialBounds(t *testing.T) {
 }
 
 func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	t.Run("before master", func(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
 		st := newRFC822IDBackfillBackendStore(t)
@@ -212,7 +215,7 @@ func TestMeetingRecordCancelledOccurrenceSparseMaster(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			_, event := calendarFixture(t, st, "sparse", fmt.Sprintf(`{"id":%q,"recurringEventId":"series","originalStartTime":%s,"status":"cancelled"}`, tc.eventID, tc.original), "owner@example.com")
 			_, note := projectionFixture(t, st, "note", "granola_json", fmt.Sprintf(`{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":%q}}`, tc.eventID))
 			_, master := calendarFixture(t, st, "master", fmt.Sprintf(`{"id":"series","start":%s,"end":%s,"recurrence":[%q]}`, tc.start, tc.end, tc.recurrence), "owner@example.com")
@@ -321,6 +324,7 @@ func TestMeetingRecordReportsUnsupportedSeries(t *testing.T) {
 }
 
 func TestMeetingRecordReadsNotesBeforeCalendarImport(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct{ name, format, first, second, other string }{
 		{"twenty", "twenty_json", `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"weekly@example.org","startsAt":"2027-03-14T10:00:00Z"}}`, `{"schema_version":1,"recording":{},"calendar_event":{"iCalUid":"weekly@example.org","startsAt":"2027-03-14T10:00:00Z"}}`, ""},
 		{"granola", "granola_json", `{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"event_20270314T100000Z","scheduled_start_time":"2027-03-14T10:00:00Z"}}`, `{"owner":{"email":"OWNER@example.com"},"calendar_event":{"calendar_event_id":"event_20270314T100000Z","scheduled_start_time":"2027-03-14T12:00:00Z"}}`, `{"owner":{"email":"other@example.com"},"calendar_event":{"calendar_event_id":"event_20270314T100000Z"}}`},
@@ -328,7 +332,7 @@ func TestMeetingRecordReadsNotesBeforeCalendarImport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			_, first := projectionFixture(t, st, "first", tc.format, tc.first)
 			_, second := projectionFixture(t, st, "second", tc.format, tc.second)
 			for _, id := range []int64{first, second} {
@@ -421,6 +425,7 @@ func TestMeetingRecordCancelledAndOrphanOccurrence(t *testing.T) {
 }
 
 func TestMeetingRecordAllDayOccurrence(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, raw    string
 		keys, starts []string
@@ -430,7 +435,7 @@ func TestMeetingRecordAllDayOccurrence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			_, master := calendarFixture(t, st, tc.name, tc.raw)
 			var notes []int64
 			for i, start := range tc.starts {
@@ -457,6 +462,7 @@ func TestMeetingRecordAllDayOccurrence(t *testing.T) {
 }
 
 func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, recurrence, original, movedStart, movedEnd, noteStart, identity, expectedStart string
 		supported, timed, unavailable                                                        bool
@@ -468,7 +474,7 @@ func TestMeetingRecordAllDayEditOriginalZone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			masterRaw := fmt.Sprintf(`{"id":"series","iCalUID":"zone@example.org","start":{"date":"2027-03-14","timeZone":"America/New_York"},"end":{"date":"2027-03-15","timeZone":"America/New_York"},"recurrence":[%q]}`, tc.recurrence)
 			editRaw := fmt.Sprintf(`{"id":"edit","recurringEventId":"series","iCalUID":"zone@example.org","originalStartTime":{"date":%q},"start":{"date":%q,"timeZone":"Asia/Tokyo"},"end":{"date":%q,"timeZone":"Asia/Tokyo"}}`, tc.original, tc.movedStart, tc.movedEnd)
 			if tc.timed {
@@ -582,13 +588,14 @@ func TestMeetingRecordScopedGoogleIDs(t *testing.T) {
 }
 
 func TestMeetingRecordDerivedGoogleAlias(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct{ name, start, end, original, movedStart, movedEnd, key string }{
 		{"timed", `{"dateTime":"2027-03-14T10:00:00Z"}`, `{"dateTime":"2027-03-14T11:00:00Z"}`, `{"dateTime":"2027-03-14T10:00:00Z"}`, `{"dateTime":"2027-03-15T10:00:00Z"}`, `{"dateTime":"2027-03-15T11:00:00Z"}`, "20270314T100000Z"},
 		{"all-day", `{"date":"2027-03-14"}`, `{"date":"2027-03-15"}`, `{"date":"2027-03-14"}`, `{"date":"2027-03-15"}`, `{"date":"2027-03-16"}`, "20270314"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			calendarFixture(t, st, "master", fmt.Sprintf(`{"id":"series","start":%s,"end":%s,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]}`, tc.start, tc.end), "owner@example.com")
 			_, edit := calendarFixture(t, st, "edit", fmt.Sprintf(`{"id":"edit","recurringEventId":"series","originalStartTime":%s,"start":%s,"end":%s}`, tc.original, tc.movedStart, tc.movedEnd), "owner@example.com")
 			_, note := projectionFixture(t, st, "derived", "granola_json", fmt.Sprintf(`{"owner":{"email":"owner@example.com"},"calendar_event":{"calendar_event_id":"series_%s"}}`, tc.key))
@@ -604,6 +611,7 @@ func TestMeetingRecordDerivedGoogleAlias(t *testing.T) {
 }
 
 func TestMeetingRecordFollowsAliasesAcrossCalendarCopies(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, format, raw string
 		partial           bool
@@ -615,7 +623,7 @@ func TestMeetingRecordFollowsAliasesAcrossCalendarCopies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			firstRaw := `{"id":"first","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			secondRaw := `{"id":"second","iCalUID":"uid@example.org","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
 			if tc.partial {
@@ -647,6 +655,7 @@ func TestMeetingRecordFollowsAliasesAcrossCalendarCopies(t *testing.T) {
 	}
 }
 func TestMeetingRecordAllDayCopiesAcrossTimeZones(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, recurring := range []bool{false, true} {
 		name := "standalone"
 		if recurring {
@@ -654,7 +663,7 @@ func TestMeetingRecordAllDayCopiesAcrossTimeZones(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			recurrence := ""
 			if recurring {
 				recurrence = `,"recurrence":["RRULE:FREQ=WEEKLY;COUNT=2"]`
@@ -715,6 +724,7 @@ func TestMeetingRecordSkipsUnrelatedExceptionsWithinBudget(t *testing.T) {
 }
 
 func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct{ name, start, otherStart, end, otherEnd string }{
 		{"timed", `{"dateTime":"2027-03-14T10:00:00Z"}`, `{"dateTime":"2027-03-14T09:00:00Z"}`, `{"dateTime":"2027-03-14T11:00:00Z"}`, `{"dateTime":"2027-03-21T11:00:00Z"}`},
 		{"all-day", `{"date":"2027-03-14"}`, `{"date":"2027-03-13"}`, `{"date":"2027-03-15"}`, `{"date":"2027-03-22"}`},
@@ -726,7 +736,7 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				assert, require := assert.New(t), require.New(t)
-				st := newRFC822IDBackfillBackendStore(t)
+				EmptyArchiveForTest(t, st)
 				data, complete := calendarFixture(t, st, "complete", fmt.Sprintf(`{"id":"event","start":%s,"end":%s}`, tc.start, tc.end), "first@example.com")
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), data.Message.SourceID, `{"calendar_id":"owner@example.com","time_zone":"UTC"}`))
 				data, partial := calendarFixture(t, st, "partial", fmt.Sprintf(`{"id":"event","status":"cancelled","end":%s}`, tc.end), "second@example.com")
@@ -768,6 +778,7 @@ func TestMeetingRecordEndOnlyMatchesCompleteCopy(t *testing.T) {
 }
 
 func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
 	for _, tc := range []struct {
 		name, mode       string
 		copy, otherOwner bool
@@ -779,7 +790,7 @@ func TestMeetingRecordSeriesNotesByOwner(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			st := newRFC822IDBackfillBackendStore(t)
+			EmptyArchiveForTest(t, st)
 			masterOwner := "owner@example.com"
 			if tc.copy {
 				masterOwner = "second@example.com"

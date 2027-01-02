@@ -254,6 +254,9 @@ import sys
 import types
 
 class FakeFaker:
+    def __init__(self, locale=None):
+        pass
+
     @staticmethod
     def seed(value):
         pass
@@ -328,6 +331,9 @@ if sqlite3.sqlite_version_info < (3, 43, 0):
     sys.exit(0)
 
 class FakeFaker:
+    def __init__(self, locale=None):
+        pass
+
     @staticmethod
     def seed(value):
         pass
@@ -383,7 +389,7 @@ if sqlite3.sqlite_version_info < (3, 43, 0):
     sys.exit(0)
 
 class FakeFaker:
-    def __init__(self):
+    def __init__(self, locale=None):
         self._n = 0
 
     @staticmethod

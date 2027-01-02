@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,12 +69,6 @@ func TestEmbeddingStatusRendering(t *testing.T) {
 }
 
 func TestEmbeddingStatusValidatesFlags(t *testing.T) {
-	flag := embeddingsStatusCmd.Flags().Lookup("source")
-	require.NotNil(t, flag)
-	oldWatch, oldInterval, oldSource, oldChanged := embeddingsStatusWatch, embeddingsStatusInterval, embeddingsStatusSource, flag.Changed
-	t.Cleanup(func() {
-		embeddingsStatusWatch, embeddingsStatusInterval, embeddingsStatusSource, flag.Changed = oldWatch, oldInterval, oldSource, oldChanged
-	})
 	for _, tc := range []struct {
 		name, want, source string
 		watch              bool
@@ -83,7 +78,9 @@ func TestEmbeddingStatusValidatesFlags(t *testing.T) {
 		{name: "explicit zero source", source: "0", interval: 5 * time.Second, want: "--source must be positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			embeddingsStatusWatch, embeddingsStatusInterval, embeddingsStatusSource, flag.Changed = tc.watch, tc.interval, 0, false
+			embeddingsStatusCmd := newEmbeddingsStatusCmd()
+			require.NoError(t, embeddingsStatusCmd.Flags().Set("watch", strconv.FormatBool(tc.watch)))
+			require.NoError(t, embeddingsStatusCmd.Flags().Set("interval", tc.interval.String()))
 			if tc.source != "" {
 				require.NoError(t, embeddingsStatusCmd.Flags().Set("source", tc.source))
 			}
@@ -127,11 +124,6 @@ func (u *unreachableEmbeddingStatus) EmbeddingStatus(context.Context, int64) (*v
 }
 
 func TestEmbeddingStatusPollLoop(t *testing.T) {
-	oldWatch, oldInterval, oldSource := embeddingsStatusWatch, embeddingsStatusInterval, embeddingsStatusSource
-	t.Cleanup(func() {
-		embeddingsStatusWatch, embeddingsStatusInterval, embeddingsStatusSource = oldWatch, oldInterval, oldSource
-	})
-	embeddingsStatusSource = 7
 	for _, tc := range []struct {
 		name                           string
 		watch, reconnect, incompatible bool
@@ -145,7 +137,7 @@ func TestEmbeddingStatusPollLoop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			embeddingsStatusWatch, embeddingsStatusInterval = tc.watch, time.Millisecond
+			opts := embeddingStatusOptions{watch: tc.watch, interval: time.Millisecond, source: 7}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var stdout, stderr bytes.Buffer
@@ -176,7 +168,7 @@ func TestEmbeddingStatusPollLoop(t *testing.T) {
 					}
 				}
 			}
-			err := pollEmbeddingStatus(cmd, client, reconnect)
+			err := opts.poll(cmd, client, reconnect)
 			switch {
 			case !tc.watch:
 				require.ErrorContains(err, "daemon returned 503")

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"golang.org/x/sys/windows"
 )
 
@@ -33,7 +34,7 @@ func TestRepackRetriesExternalWindowsSharingViolation(t *testing.T) {
 
 	_, err = f.maint.Repack(t.Context(), packstore.RepackOptions{})
 	require.Error(err, "an external handle without delete sharing must defer physical cleanup")
-	has, hasErr := f.store.HasPackRecordContext(t.Context(), oldPackID)
+	has, hasErr := packcatalog.New(f.store).HasPackRecord(t.Context(), oldPackID)
 	require.NoError(hasErr)
 	assert.False(has, "the committed mapping swap removes stale catalog authority before physical cleanup")
 	assert.FileExists(oldPath)

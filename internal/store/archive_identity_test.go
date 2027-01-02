@@ -38,11 +38,8 @@ func TestArchiveUIDInitializedOnceAndStableAcrossReopen(t *testing.T) {
 func TestArchiveUIDMigrationRejectsMissingIdentityAfterLedgerRecorded(t *testing.T) {
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
-	st, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
+	st := sqliteTestStoreAt(t, dbPath)
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
 	require.NoError(err)
 
 	err = st.InitSchema()
@@ -56,29 +53,33 @@ func TestArchiveUIDMigrationRejectsMissingIdentityAfterLedgerRecorded(t *testing
 
 func TestArchiveUIDMigrationInitializesLegacyArchiveWithoutLedger(t *testing.T) {
 	require := require.New(t)
-	dbPath := filepath.Join(t.TempDir(), "legacy-unmigrated.db")
-	st, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
-	require.NoError(err)
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationArchiveIdentity)
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "legacy-unmigrated.db"))
+	forget := func() {
+		t.Helper()
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationArchiveIdentity)
+		require.NoError(err)
+	}
 
+	forget()
 	require.NoError(st.InitSchema())
 	uid, err := st.ArchiveUID()
 	require.NoError(err)
 	assert.Len(t, uid, 64)
+
+	forget()
+	require.NoError(st.ensureArchiveUID())
+	other, err := st.ArchiveUID()
+	require.NoError(err)
+	assert.NotEqual(t, uid, other, "each archive must mint its own identity")
 }
 
 func TestArchiveUIDConcurrentInitializationConverges(t *testing.T) {
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
-	setup, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	require.NoError(setup.InitSchema())
-	_, err = setup.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
+	setup := sqliteTestStoreAt(t, dbPath)
+	_, err := setup.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key = 'archive_uid'`)
 	require.NoError(err)
 	_, err = setup.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationArchiveIdentity)
 	require.NoError(err)
@@ -115,21 +116,4 @@ func TestArchiveUIDConcurrentInitializationConverges(t *testing.T) {
 	secondUID, err := second.ArchiveUID()
 	require.NoError(err)
 	assert.Equal(t, firstUID, secondUID)
-}
-
-func TestArchiveUIDDiffersAcrossArchives(t *testing.T) {
-	require := require.New(t)
-	first, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "first.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = first.Close() })
-	require.NoError(first.InitSchema())
-	second, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "second.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = second.Close() })
-	require.NoError(second.InitSchema())
-	firstUID, err := first.ArchiveUID()
-	require.NoError(err)
-	secondUID, err := second.ArchiveUID()
-	require.NoError(err)
-	assert.NotEqual(t, firstUID, secondUID)
 }

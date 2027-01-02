@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,12 +19,8 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/importcmd"
 )
-
-func markDaemonCLISubprocessForTest(t *testing.T) {
-	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-}
 
 type daemonCLIRunTestRequest struct {
 	Args []string          `json:"args"`
@@ -587,7 +582,7 @@ func TestDaemonMailImportInterruptedBeforeChild(t *testing.T) {
 	cmd.SetOut(&out)
 	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
-	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
+	assert.Equal(t, importcmd.MailInterrupted+"\n", out.String())
 }
 
 func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
@@ -603,28 +598,28 @@ func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
 	cmd.SetOut(&out)
 	err := runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, []string{"me@example.com", "archive"})
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
-	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
+	assert.Equal(t, importcmd.MailInterrupted+"\n", out.String())
 }
 
 func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, "")
 	server, requests := newDaemonCLIRunnerTestServer(t, nil)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
-	sms := newImportSynctechSMSCmd()
+	sms, whatsApp := newImportSynctechSMSCmd(forwardImport), newImportWhatsAppCmd(forwardImport)
 	require.NoError(t, sms.Flags().Set("owner-phone", "+12025550123"))
+	require.NoError(t, whatsApp.Flags().Set("phone", "+12025550123"))
 
 	for _, tc := range []struct {
 		cmd  *cobra.Command
 		args []string
 	}{
-		{importMboxCmd, []string{"alice@example.com", "export.mbox"}},
-		{importPstCmd, []string{"alice@example.com", "export.pst"}},
-		{importEmlxCmd, []string{"Mail"}},
-		{importGvoiceCmd, []string{"Voice"}},
-		{importMessengerCmd, []string{"messages"}},
+		{newImportMboxCmd(forwardImport), []string{"alice@example.com", "export.mbox"}},
+		{newImportPstCmd(forwardImport), []string{"alice@example.com", "export.pst"}},
+		{newImportEmlxCmd(forwardImport), []string{"Mail"}},
+		{newImportGvoiceCmd(forwardImport), []string{"Voice"}},
+		{newImportMessengerCmd(forwardImport), []string{"messages"}},
 		{sms, []string{"backup.xml"}},
-		{importImessageCmd, nil},
-		{importWhatsappCmd, []string{"msgstore.db"}},
+		{newImportImessageCmd(forwardImport), nil},
+		{whatsApp, []string{"msgstore.db"}},
 	} {
 		t.Run(tc.cmd.Name(), func(t *testing.T) {
 			cmd := &cobra.Command{Use: tc.cmd.Use}

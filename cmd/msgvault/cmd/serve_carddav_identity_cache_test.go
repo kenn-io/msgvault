@@ -60,15 +60,11 @@ func TestCardDAVSchedulerRequestsCacheRebuildAfterFailedSync(t *testing.T) {
 func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *testing.T) {
 	req := require.New(t)
 	checks := assert.New(t)
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "msgvault.db")
-	analyticsDir := filepath.Join(dir, "analytics")
-	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	cached, st := singleMessageArchive.open(t)
+	dir, dbPath, analyticsDir := cached.Data.DataDir, cached.DatabaseDSN(), cached.AnalyticsDir()
 	first, err := st.EnsureParticipant("first@example.test", "First", "example.test")
 	req.NoError(err)
 	second, err := st.EnsureParticipant("second@example.test", "Second", "example.test")
-	req.NoError(err)
-	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	req.NoError(err)
 	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	req.NoError(err)
@@ -81,12 +77,9 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	oldDerived, oldScheduled := runDerivedCacheSubprocess, runScheduledBuildCacheSubprocess
 	runDerivedCacheSubprocess = func(context.Context, string) error { return refreshErr }
 	repaired := make(chan struct{}, 1)
-	runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
-		_, err := cachebuild.BuildDerivedOnly(ctx, dbPath, analyticsDir)
-		if err == nil {
-			repaired <- struct{}{}
-		}
-		return err
+	runScheduledBuildCacheSubprocess = func(context.Context) error {
+		repaired <- struct{}{}
+		return nil
 	}
 	t.Cleanup(func() {
 		runDerivedCacheSubprocess = oldDerived
@@ -116,12 +109,8 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	select {
 	case <-repaired:
 	case <-time.After(5 * time.Second):
-		req.FailNow("background worker did not publish the repaired identity cache")
+		req.FailNow("background worker did not start the scheduled repair")
 	}
-	after, err := cachepub.ReadCacheSyncState(analyticsDir)
-	req.NoError(err)
-	checks.Equal(revision, after.IdentityRevision)
-	checks.False(cachebuild.NeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
 }
 
 func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing.T) {

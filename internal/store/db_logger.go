@@ -77,11 +77,18 @@ func (d *loggedDB) QueryRow(
 // QueryRowContext logs and delegates.
 func (d *loggedDB) QueryRowContext(
 	ctx context.Context, query string, args ...any,
-) *sql.Row {
+) (result *sql.Row) {
 	query, args = dbcore.Bind(query, args, d.rebind, d.postgres)
 	start := time.Now()
 	row := ReadDBContext(ctx, d.DB).QueryRowContext(ctx, query, args...)
-	sqltrace.Statement("queryrow", sqltrace.RequestIDFromContext(ctx), query, args, nil, time.Since(start))
+	// Scan is the only way to close a Row. If logging panics before
+	// handoff, the caller cannot release the connection.
+	defer func() {
+		if result == nil {
+			_ = row.Scan()
+		}
+	}()
+	sqltrace.FromContext(ctx).Statement("queryrow", query, args, nil, time.Since(start))
 	return row
 }
 
@@ -111,7 +118,7 @@ func (d *loggedDB) ExecContext(
 			rowsAffected = n
 		}
 	}
-	sqltrace.Statement("exec", sqltrace.RequestIDFromContext(ctx), query, args, err, elapsed,
+	sqltrace.FromContext(ctx).Statement("exec", query, args, err, elapsed,
 		slog.Int64("rows_affected", rowsAffected),
 	)
 	return res, err
@@ -136,14 +143,14 @@ func (d *loggedDB) BeginTx(
 	return &loggedTx{Tx: tx, rebind: d.rebind, postgres: d.postgres, ctx: ctx}, nil
 }
 
-// BeginManualTx opens a transaction on a checked-out *sql.Conn so PostgreSQL
-// callers can pipeline statements via pgx.Batch on the same connection.
-func (d *loggedDB) BeginManualTx(ctx context.Context) (*loggedTx, error) {
+// BeginManualTx pins a connection for SQLite BEGIN IMMEDIATE or PostgreSQL
+// callers that pipeline statements via pgx.Batch.
+func (d *loggedDB) BeginManualTx(ctx context.Context, begin string) (*loggedTx, error) {
 	conn, err := d.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+	if _, err := conn.ExecContext(ctx, begin); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}

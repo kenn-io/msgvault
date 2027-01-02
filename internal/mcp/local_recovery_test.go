@@ -94,3 +94,20 @@ func TestDaemonBusyReportsRunningOperation(t *testing.T) {
 	assert.True(t, result.IsError)
 	assert.Equal(t, "daemon busy: msgvault import-mbox has been running for 19s; retry later", mcptest.ResultText(t, result))
 }
+
+func TestForbiddenRemoteClientErrorIsReturnedToMCPCaller(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	forbidden := &daemonclient.APIError{Status: 403, Code: "forbidden", Message: "Operation is not available to remote clients"}
+	result, output, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return nil, contract.NewInternalError("read stats", forbidden)
+	})(t.Context(), &sdkmcp.CallToolRequest{}, nil)
+	requirements.NoError(err)
+	requirements.NotNil(result)
+	assertions.True(result.IsError)
+	assertions.Nil(output)
+	requirements.Len(result.Content, 1)
+	content, ok := result.Content[0].(*sdkmcp.TextContent)
+	requirements.True(ok)
+	assertions.Equal("forbidden: Operation is not available to remote clients", content.Text)
+}

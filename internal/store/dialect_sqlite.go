@@ -240,15 +240,16 @@ func (d *SQLiteDialect) probeQuiescentInstant(
 		return time.Time{}, false, fmt.Errorf("read change-feed watermark bounds: %w", err)
 	}
 
+	committed := false
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 	stamp, err := d.readClock(ctx, conn)
 	if err != nil {
-		d.rollback(ctx, conn)
 		return time.Time{}, false, err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		d.rollback(ctx, conn)
 		return time.Time{}, false, fmt.Errorf("release change-feed watermark probe: %w", err)
 	}
+	committed = true
 	return stamp, true, nil
 }
 
@@ -292,13 +293,6 @@ func (d *SQLiteDialect) narrowBusyTimeout(ctx context.Context, conn *sql.Conn, l
 				slog.Any("error", err))
 		}
 	}, nil
-}
-
-// rollback releases a probe transaction that could not be committed. It runs on
-// an uncancellable context so a cancelled request cannot return a connection to
-// the pool with the write lock still held.
-func (d *SQLiteDialect) rollback(ctx context.Context, conn *sql.Conn) {
-	_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 }
 
 // readClock reads the database clock in exactly the format the triggers stamp,
@@ -758,6 +752,7 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE person_enrichment_attempts ADD COLUMN provider_started_at DATETIME`, "person_enrichment_attempts.provider_started_at"},
 		{`ALTER TABLE person_enrichment_attempts ADD COLUMN dispatch_authorized_at DATETIME`, "person_enrichment_attempts.dispatch_authorized_at"},
 		{`ALTER TABLE person_enrichment_work ADD COLUMN has_fresh_trigger BOOLEAN NOT NULL DEFAULT FALSE`, "person_enrichment_work.has_fresh_trigger"},
+		{`ALTER TABLE person_carddav_inference_state ADD COLUMN approved_vcard_version TEXT`, "person_carddav_inference_state.approved_vcard_version"},
 	}
 }
 

@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -302,9 +300,9 @@ func TestPersonCreateGitHubRejectsOtherContentFlags(t *testing.T) {
 // against a fake GitHub API and a temporary archive.
 func githubPersonCreate(t *testing.T, cfg *config.Config, args ...string) (string, error) {
 	t.Helper()
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	command := newPersonCreateCommand()
-	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	command.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	var out bytes.Buffer
 	command.SetOut(&out)
 	command.SetErr(&out)
@@ -361,6 +359,7 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 		"octo-bird": fmt.Sprintf(`{"login":"octo-bird","type":"User","company":%q}`, strings.Repeat("x", store.MaxPersonCreateOrgLength+1)),
 	})
 	cfg := githubPersonConfig(t)
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	t.Setenv(config.DefaultGitHubTokenEnv, "")
 	_, err := githubPersonCreate(t, cfg, "--github", "Octo-Cat")
 	require.ErrorContains(t, err, "GitHub token")

@@ -3,10 +3,9 @@ package calsync
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"html"
-	"regexp"
 	"strings"
 	"time"
 
@@ -240,6 +239,97 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 	return id, true, nil
 }
 
+// redactsPrivateEvents reports whether Google redacts private event details on
+// cal for the syncing account. Owners and full writers see private details, so
+// empty fields on those roles represent real edits rather than redaction.
+func redactsPrivateEvents(cal gcal.Calendar) bool {
+	switch cal.AccessRole {
+	case accessRoleReader, "freeBusyReader", "writerWithoutPrivateAccess":
+		return true
+	default:
+		return false
+	}
+}
+
+// isRedactedPrivate reports whether Google returned a shared-calendar event
+// marked private whose details have been stripped for a read-only viewer.
+func isRedactedPrivate(ev gcal.Event) bool {
+	return ev.Visibility == "private" &&
+		strings.TrimSpace(ev.Summary) == "" &&
+		strings.TrimSpace(ev.Description) == "" &&
+		strings.TrimSpace(ev.Location) == "" &&
+		len(ev.Attendees) == 0
+}
+
+// mergeRedactedPrivate overlays previously archived descriptive fields onto an
+// incoming redacted private event while keeping the incoming event's current
+// schedule, status, and visibility. Both the Go struct and stored raw JSON are
+// updated so search text and calendar projections stay aligned.
+func mergeRedactedPrivate(priorRaw []byte, ev *gcal.Event) error {
+	if len(priorRaw) == 0 {
+		return nil
+	}
+	oldEv, err := gcalmodel.DecodeEvent(priorRaw)
+	if err != nil {
+		return fmt.Errorf("decode archived private event: %w", err)
+	}
+	if strings.TrimSpace(oldEv.Summary) == "" &&
+		strings.TrimSpace(oldEv.Description) == "" &&
+		strings.TrimSpace(oldEv.Location) == "" &&
+		len(oldEv.Attendees) == 0 {
+		return nil
+	}
+	ev.Summary = oldEv.Summary
+	ev.Description = oldEv.Description
+	ev.Location = oldEv.Location
+	ev.Attendees = oldEv.Attendees
+	if ev.Organizer.Email == "" {
+		ev.Organizer = oldEv.Organizer
+	}
+	if ev.HangoutLink == "" {
+		ev.HangoutLink = oldEv.HangoutLink
+	}
+	if ev.HTMLLink == "" {
+		ev.HTMLLink = oldEv.HTMLLink
+	}
+	if ev.ICalUID == "" {
+		ev.ICalUID = oldEv.ICalUID
+	}
+
+	incomingRaw, err := eventRaw(*ev)
+	if err != nil {
+		return err
+	}
+	var priorFields, incomingFields map[string]jsontext.Value
+	if err := json.Unmarshal(priorRaw, &priorFields); err != nil {
+		return fmt.Errorf("decode archived private event raw: %w", err)
+	}
+	if err := json.Unmarshal(incomingRaw, &incomingFields); err != nil {
+		return fmt.Errorf("decode incoming private event raw: %w", err)
+	}
+	if incomingFields == nil {
+		incomingFields = make(map[string]jsontext.Value)
+	}
+	for _, key := range []string{"summary", "description", "location", "attendees"} {
+		if val, ok := priorFields[key]; ok {
+			incomingFields[key] = val
+		}
+	}
+	for _, key := range []string{"organizer", "hangoutLink", "htmlLink", "iCalUID", "conferenceData", "attachments"} {
+		if _, hasNew := incomingFields[key]; !hasNew {
+			if val, ok := priorFields[key]; ok {
+				incomingFields[key] = val
+			}
+		}
+	}
+	merged, err := json.Marshal(incomingFields, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("marshal merged private event raw: %w", err)
+	}
+	ev.Raw = merged
+	return nil
+}
+
 // deriveSourceMessageID is the idempotency key: a standalone event or series
 // master uses event.id; a recurring instance/exception/cancellation uses
 // recurringEventId|originalStartTime so each occurrence upserts independently
@@ -338,23 +428,7 @@ func serializeBody(ev gcal.Event) string {
 			names = append(names, a.DisplayName)
 		}
 	}
-	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, descriptionText(ev.Description), names)
-}
-
-// linkAddressRe captures href values and angle-bracketed URLs or email addresses.
-var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*|[^<>\s@]+@[^<>\s@]+)>`)
-
-// descriptionText renders a description, then lists the link addresses its
-// visible text dropped, after the prose so phrases still run across links.
-func descriptionText(description string) string {
-	text := mime.VisibleText(description)
-	for _, m := range linkAddressRe.FindAllStringSubmatch(description, -1) {
-		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
-		if !strings.Contains(text, address) {
-			text += "\n" + address
-		}
-	}
-	return text
+	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, mime.VisibleTextWithLinks(ev.Description), names)
 }
 
 // whenLine renders a human/searchable time range.

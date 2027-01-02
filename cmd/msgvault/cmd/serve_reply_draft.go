@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -85,105 +84,6 @@ func draftReplyError(code string, cause error) error {
 
 func draftReplyNotPermitted(cause error) error {
 	return draftReplyError("not_permitted", cause)
-}
-
-func invalidDraftReplyArgs(format string, args ...any) (draftReplyIntent, error) {
-	return draftReplyIntent{}, draftReplyError("invalid_args", fmt.Errorf(format, args...))
-}
-
-func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
-	if !api.IsCLIRunDraftReply(args) {
-		return invalidDraftReplyArgs("expected %s as the first argument", api.CLIRunDraftReplyCommand)
-	}
-	var intent draftReplyIntent
-	lintSeen := map[string]bool{}
-	var positional string
-	var fromSet, bodySet, jsonSet, allSet, accountSet, sourceIDSet bool
-	rest := args[1:]
-	for len(rest) > 0 {
-		arg := rest[0]
-		rest = rest[1:]
-		nameValue, ok := strings.CutPrefix(arg, "--")
-		if !ok {
-			if positional != "" {
-				return invalidDraftReplyArgs("expected exactly one message ID")
-			}
-			positional = arg
-			continue
-		}
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		switch name {
-		case draftFromFlag, "body", "account", "source-id":
-			if !hasValue {
-				if len(rest) == 0 {
-					return invalidDraftReplyArgs("--%s requires a value", name)
-				}
-				value, rest = rest[0], rest[1:]
-			}
-			if (name == draftFromFlag && fromSet) || (name == "body" && bodySet) ||
-				(name == "account" && accountSet) || (name == "source-id" && sourceIDSet) {
-				return invalidDraftReplyArgs("--%s given more than once", name)
-			}
-			switch name {
-			case draftFromFlag:
-				intent.From, fromSet = value, true
-			case "body":
-				intent.Body, bodySet = value, true
-			case "account":
-				if strings.TrimSpace(value) == "" {
-					return invalidDraftReplyArgs("--account must not be empty")
-				}
-				intent.Account, accountSet = strings.TrimSpace(value), true
-			case "source-id":
-				id, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-				if parseErr != nil || id <= 0 {
-					return invalidDraftReplyArgs("source ID must be a positive integer")
-				}
-				intent.SourceID, intent.SourceIDSet, sourceIDSet = id, true, true
-			}
-		case "all":
-			if allSet || (hasValue && value != "true") {
-				return invalidDraftReplyArgs("--all accepts one flag without a value")
-			}
-			intent.ReplyAll, allSet = true, true
-		case "strict", "validate-only":
-			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
-				return draftReplyIntent{}, err
-			}
-		case "json":
-			if jsonSet {
-				return invalidDraftReplyArgs("--json given more than once")
-			}
-			if hasValue && value != "true" {
-				return invalidDraftReplyArgs("--json accepts no value")
-			}
-			intent.JSON, jsonSet = true, true
-		case "log-level", "verbose", "log-sql", "log-sql-slow-ms":
-			// The client forwards root logging flags to every daemon command.
-			// This route runs in-process on the daemon's logger, so the flag
-			// has nothing to configure. Consume its value and move on.
-			if !hasValue && name != "verbose" && name != "log-sql" && len(rest) > 0 {
-				rest = rest[1:]
-			}
-		default:
-			return invalidDraftReplyArgs("unknown flag --%s", name)
-		}
-	}
-	if fromSet && intent.From == "" {
-		return invalidDraftReplyArgs("--from must not be empty")
-	}
-	if !bodySet {
-		return invalidDraftReplyArgs("--body is required")
-	}
-	id, err := strconv.ParseInt(positional, 10, 64)
-	if err != nil || id <= 0 {
-		return invalidDraftReplyArgs("message ID must be a positive integer")
-	}
-	intent.MessageID = id
-	if intent.SourceIDSet && intent.Account != "" {
-		return invalidDraftReplyArgs("--account and --source-id are mutually exclusive")
-	}
-	return intent, nil
 }
 
 func marshalDraftReplyOutput(output draftReplyOutput) []byte {
@@ -523,21 +423,13 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	return target, from, selfAddresses, nil
 }
 
-func (a *storeAPIAdapter) runCLIReplyDraft(
-	ctx context.Context,
-	req api.CLIRunRequest,
+func (a *storeAPIAdapter) runReplyDraft(
+	ctx context.Context, intent draftReplyIntent, grant *agentgrant.Grant,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if len(req.Env) != 0 || req.Cwd != "" {
-		return draftReplyError("invalid_args", errors.New("draft-reply accepts no environment or working directory"))
-	}
-	intent, err := parseDraftReplyArgs(req.Args)
-	if err != nil {
-		return err
-	}
 	target, from, selfAddresses, err := a.resolveDraftTarget(
 		ctx, &intent.MessageID, intent.Account, intent.SourceID, intent.SourceIDSet,
-		intent.From, req.Grant, true,
+		intent.From, grant, true,
 	)
 	if err != nil {
 		return err
@@ -561,23 +453,6 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 		return a.runGmailReplyDraft(ctx, intent, target, reply, messageIDValue, emit)
 	}
 	return a.createDraft(ctx, target, reply, intent.JSON, emit)
-}
-
-// refreshDraftCache runs the daemon's best-effort analytics rebuild once the
-// draft is durable, so aggregate views include it before the next sync. A
-// failure is logged and never changes the result the client already received.
-func (a *storeAPIAdapter) refreshDraftCache(ctx context.Context, source *store.Source) {
-	if a.draftCacheRefresh == nil {
-		return
-	}
-	if err := a.draftCacheRefresh(ctx, source.Identifier); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		if a.logger != nil {
-			a.logger.Error("draft analytics cache refresh failed", "source_id", source.ID, "error", err)
-		}
-	}
 }
 
 // authorizeDelegatedDraftSource returns the granted source for a draft. The
@@ -650,14 +525,11 @@ func (a *storeAPIAdapter) createDraft(
 
 	// Hold the source's sync lock from APPEND through local publication so a
 	// concurrent sync cannot reconcile a stale mailbox snapshot over the draft.
-	execution, err := a.store.AcquireSyncExecutionContext(ctx, target.source.ID)
+	write, err := a.ownSource(ctx, target.source)
 	if err != nil {
-		if errors.Is(err, store.ErrSyncAlreadyActive) {
-			return draftReplyError("sync_active", fmt.Errorf("source %d: %w", target.source.ID, err))
-		}
-		return draftReplyError("sync_lock_failed", fmt.Errorf("source %d: %w", target.source.ID, err))
+		return err
 	}
-	defer func() { _ = execution.Release() }()
+	defer write.release()
 
 	clientFactory := a.draftClientFactory
 	if clientFactory == nil {
@@ -687,19 +559,18 @@ func (a *storeAPIAdapter) createDraft(
 	}
 	evidenceCtx, cancelEvidence := localDraftEvidenceContext(ctx)
 	defer cancelEvidence()
-	draftRecord, err := a.store.PersistIMAPDraftContext(evidenceCtx, receiptModel, draftReplyParticipants(draft.Parsed), func(ids []int64) *store.MessagePersistData {
-		return draftReplyPersistData(target, draft, receiptModel, messageIDValue, ids)
-	})
+	record := newIMAPDraftRecord(target, draft, receiptModel)
+	created, err := a.store.PersistIMAPDraftContext(evidenceCtx, receiptModel, record.participants(), record.build)
 	if err != nil {
 		result.Status = draftReplyStatusLocalFailed
 		appendDraftLint(&result.draftRecipientAdvisory, target.lint)
 		_ = emitDraftReplyOutput(emit, cliStreamStderr, asJSON, result)
 		return draftReplyError(draftReplyStatusLocalFailed, err)
 	}
-	defer a.releaseDraftSourceAndRefreshCache(ctx, target.source, execution)
-	result.DraftID = draftRecord.DraftID
-	result.Revision = draftRecord.Revision
-	result.MessageID = draftRecord.CurrentMessageID
+	defer write.releaseAndRefresh(ctx)
+	result.DraftID = created.DraftID
+	result.Revision = created.Revision
+	result.MessageID = created.CurrentMessageID
 	if asJSON {
 		result.draftRecipientAdvisory = a.draftRecipientAdvisory(ctx, result.MessageID, result.SourceID, target.grant)
 	}
@@ -743,40 +614,7 @@ func (a *storeAPIAdapter) appendDraftReplyWithClient(
 	return receipt, nil
 }
 
-func draftReplyParticipants(parsed *mime.Message) []store.ParticipantPersistData {
-	addresses := append([]mime.Address(nil), parsed.From...)
-	addresses = append(addresses, parsed.To...)
-	addresses = append(addresses, parsed.Cc...)
-	addresses = append(addresses, parsed.Bcc...)
-	participants := make([]store.ParticipantPersistData, 0, len(addresses))
-	for _, address := range addresses {
-		participants = append(participants, store.ParticipantPersistData{
-			EmailAddress: address.Email,
-			DisplayName:  address.Name,
-			Domain:       address.Domain,
-		})
-	}
-	return participants
-}
-
-// draftReplyPersistData builds the local row set for the accepted draft. ids
-// holds the participant IDs in From-then-To order.
-func draftReplyPersistData(
-	target draftReplyTarget,
-	reply imaplib.ReplyDraft,
-	receipt store.IMAPDraftReceipt,
-	messageIDValue string,
-	ids []int64,
-) *store.MessagePersistData {
-	parsed := reply.Parsed
-	fromCount := len(parsed.From)
-	toCount := len(parsed.To)
-	ccCount := len(parsed.Cc)
-	bccCount := len(parsed.Bcc)
-	toAddresses := addressStrings(parsed.To)
-	ccAddresses := addressStrings(parsed.Cc)
-	bccAddresses := addressStrings(parsed.Bcc)
-	fromAddresses := addressStrings(parsed.From)
+func newIMAPDraftRecord(target draftReplyTarget, draft imaplib.ReplyDraft, receipt store.IMAPDraftReceipt) draftRecord {
 	var conversationKey string
 	var replyToMessageID sql.NullInt64
 	if target.forward { // forwards start their own conversation
@@ -793,47 +631,10 @@ func draftReplyPersistData(
 	} else {
 		conversationKey = fmt.Sprintf("draft-compose-%d-%d-%s", receipt.SourceID, receipt.UIDValidity, store.IMAPDraftSourceMessageID(receipt))
 	}
-	at := fromCount
-	fromIDs := ids[:fromCount]
-	toIDs := ids[at : at+toCount]
-	at += toCount
-	ccIDs := ids[at : at+ccCount]
-	at += ccCount
-	bccIDs := ids[at : at+bccCount]
-	return &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID:        target.source.ID,
-			SourceMessageID: store.IMAPDraftSourceMessageID(receipt),
-			RFC822MessageID: sql.NullString{String: messageIDValue, Valid: true},
-			MessageType:     "email", IsFromMe: true, IdentityDerivedIsFromMe: true,
-			SenderID:         sql.NullInt64{Int64: fromIDs[0], Valid: true},
-			ReplyToMessageID: replyToMessageID,
-			Subject:          sql.NullString{String: parsed.Subject, Valid: parsed.Subject != ""},
-			Snippet:          sql.NullString{String: strings.TrimSpace(parsed.BodyText), Valid: parsed.BodyText != ""},
-			SentAt:           sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-			InternalDate:     sql.NullTime{Time: parsed.Date, Valid: !parsed.Date.IsZero()},
-			SizeEstimate:     int64(len(reply.Raw)), ArchivedAt: time.Now(),
-		},
-		Conversation: &store.ConversationPersistData{
-			SourceConversationID: conversationKey,
-			ConversationType:     "email_thread", Title: parsed.Subject,
-		},
-		BodyText: sql.NullString{String: parsed.BodyText, Valid: true},
-		RawMIME:  reply.Raw, RawFormat: "mime",
-		Recipients: []store.RecipientSet{
-			{Type: "from", ParticipantIDs: fromIDs, EmailAddresses: fromAddresses},
-			{Type: "to", ParticipantIDs: toIDs, EmailAddresses: toAddresses},
-			{Type: "cc", ParticipantIDs: ccIDs, EmailAddresses: ccAddresses},
-			{Type: "bcc", ParticipantIDs: bccIDs, EmailAddresses: bccAddresses},
-		},
-		FTS: &store.FTSDoc{
-			Subject:  parsed.Subject,
-			Body:     parsed.BodyText,
-			FromAddr: parsed.From[0].Email,
-			ToAddrs:  strings.Join(toAddresses, " "),
-			CcAddrs:  strings.Join(ccAddresses, " "),
-		},
-		MIMEAttachmentReplacement: target.attachmentWrites,
+	return draftRecord{
+		sourceID: target.source.ID, sourceMessageID: store.IMAPDraftSourceMessageID(receipt),
+		parsed: draft.Parsed, raw: draft.Raw, replyTo: replyToMessageID,
+		conversation: conversationKey, attachments: target.attachmentWrites,
 	}
 }
 

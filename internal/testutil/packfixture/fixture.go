@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -102,9 +103,9 @@ func (f *Fixture[M]) WriteLoose(content []byte) string {
 	return hash
 }
 
-func (f *Fixture[M]) PackedEntry(hash string) *store.PackIndexEntry {
+func (f *Fixture[M]) PackedEntry(hash string) *packcatalog.PackIndexEntry {
 	f.t.Helper()
-	entry, err := f.Store.GetAttachmentPackEntry(f.t.Context(), hash)
+	entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(f.t.Context(), hash)
 	require.NoError(f.t, err, "GetAttachmentPackEntry(%s)", hash)
 	return entry
 }

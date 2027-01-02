@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -19,15 +21,16 @@ type tiersStore struct {
 	preview     store.PersonTierPreview
 	explanation *store.PersonTierExplanation
 	personID    int64
+	err         error
 }
 
 func (s *tiersStore) PreviewPersonTiersContext(context.Context, store.PersonTierOptions) (*store.PersonTierPreview, error) {
-	return &s.preview, nil
+	return &s.preview, s.err
 }
 
 func (s *tiersStore) ExplainPersonTierContext(_ context.Context, personID int64, _ store.PersonTierOptions) (*store.PersonTierExplanation, error) {
 	s.personID = personID
-	return s.explanation, nil
+	return s.explanation, s.err
 }
 
 func tierRow(id int64, name string, tier int, tracked bool) store.PersonTierRow {
@@ -48,10 +51,10 @@ var tiersTestOptions = store.PersonTierOptions{
 
 func daemonTiersDeps(st TierStore) TierRuntime {
 	return TierRuntime{
-		Runtime:            testRuntime(""),
-		Options:            func(context.Context) (store.PersonTierOptions, error) { return tiersTestOptions, nil },
-		OpenStore:          func(context.Context) (TierStore, func(), error) { return st, func() {}, nil },
-		IsDaemonSubprocess: func() bool { return true },
+		Runtime:   testRuntime(""),
+		Options:   func(context.Context) (store.PersonTierOptions, error) { return tiersTestOptions, nil },
+		OpenStore: func(context.Context) (TierStore, func(), error) { return st, func() {}, nil },
+		InDaemon:  func(context.Context) bool { return true },
 	}
 }
 
@@ -121,4 +124,54 @@ func TestPersonTiersExplain(t *testing.T) {
 	assert.Contains(stdout, "Large-audience inbound messages: 9")
 	assert.Regexp(`tier2.min_active_days_long\s+4\s+3\s+true`, stdout)
 	assert.Regexp(`tier2.min_meeting_days_long\s+0\s+off\s+false`, stdout)
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestPersonTiersRenderTextAndJSONAndReportFailures(t *testing.T) {
+	name := "Seven"
+	st := &tiersStore{
+		preview: readyPreview(tierRow(7, name, 2, true)),
+		explanation: &store.PersonTierExplanation{
+			PersonID: 7, DisplayName: &name, Tier: 2, Rule: "tier2_two_way", AsOf: "2026-10-17",
+			Readiness: store.PersonTierReadiness{Ready: true, Reasons: []string{}},
+		},
+	}
+	for _, args := range [][]string{{"preview"}, {"explain", "7"}} {
+		t.Run(args[0], func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			withJSON := append(append([]string{}, args...), "--json")
+			text, _, err := executePersonTiersCommand(t, daemonTiersDeps(st), args...)
+			require.NoError(err)
+			assert.Contains(text, "tier2_two_way")
+			assert.False(json.Valid([]byte(text)))
+			encoded, _, err := executePersonTiersCommand(t, daemonTiersDeps(st), withJSON...)
+			require.NoError(err)
+			assert.True(json.Valid([]byte(encoded)))
+			assert.Contains(encoded, "{\n  \"")
+			assert.Contains(encoded, `"rule": "tier2_two_way"`)
+
+			failed := &tiersStore{err: errors.New("synthetic operation failure")}
+			for _, line := range [][]string{args, withJSON} {
+				command := daemonTiersDeps(st).Tiers()
+				command.SetArgs(line)
+				writeErr := errors.New("synthetic write failure")
+				command.SetOut(failingWriter{writeErr})
+				command.SetErr(io.Discard)
+				require.ErrorIs(command.ExecuteContext(t.Context()), writeErr)
+
+				command = daemonTiersDeps(failed).Tiers()
+				command.SetArgs(line)
+				command.SilenceUsage = true
+				var stdout bytes.Buffer
+				command.SetOut(&stdout)
+				command.SetErr(io.Discard)
+				require.ErrorIs(command.ExecuteContext(t.Context()), failed.err)
+				assert.Empty(stdout.String())
+			}
+		})
+	}
 }

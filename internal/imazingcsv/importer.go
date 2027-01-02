@@ -1,6 +1,7 @@
 package imazingcsv
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -35,6 +36,8 @@ type Options struct {
 	MaxAttachmentBytes int64
 	// NoDefaultIdentity skips recording Owner as this source's own identity.
 	NoDefaultIdentity bool
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // Summary reports imported physical records and derived relationships.
@@ -110,6 +113,10 @@ type sourceConfig struct {
 	Other               map[string]jsontext.Value `json:",embed"`
 }
 
+func (importer *Importer) logger() *slog.Logger {
+	return cmp.Or(importer.opts.Logger, slog.Default())
+}
+
 // ImportPath imports an export root or CSV directory in one fenced sync run.
 func (importer *Importer) ImportPath(ctx context.Context, path string) (summary Summary, retErr error) {
 	if importer == nil || importer.store == nil {
@@ -127,7 +134,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		return Summary{}, err
 	}
 
-	source, err := importer.store.GetOrCreateSource(SourceType, owner.Value)
+	source, err := importer.store.GetOrCreateSourceContext(ctx, SourceType, owner.Value)
 	if err != nil {
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
 	}
@@ -136,7 +143,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		if owner.Kind == identityPhone {
 			signal = "phone-e164"
 		}
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, signal, slog.Default())
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, signal, importer.logger())
 	}
 	syncID, err := importer.store.StartSyncContext(ctx, source.ID, "full")
 	if err != nil {
@@ -146,7 +153,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		if retErr == nil {
 			return
 		}
-		if failErr := importer.store.FailSync(syncID, retErr.Error()); failErr != nil {
+		if failErr := importer.store.FailSyncContext(context.WithoutCancel(ctx), syncID, retErr.Error()); failErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("fail iMazing CSV sync: %w", failErr))
 		}
 	}()
@@ -214,7 +221,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 	// The run is not resumable, but the checkpoint counters feed the
 	// source-status and sync-history views once the run completes.
-	if err := syncStore.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	if err := syncStore.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 		MessagesProcessed: int64(len(plans)),
 		MessagesAdded:     int64(messagesAdded),
 		MessagesUpdated:   int64(messagesUpdated),

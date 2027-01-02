@@ -90,6 +90,40 @@ func BenchmarkDeleteMessagesUnrelatedMemberships(b *testing.B) {
 	}
 }
 
+// BenchmarkPersonLoopConversationsUnrelatedMail finds the 20 conversations of one person while other people's mail grows.
+func BenchmarkPersonLoopConversationsUnrelatedMail(b *testing.B) {
+	const own, senders = 20, 1000
+	for _, unrelated := range []int{10000, 100000} {
+		b.Run(fmt.Sprintf("unrelated=%d", unrelated), func(b *testing.B) {
+			st := openBenchStore(b)
+			source, err := st.GetOrCreateSource("imap", "bench@example.com")
+			require.NoError(b, err)
+			owner, err := st.EnsureParticipant("person@example.com", "Person", "example.com")
+			require.NoError(b, err)
+			person, _, err := st.CreatePersonFromParticipant(owner)
+			require.NoError(b, err)
+			execBenchSeed(b, st, `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?)
+				INSERT INTO participants (email_address, domain) SELECT 'other' || n || '@example.com', 'example.com' FROM ids`, senders)
+			execBenchSeed(b, st, `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?)
+				INSERT INTO conversations (source_id, source_conversation_id, conversation_type)
+				SELECT ?, 'thread-' || n, 'email_thread' FROM ids`, unrelated+own, source.ID)
+			execBenchSeed(b, st, `INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sender_id, sent_at)
+				SELECT source_id, id, source_conversation_id, 'email', (SELECT MIN(id) FROM participants WHERE id > `+bigintParam+`) + id % `+bigintParam+`, '2026-01-01 00:00:00'
+				FROM conversations`, owner, senders)
+			execBenchSeed(b, st, `UPDATE messages SET sender_id = ? WHERE id < (SELECT MIN(id) FROM messages) + `+bigintParam, owner, own)
+			execBenchSeed(b, st, `INSERT INTO message_recipients (message_id, participant_id, recipient_type)
+				SELECT id, sender_id, 'from' FROM messages`)
+			analyzeBenchSeed(b, st)
+			b.ReportAllocs()
+			for b.Loop() {
+				heads, err := st.loopConversationHeads(b.Context(), LoopQuery{PersonID: person.ID, EvidenceVersion: 1})
+				require.NoError(b, err)
+				require.Len(b, heads, own)
+			}
+		})
+	}
+}
+
 // BenchmarkMergeParticipantsUnrelatedReactions merges a participant with 200 reactions while other people's reactions grow.
 func BenchmarkMergeParticipantsUnrelatedReactions(b *testing.B) {
 	const people, moved = 1000, 200
@@ -156,6 +190,33 @@ func BenchmarkVisualCleanupPageUnrelatedPublications(b *testing.B) {
 				require.NoError(b, err)
 				require.Empty(b, page.Tokens)
 				require.Equal(b, last, page.After)
+			}
+		})
+	}
+}
+
+// BenchmarkListDeferredAttachmentRepairs runs the lookup every Gmail sync starts with while the account and its recorded repairs grow.
+func BenchmarkListDeferredAttachmentRepairs(b *testing.B) {
+	for _, messages := range []int{100000, 400000} {
+		b.Run(fmt.Sprintf("messages=%d", messages), func(b *testing.B) {
+			st, source, _ := newUnrelatedRowsBenchStore(b, messages)
+			run, err := st.StartSyncContext(b.Context(), source.ID, "full")
+			require.NoError(b, err)
+			recorded := 0
+			for _, repairs := range []int{0, 300, 20000} {
+				execBenchSeed(b, st, `INSERT INTO sync_run_items (sync_run_id, source_message_id, phase, status, error_kind, error_message)
+					SELECT CAST(? AS BIGINT), source_message_id, 'attachment_repair', 'skipped', 'attachment_inconclusive', 'MIME decoder v1'
+					FROM messages ORDER BY id LIMIT ? OFFSET ?`, run, repairs-recorded, recorded)
+				recorded = repairs
+				analyzeBenchSeed(b, st)
+				b.Run(fmt.Sprintf("repairs=%d", repairs), func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						found, err := st.ListDeferredAttachmentRepairsContext(b.Context(), source.ID)
+						require.NoError(b, err)
+						require.Len(b, found, repairs)
+					}
+				})
 			}
 		})
 	}

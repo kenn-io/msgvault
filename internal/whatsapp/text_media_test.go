@@ -80,7 +80,7 @@ func TestTextImportReplayChecksArchivedMedia(t *testing.T) {
 			if tc.packed {
 				packTextMedia(t, st, opts.AttachmentsDir)
 				require.NoFileExists(loose)
-				entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+				entry, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), hash)
 				require.NoError(err)
 				archived = filepath.Join(opts.AttachmentsDir, "packs", entry.PackID[:2], entry.PackID+packstore.PackExt)
 				assert.Equal([2]int{1, 0}, replay(""), "packed media is stored")

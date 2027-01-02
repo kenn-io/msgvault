@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncerr"
 )
 
 const (
@@ -121,10 +122,12 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 
 	var result Result
 	var firstErr error
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -142,6 +145,9 @@ func (s *Syncer) Full(ctx context.Context) (Result, error) {
 		result.CalendarsSynced++
 	}
 	s.enqueue(ctx, result.InsertedIDs)
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		firstErr = errors.Join(firstErr, missingErr)
+	}
 	return result, firstErr
 }
 
@@ -162,10 +168,12 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 		return nil, fmt.Errorf("enumerate calendars: %w", err)
 	}
 	var registered []gcal.Calendar
+	foundCalendars := make(map[string]bool, len(s.opts.Calendars))
 	for _, cal := range cals {
 		if !s.includeCalendar(cal) {
 			continue
 		}
+		foundCalendars[cal.ID] = true
 		src, err := s.getOrCreateCalendarSource(ctx, cal)
 		if err != nil {
 			return nil, fmt.Errorf("get/create source for %s: %w", cal.ID, err)
@@ -177,6 +185,9 @@ func (s *Syncer) RegisterCalendars(ctx context.Context) ([]gcal.Calendar, error)
 			return nil, err
 		}
 		registered = append(registered, cal)
+	}
+	if missingErr := missingCalendarsError(s.opts.Calendars, foundCalendars); missingErr != nil {
+		return registered, missingErr
 	}
 	return registered, nil
 }
@@ -269,9 +280,14 @@ func (s *Syncer) syncCalendarFull(
 	limitHit := false
 
 	fail := func(e error) error {
-		_ = s.store.FailSync(syncID, e.Error())
+		_ = s.store.FailSyncContext(context.WithoutCancel(ctx), syncID, e.Error())
 		return e
 	}
+	defer func() {
+		if syncerr.Recovered(recover(), &retErr) {
+			_ = fail(retErr)
+		}
+	}()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -287,6 +303,12 @@ func (s *Syncer) syncCalendarFull(
 		})
 		if err != nil {
 			return fail(fmt.Errorf("events.list: %w", err))
+		}
+		if page.AccessRole != "" && page.AccessRole != cal.AccessRole {
+			cal.AccessRole = page.AccessRole
+			if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, s.sourceConfigJSON(cal)); err != nil {
+				return fail(fmt.Errorf("write sync config: %w", err))
+			}
 		}
 
 		for i := range page.Items {
@@ -322,7 +344,7 @@ func (s *Syncer) syncCalendarFull(
 		if resumeEligible {
 			checkpoint := cp
 			checkpoint.PageToken = encodeCalendarFullCheckpoint(pageToken)
-			if err := s.store.UpdateSyncCheckpoint(syncID, &checkpoint); err != nil {
+			if err := s.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &checkpoint); err != nil {
 				return fail(fmt.Errorf("checkpoint: %w", err))
 			}
 		}
@@ -418,6 +440,23 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 	if err != nil {
 		return false, false, err
 	}
+	old, exists := stored[key]
+	statusChanged := false
+	if exists {
+		if metaRow, merr := s.store.GetMessageMetadataContext(ctx, old.ID); merr == nil && metaRow.Valid {
+			var priorMeta struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(metaRow.String), &priorMeta) == nil && priorMeta.Status == gcal.StatusCancelled {
+				statusChanged = true
+			}
+		}
+	}
+	if exists && redactsPrivateEvents(cal) && isRedactedPrivate(ev) {
+		if err := mergeRedactedPrivate(old.Raw, &ev); err != nil {
+			return false, false, err
+		}
+	}
 	ev.Raw, err = eventRaw(ev)
 	if err != nil {
 		return false, false, err
@@ -427,8 +466,7 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 		return false, false, err
 	}
 	result.InsertedIDs = append(result.InsertedIDs, id)
-	old, exists := stored[key]
-	changed := exists && !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw)
+	changed := exists && (statusChanged || !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw))
 	if !exists {
 		result.EventsAdded++
 	} else if changed {
@@ -459,6 +497,25 @@ func (s *Syncer) includeCalendar(cal gcal.Calendar) bool {
 		return true
 	}
 	return accessRoleRank(cal.AccessRole) >= accessRoleRank(s.minAccessRole())
+}
+
+func missingCalendarsError(requested []string, found map[string]bool) error {
+	if len(requested) == 0 {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool, len(requested))
+	for _, id := range requested {
+		if found[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("calendar(s) not found: %s", strings.Join(missing, ", "))
 }
 
 func (s *Syncer) includeRegisteredCalendar(cal gcal.Calendar) bool {
@@ -496,7 +553,7 @@ func accessRoleRank(role string) int {
 	switch role {
 	case accessRoleOwner:
 		return 3
-	case accessRoleWriter:
+	case accessRoleWriter, "writerWithoutPrivateAccess":
 		return 2
 	case accessRoleReader:
 		return 1
@@ -553,7 +610,7 @@ func (s *Syncer) getOrCreateCalendarSource(
 		source = migrate
 	}
 	if source == nil {
-		source, err = s.store.GetOrCreateSource(gcal.SourceType, identifier)
+		source, err = s.store.GetOrCreateSourceContext(context.WithoutCancel(ctx), gcal.SourceType, identifier)
 		if err != nil {
 			return nil, err
 		}

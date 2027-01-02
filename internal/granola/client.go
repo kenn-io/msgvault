@@ -92,10 +92,29 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 			}
 			continue
 		default:
-			return nil, fmt.Errorf("granola GET %s: status %d: %s", reqURL, resp.StatusCode, string(body))
+			return nil, &apiError{URL: reqURL, StatusCode: resp.StatusCode, Body: string(body)}
 		}
 	}
 	return nil, fmt.Errorf("granola GET %s: exhausted %d retries", reqURL, maxRetries)
+}
+
+type apiError struct {
+	URL        string
+	StatusCode int
+	Body       string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("granola GET %s: status %d: %s", e.URL, e.StatusCode, e.Body)
+}
+
+func isTranscriptTooLarge(err error) bool {
+	apiErr, ok := errors.AsType[*apiError](err)
+	if !ok {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusRequestEntityTooLarge ||
+		strings.Contains(apiErr.Body, "TRANSCRIPT_TOO_LARGE")
 }
 
 // ListNotesParams filters GET /v1/notes. Zero-value fields are omitted.
@@ -144,12 +163,19 @@ func (c *Client) ListNotes(ctx context.Context, p ListNotesParams) (*ListNotesOu
 	return &out, nil
 }
 
-// GetNote fetches a full note including its transcript. The verbatim
-// response body is preserved in Note.Raw.
+// GetNote fetches a full note including its transcript. When Granola rejects an
+// inline transcript with 413 / TRANSCRIPT_TOO_LARGE, GetNote fetches the note
+// without the inline transcript and pages /v1/notes/{id}/transcript instead.
+// The verbatim response body (with paged transcript segments merged in) is
+// preserved in Note.Raw.
 func (c *Client) GetNote(ctx context.Context, noteID string) (*Note, error) {
-	body, err := c.get(ctx, "/v1/notes/"+url.PathEscape(noteID)+"?include=transcript")
+	escapedID := url.PathEscape(noteID)
+	body, err := c.get(ctx, "/v1/notes/"+escapedID+"?include=transcript")
 	if err != nil {
-		return nil, err
+		if !isTranscriptTooLarge(err) {
+			return nil, err
+		}
+		return c.getNoteWithPagedTranscript(ctx, noteID, escapedID)
 	}
 	var n Note
 	if err := json.Unmarshal(body, &n); err != nil {
@@ -157,4 +183,101 @@ func (c *Client) GetNote(ctx context.Context, noteID string) (*Note, error) {
 	}
 	n.Raw = jsontext.Value(body)
 	return &n, nil
+}
+
+func (c *Client) getNoteWithPagedTranscript(ctx context.Context, noteID, escapedID string) (*Note, error) {
+	noteBody, err := c.get(ctx, "/v1/notes/"+escapedID)
+	if err != nil {
+		return nil, err
+	}
+	var n Note
+	if err := json.Unmarshal(noteBody, &n); err != nil {
+		return nil, fmt.Errorf("granola get note %s: decode: %w", noteID, err)
+	}
+	segments, rawSegments, err := c.getTranscriptPages(ctx, noteID, escapedID)
+	if err != nil {
+		return nil, err
+	}
+	n.Transcript = segments
+	mergedRaw, err := setRawTranscript(noteBody, rawSegments)
+	if err != nil {
+		return nil, fmt.Errorf("granola get note %s: merge paged transcript: %w", noteID, err)
+	}
+	n.Raw = mergedRaw
+	return &n, nil
+}
+
+func (c *Client) getTranscriptPages(ctx context.Context, noteID, escapedID string) ([]TranscriptSegment, []jsontext.Value, error) {
+	var (
+		segments    []TranscriptSegment
+		rawSegments []jsontext.Value
+		cursor      string
+		seenCursors = make(map[string]struct{})
+	)
+	for {
+		path := "/v1/notes/" + escapedID + "/transcript"
+		if cursor != "" {
+			path += "?cursor=" + url.QueryEscape(cursor)
+		}
+		body, err := c.get(ctx, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		var page struct {
+			Transcript *[]jsontext.Value `json:"transcript"`
+			HasMore    *bool             `json:"hasMore"`
+			Cursor     string            `json:"cursor"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, nil, fmt.Errorf("granola get transcript %s: decode: %w", noteID, err)
+		}
+		if page.Transcript == nil {
+			return nil, nil, fmt.Errorf("granola get transcript %s: response missing transcript array", noteID)
+		}
+		if page.HasMore == nil {
+			return nil, nil, fmt.Errorf("granola get transcript %s: response missing hasMore flag", noteID)
+		}
+		for _, item := range *page.Transcript {
+			var seg TranscriptSegment
+			if err := json.Unmarshal(item, &seg); err != nil {
+				return nil, nil, fmt.Errorf("granola get transcript %s: decode segment: %w", noteID, err)
+			}
+			segments = append(segments, seg)
+			rawSegments = append(rawSegments, item)
+		}
+		if !*page.HasMore {
+			return segments, rawSegments, nil
+		}
+		if page.Cursor == "" {
+			return nil, nil, fmt.Errorf("granola get transcript %s: response has more segments but no cursor", noteID)
+		}
+		if _, ok := seenCursors[page.Cursor]; ok {
+			return nil, nil, fmt.Errorf("granola get transcript %s: repeated transcript cursor %q", noteID, page.Cursor)
+		}
+		seenCursors[page.Cursor] = struct{}{}
+		cursor = page.Cursor
+	}
+}
+
+func setRawTranscript(noteBody []byte, rawSegments []jsontext.Value) (jsontext.Value, error) {
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(noteBody, &fields); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		fields = make(map[string]jsontext.Value)
+	}
+	if rawSegments == nil {
+		rawSegments = []jsontext.Value{}
+	}
+	encoded, err := json.Marshal(rawSegments)
+	if err != nil {
+		return nil, err
+	}
+	fields["transcript"] = jsontext.Value(encoded)
+	merged, err := json.Marshal(fields, json.Deterministic(true))
+	if err != nil {
+		return nil, err
+	}
+	return jsontext.Value(merged), nil
 }

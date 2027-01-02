@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -249,14 +250,14 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 			BatchSize:     vectorCfg.Embeddings.BatchSize, BuildScope: vectorCfg.Embed.Scope.BuildScope(),
 			Rebind: deps.Rebind, LastModifiedExpr: deps.LastModifiedExpr,
 			TotalPending: deps.TotalPending, Progress: deps.Progress, Log: deps.Log,
-			Recorder:    deps.Store,
+			Recorder:    operationlog.New(deps.Store),
 			Diagnostics: deps.Store,
 		})
 		personWorker := embed.NewPersonWorker(embed.PersonWorkerDeps{
 			Store: deps.Store, Backend: personBackend, Client: personClient,
 			Gate:      personGate,
 			BatchSize: vectorCfg.Embeddings.BatchSize, MaxInputChars: vectorCfg.Embeddings.MaxInputChars,
-			Recorder: deps.Store, Log: deps.Log,
+			Recorder: operationlog.New(deps.Store), Log: deps.Log,
 		})
 		worker := embed.NewGenerationWorker(messageWorker, personWorker)
 		return &embeddingRuntime{
@@ -289,14 +290,14 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 			ChangeBatchSize:         vectorCfg.Embeddings.BatchSize,
 			ReconcileBatchSize:      vectorCfg.Embeddings.BatchSize,
 			DocumentPrefixUTF8Bytes: len(vectorCfg.Embeddings.DocumentPrefix),
-			Recorder:                deps.Store, Log: deps.Log,
+			Recorder:                operationlog.New(deps.Store), Log: deps.Log,
 			Diagnostics: deps.Store,
 		})
 		personWorker := embed.NewPersonWorker(embed.PersonWorkerDeps{
 			Store: deps.Store, Backend: personBackend, Client: personClient,
 			Gate:      personGate,
 			BatchSize: vectorCfg.Embeddings.BatchSize, MaxInputChars: vectorCfg.Embeddings.MaxInputChars,
-			Recorder: deps.Store, Log: deps.Log,
+			Recorder: operationlog.New(deps.Store), Log: deps.Log,
 		})
 		worker := embed.NewGenerationWorker(messageWorker, personWorker)
 		return &embeddingRuntime{
@@ -615,6 +616,19 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 			features.Runner = runtime.Runner
 			features.Convergence = runtime.Convergence
 			features.PersonQueryClient = runtime.PersonQueryClient
+			var rerankStage *hybrid.RerankStage
+			if vecCfg.Rerank.Enabled {
+				rerankAPIKey, stageErr := resolveProviderCredentialFromSnapshot(
+					credentialSnapshot, providercredentials.VectorRerankID,
+					vecCfg.Rerank.Endpoint, vecCfg.Rerank.EffectiveAPIKeyEnv(),
+				)
+				if stageErr == nil {
+					rerankStage, stageErr = newRerankStage(vecCfg, mainStore, rerankAPIKey)
+				}
+				if stageErr != nil {
+					logger.Error("search reranking unavailable", "error", stageErr)
+				}
+			}
 			features.HybridEngine = hybrid.NewEngine(backend, mainDB, runtime.QueryClient, hybrid.Config{
 				ExpectedFingerprint: vecCfg.GenerationFingerprint(),
 				RRFK:                vecCfg.Search.RRFK,
@@ -626,6 +640,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 				// carries the dialect's Rebind. SQLite's Rebind is identity.
 				Rebind:     dialect.Rebind,
 				BuildScope: vecCfg.Embed.Scope.BuildScope(),
+				Rerank:     rerankStage,
 			})
 			personSearchBackend, ok := backend.(personsearch.Backend)
 			if !ok {

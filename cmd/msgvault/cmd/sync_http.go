@@ -171,16 +171,22 @@ func runSyncHTTPWithOutcome(cmd *cobra.Command, req daemonclient.CLISyncRequest)
 	}
 
 	interrupted := false
+	var childExitCode int
+	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	err = st.RunCLISync(cmd.Context(), req, func(stream, data string) error {
 		switch stream {
 		case "outcome":
 			interrupted = interrupted || data == "interrupted"
+		case "exit_code":
+			if parsed := parseStreamExitCode(data); parsed > 0 {
+				childExitCode = parsed
+			}
 		case cliStreamStdout:
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write sync stdout: %w", err)
 			}
 		case cliStreamStderr:
-			if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
+			if _, err := fmt.Fprint(stderr, data); err != nil {
 				return fmt.Errorf("write sync stderr: %w", err)
 			}
 		}
@@ -189,7 +195,10 @@ func runSyncHTTPWithOutcome(cmd *cobra.Command, req daemonclient.CLISyncRequest)
 	if err == nil {
 		reportCLISyncFinished(cmd, st)
 	}
-	return interrupted, err
+	if interrupted {
+		return interrupted, err
+	}
+	return interrupted, daemonCLIResultWithExit(cmd, stderr, err, childExitCode)
 }
 
 func gmailLabelRefreshSourceID(accounts []daemonclient.CLIAccount, req daemonclient.CLISyncRequest) (int64, error) {
@@ -308,7 +317,7 @@ func buildSyncPreflight(st *daemonclient.Client, info HTTPStoreInfo, state *invo
 }
 
 // preflightReauth re-authorizes expired Gmail tokens on the local filesystem
-// before the sync request is proxied to the daemon's non-TTY CLI subprocess,
+// before the sync request is sent to the daemon,
 // which cannot open a browser itself. It is strictly best-effort: it only
 // re-authorizes tokens that already exist and have expired/been revoked, and
 // it never enrolls a new account (that is add-account's job).

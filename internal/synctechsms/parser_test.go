@@ -81,6 +81,40 @@ func TestParseRejectsUnsupportedRoot(t *testing.T) {
 	assert.ErrorContains(t, err, "unsupported SMS Backup & Restore XML root")
 }
 
+func TestParseLegacyAllSMSRoot(t *testing.T) {
+	const backup = `<allsms count="2" backup_set="legacy-2015" backup_date="1433116800000">
+  <sms protocol="0" address="+15551234567" date="1433116800000" type="1" body="hello from 2015" read="1" status="-1" contact_name="Alice" />
+  <mms date="1433116860000" msg_box="2" m_id="legacy-mms">
+    <parts><part seq="0" ct="text/plain" text="legacy photo" /></parts>
+    <addrs><addr address="+15551234567" type="151" /></addrs>
+  </mms>
+</allsms>`
+
+	doc, err := Parse(strings.NewReader(backup))
+	require.NoError(t, err, "Parse")
+	assert.Equal(t, KindMessages, doc.Kind)
+	assert.Equal(t, "legacy-2015", doc.BackupSet)
+	require.Len(t, doc.SMS, 1)
+	assert.Equal(t, "hello from 2015", doc.SMS[0].Body)
+	require.Len(t, doc.MMS, 1)
+	require.Len(t, doc.MMS[0].Parts, 1)
+	assert.Equal(t, "legacy photo", doc.MMS[0].Parts[0].Text.String)
+
+	var seenSMS, seenMMS int
+	require.NoError(t, ParseEach(strings.NewReader(backup), func(record Record) error {
+		switch record.Kind {
+		case RecordSMS:
+			seenSMS++
+		case RecordMMS:
+			seenMMS++
+		case RecordCall:
+		}
+		return nil
+	}))
+	assert.Equal(t, 1, seenSMS)
+	assert.Equal(t, 1, seenMMS)
+}
+
 func TestParseKeepsRecordsWithDamagedValues(t *testing.T) {
 	const backup = "<smses><sms body=\"a&#1;b&#x0;c&#xFFFF;d\x02e&#9;f\" date=\"253402300800000\"/>" +
 		"<sms body=\"next\" date=\"253402300799999\"/>" +

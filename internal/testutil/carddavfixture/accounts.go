@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -45,7 +46,7 @@ func RoleDiscovery() store.CardDAVDiscoveryInput {
 }
 
 func RediscoveryForBook(
-	account store.CardDAVAccount, book store.CardDAVAddressBook,
+	account carddavrecord.Account, book carddavrecord.AddressBook,
 ) store.CardDAVDiscoveryInput {
 	allowed := true
 	return store.CardDAVDiscoveryInput{

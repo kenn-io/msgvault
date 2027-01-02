@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -346,6 +347,25 @@ func TestSenderRelationshipsHistoryBudgetIsExplicit(t *testing.T) {
 	assertions.Nil(got, "partial evidence must not escape as a definitive result")
 }
 
+func TestSenderRelationshipsSingleAddressPaginatesPastBroadcasts(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	f := storetest.New(t)
+	target := "target@example.com"
+	// Oldest message is a direct 1:1 send; newer messages (> first batch of 8) are broadcasts.
+	senderRelationshipMessage(t, f, true, "to", target)
+	broadcastRecipients := []string{target}
+	for i := range 30 {
+		broadcastRecipients = append(broadcastRecipients, fmt.Sprintf("bulk%d@example.com", i))
+	}
+	for range 10 {
+		senderRelationshipMessage(t, f, true, "to", broadcastRecipients...)
+	}
+	got, err := f.Store.SenderRelationships(t.Context(), []string{target}, nil)
+	requirements.NoError(err)
+	assertions.Equal(store.SenderRelationshipEvidence{Relationship: "known", SeenInArchive: true}, got[target])
+}
+
 func TestSenderRelationshipsMissingFromAndChatSnapshotsCannotFollowMerge(t *testing.T) {
 	for _, kind := range []string{"from", "chat"} {
 		t.Run(kind, func(t *testing.T) {
@@ -415,10 +435,10 @@ func TestSenderRelationshipsSavedContactAddresses(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	st, account, book := storetest.NewCardDAVStore(t)
-	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, ReplaceAll: true, NextSyncToken: "token-1",
-		Upserts: []store.CardDAVRemoteResource{carddavfixture.RemoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
+		Upserts: []carddavrecord.RemoteResource{carddavfixture.RemoteResource(book.CanonicalURL+"saved.vcf", "remote-saved", "Saved Contact", "Saved@Example.test", `"one"`)},
 	})
 	requirements.NoError(err)
 	var personID int64

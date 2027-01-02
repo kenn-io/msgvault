@@ -347,10 +347,10 @@ func TestMCPRelationshipListsOverOneMiBArriveInChunks(t *testing.T) {
 	requirements.NoError(err)
 	root, _, err := st.CreatePersonFromParticipant(owner)
 	requirements.NoError(err)
-	// Several hundred relationships with 4 KiB notes exceed the 1 MiB inline
-	// response limit.
-	notes := strings.Repeat("n", 4096)
-	const count = 300
+	// JSON writes this control character as six bytes, so a few 4 KiB notes
+	// exceed the 1 MiB inline response limit.
+	notes := strings.Repeat("\x01", 4096)
+	const count = 50
 	for i := range count {
 		participant, err := st.EnsureParticipant(fmt.Sprintf("friend-%d@example.com", i), fmt.Sprintf("Friend %d", i), "example.com")
 		requirements.NoError(err)

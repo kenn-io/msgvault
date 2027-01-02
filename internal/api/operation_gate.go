@@ -527,6 +527,8 @@ var operationGateExemptPaths = map[string]bool{
 	backupFreezeEndPath:                true,
 	// Telemetry changes no archive state; gating it would make opening the app yield a running sync.
 	telemetryEventsPath: true,
+	// The beta notice only creates its own flag file, and the page claims it on load.
+	promoClaimPath: true,
 }
 
 // readOnlyPostRoutePatterns lists the analytical POST routes whose handlers
@@ -732,7 +734,7 @@ func classifyRequestGate(r *http.Request, auth requestAuthentication) (requestGa
 		}
 		return requestGateMutation, label, nil
 	}
-	if r.URL.Path == "/api/v1/cli/run" {
+	if r.URL.Path == "/api/v1/cli/run" || r.URL.Path == "/api/v1/cli/draft" {
 		return classifyCLIRunGate(r, auth)
 	}
 	return requestGateMutation, operationGateLabelFromPath(r.URL.Path), nil
@@ -774,8 +776,6 @@ var cliRunReadOnlyCommands = map[string]bool{
 	"list-folders":             true,
 	"list-telegram-chats":      true,
 	"policy list":              true,
-	"draft-get":                true,
-	"draft-send-as":            true,
 	"list-deletions":           true,
 	"show-deletion":            true,
 	"embeddings list":          true,
@@ -843,6 +843,23 @@ func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGat
 		return requestGateNone, "", errCLIRunGateInspectionBodyTooLarge
 	}
 
+	if r.URL.Path == "/api/v1/cli/draft" {
+		var req struct {
+			Operation string `json:"operation"`
+		}
+		if json.Unmarshal(body, &req) == nil && (auth.Mode != AuthModeDelegated || delegatedDraftAdmitted(req.Operation, auth.Grant)) {
+			switch req.Operation {
+			case DraftGet, DraftSendAs:
+				return requestGateAPIRead, "", nil
+			case DraftCompose, DraftReply, DraftForward, DraftEdit, DraftDelete, DraftRecover:
+				return requestGateMutation, "msgvault " + req.Operation, nil
+			}
+		}
+		return requestGateNone, "", nil
+	}
+	if auth.Mode == AuthModeDelegated {
+		return requestGateNone, "", nil
+	}
 	// An unparseable body stays gated with a generic label; the handler
 	// produces the real decode error for the client.
 	var req struct {
@@ -851,11 +868,6 @@ func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGat
 	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
 		req.Args = cligrammar.Legacy(req.Args)
 		if forwardedCLIPathFlag(r, req.Args) != "" {
-			return requestGateNone, "", nil
-		}
-		// Delegated callers are admitted by the same command and permission
-		// predicate as the handler, so rejected work never takes a gate slot.
-		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
 			return requestGateNone, "", nil
 		}
 		command := cliRunCommandWords(req.Args)
@@ -868,10 +880,6 @@ func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGat
 		if command != "" {
 			return requestGateMutation, "msgvault " + command, nil
 		}
-	}
-	if auth.Mode == AuthModeDelegated {
-		// Unparseable or empty-args body: the handler rejects it; do not gate.
-		return requestGateNone, "", nil
 	}
 	return requestGateMutation, "msgvault CLI command", nil
 }

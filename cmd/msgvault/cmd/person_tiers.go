@@ -11,9 +11,9 @@ import (
 
 func personTierRuntime() profilecmd.TierRuntime {
 	return profilecmd.TierRuntime{
-		Runtime:            profileRuntime,
-		IsDaemonSubprocess: isDaemonCLISubprocess,
-		CommandArgs:        daemonCLIArgsFromCobra,
+		Runtime:     profileRuntime,
+		InDaemon:    inDaemon,
+		CommandArgs: daemonCLIArgsFromCobra,
 		Proxy: func(cmd *cobra.Command, args []string) error {
 			return runDaemonCLICommandHTTPWithEnv(cmd, args, nil, false, false)
 		},
@@ -32,7 +32,7 @@ func personTierRuntime() profilecmd.TierRuntime {
 			}, nil
 		},
 		OpenStore: func(ctx context.Context) (profilecmd.TierStore, func(), error) {
-			return openInitializedStoreForInvocation(ctx, invocationFromContext(ctx))
+			return requestStore(ctx)
 		},
 	}
 }

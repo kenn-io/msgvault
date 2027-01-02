@@ -1,6 +1,7 @@
 package personenrollment
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,6 +74,41 @@ func TestServiceRemoveStoredProfileCredentials(t *testing.T) {
 			assert.False(present)
 		})
 	}
+}
+
+func TestServiceRemoveRestoresUncleanConfigWrite(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	configured := config.NewDefaultConfig()
+	configured.HomeDir = t.TempDir()
+	configured.Data.DataDir = configured.HomeDir
+	require.NoError(configured.Save())
+	service := NewService(configured, testutil.NewTestStore(t), "test")
+	before, err := config.ReadConfigFile(configured.ConfigFilePath())
+	require.NoError(err)
+	provider, err := peoplesweep.PresetProviderConfig("openai", "example-model")
+	require.NoError(err)
+	provider.RetentionPosture, provider.TrainingPosture = "operator-confirmed", "operator-confirmed"
+	provider.AllowedSources = []peoplesweep.SourceClass{peoplesweep.SourceConversationText}
+	provider.SourceSince = "2025-01-01"
+	created, err := service.CreateProfile(before.ETag, "remote", provider)
+	require.NoError(err)
+	credentials := peoplesweep.NewStoredCredentials(configured.TokensDir())
+	saveTestCredential(t, credentials, provider.Endpoint, "synthetic-key")
+	service.editTables = func(path, ifMatch string, edits []config.TableEdit) (config.ConfigFile, error) {
+		written, err := config.EditConfigTables(path, ifMatch, edits)
+		return written, errors.Join(err, config.ErrConfigChanged)
+	}
+
+	_, err = service.RemoveProfile(t.Context(), created.ETag, "remote", credentials)
+	require.ErrorIs(err, config.ErrConfigChanged)
+	require.ErrorIs(err, ErrConsentRevoked)
+	after, err := config.Load(configured.ConfigFilePath(), "")
+	require.NoError(err)
+	assert.Contains(after.People.Sweep.Providers, "remote")
+	_, present, err := credentials.Revision("remote", provider.Endpoint)
+	require.NoError(err)
+	assert.True(present)
 }
 
 func TestServiceRemoveAndRecreateRequiresFreshCheck(t *testing.T) {
@@ -381,4 +417,64 @@ func grantLeftoverKeyTestAuthority(t *testing.T, st *store.Store, configPath, na
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "test")
 	require.NoError(err)
 	return profile.Fingerprint
+}
+
+func TestDisableAndRemoveProfileRevokeCommitmentConsent(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	configured := config.NewDefaultConfig()
+	configured.HomeDir = t.TempDir()
+	configured.Data.DataDir = configured.HomeDir
+	require.NoError(configured.Save())
+	snapshot, err := config.ReadConfigFile(configured.ConfigFilePath())
+	require.NoError(err)
+
+	service := NewService(configured, st, "test")
+	provider := leftoverKeyTestProvider(t)
+	provider.AllowSensitive = true
+	first, err := service.CreateProfile(snapshot.ETag, "primary", provider)
+	require.NoError(err)
+	second, err := service.CreateProfile(first.ETag, "backup", provider)
+	require.NoError(err)
+
+	primaryFP := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "primary")
+	backupFP := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "backup")
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, primaryFP, "test")
+	require.NoError(err)
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, backupFP, "test")
+	require.NoError(err)
+
+	selected, err := service.SelectProfile(ctx, second.ETag, "primary")
+	require.NoError(err)
+	// The daemon still runs the backup profile.
+	saved, err := config.Load(configured.ConfigFilePath(), "")
+	require.NoError(err)
+	configured.People.Sweep = saved.People.Sweep
+	configured.People.Sweep.Enabled = true
+	configured.People.Sweep.Provider.Name = "backup"
+
+	// Disabling people sweep must revoke commitment consent for both configured
+	// and running fingerprints so in-process workers stop immediately.
+	disabled, err := service.Disable(ctx, selected.ETag)
+	require.NoError(err)
+	for _, fp := range []string{primaryFP, backupFP} {
+		active, err := st.HasActivePersonInferenceConsent(ctx, fp)
+		require.NoError(err)
+		assert.False(active)
+		commitActive, err := st.HasActivePersonCommitmentConsent(ctx, fp)
+		require.NoError(err)
+		assert.False(commitActive, "Disable must revoke commitment consent")
+	}
+
+	// Re-grant commitment consent on backup, then remove backup profile:
+	// removal must revoke commitment consent too.
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, backupFP, "test")
+	require.NoError(err)
+	credentials := peoplesweep.NewStoredCredentials(t.TempDir())
+	_, err = service.RemoveProfile(ctx, disabled.ETag, "backup", credentials)
+	require.NoError(err)
+	commitActive, err := st.HasActivePersonCommitmentConsent(ctx, backupFP)
+	require.NoError(err)
+	assert.False(commitActive, "RemoveProfile must revoke commitment consent")
 }

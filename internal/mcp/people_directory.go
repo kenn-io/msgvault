@@ -108,10 +108,7 @@ func (h *handlers) listDirectoryPeople(ctx context.Context, req contract.Request
 	}
 	page, err := h.directoryBackend.ListDirectoryPeople(ctx, query)
 	if err != nil {
-		if result := directoryDaemonError(err); result != nil {
-			return result, nil
-		}
-		return nil, contract.NewInternalError("list directory people", err)
+		return directoryDaemonError("list directory people", err)
 	}
 	if page == nil {
 		return nil, contract.NewInternalError("list directory people", errors.New("empty response"))
@@ -135,19 +132,19 @@ func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error
 	return parsed, true, nil
 }
 
-func directoryDaemonError(err error) *contract.Result {
+func directoryDaemonError(operation string, err error) (*contract.Result, error) {
 	var coded messages.DaemonAPIErrorCoder
-	if !errors.As(err, &coded) {
-		return nil
+	if errors.As(err, &coded) {
+		switch coded.APIErrorCode() {
+		case "invalid_cursor":
+			return contract.ErrorResult("invalid_cursor: directory cursor is invalid; restart the query"), nil
+		case "invalid_query":
+			return contract.ErrorResult("invalid_query: directory query is invalid"), nil
+		case "directory_projection_stale":
+			return contract.ErrorResult("directory_projection_stale: directory data is refreshing; retry shortly"), nil
+		case "analytical_cache_unsupported":
+			return contract.ErrorResult("analytical_cache_unsupported: This feature requires a SQLite archive; this archive uses PostgreSQL"), nil
+		}
 	}
-	switch coded.APIErrorCode() {
-	case "invalid_cursor":
-		return contract.ErrorResult("invalid_cursor: directory cursor is invalid; restart the query")
-	case "invalid_query":
-		return contract.ErrorResult("invalid_query: directory query is invalid")
-	case "directory_projection_stale":
-		return contract.ErrorResult("directory_projection_stale: directory data is refreshing; retry shortly")
-	default:
-		return nil
-	}
+	return nil, contract.NewInternalError(operation, err)
 }

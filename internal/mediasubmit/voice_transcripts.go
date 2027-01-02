@@ -37,7 +37,7 @@ func (w *MediaSubmitter) readVoiceTranscripts(ctx context.Context) error {
 					if err != nil {
 						return err
 					}
-					return w.store.ReconcileBeeperMediaMapping(ctx, current)
+					return w.repo.ReconcileBeeperMediaMapping(ctx, current)
 				}
 				return w.store.SaveVoiceTranscript(ctx, mapping, text)
 			})

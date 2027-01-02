@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -116,64 +116,69 @@ func TestConversationStatsRecomputeDoesNotRequeueActivity(t *testing.T) {
 		"statistics recomputation must not requeue the archive")
 }
 
-// TestReplaceConversationParticipantsHandlesHugeMemberships syncs a channel
-// with more members than SQLite's 32,766 bound-variable cap. The removal
-// DELETE binds the desired set as one JSON parameter; a placeholder per
-// member made large Slack/Teams channel synchronization fail outright.
+// TestReplaceConversationParticipantsHandlesHugeMemberships removes more
+// members than SQLite's 32,766 bound-variable cap. The removal DELETE must run
+// in chunks; a placeholder per member made large Slack/Teams channel
+// synchronization fail outright.
 // SQLite-only: the regression targets SQLite's variable cap and PostgreSQL
-// shares the same statement shape, while 66k round trips to a PostgreSQL
-// server would dominate the suite's runtime.
+// shares the same statement shape.
 func TestReplaceConversationParticipantsHandlesHugeMemberships(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite bound-variable cap regression; shared statement shape")
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
 
-	const members = 33_000
-	ids := make([]int64, 0, members)
-	for start := 0; start < members; start += 500 {
-		count := min(500, members-start)
-		values := make([]string, count)
-		for index := range values {
-			values[index] = "('Member', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-		}
-		func() {
-			rows, err := f.Store.DB().QueryContext(
-				t.Context(),
-				`INSERT INTO participants (display_name, created_at, updated_at) VALUES `+
-					strings.Join(values, ",")+` RETURNING id`)
-			require.NoError(err, "seed participants")
-			defer func() { require.NoError(rows.Close()) }()
-			for rows.Next() {
-				var id int64
-				require.NoError(rows.Scan(&id))
-				ids = append(ids, id)
-			}
-			require.NoError(rows.Err())
-		}()
-	}
-	require.Len(ids, members)
+	const removed = 32_800
+	kept := f.EnsureParticipant("kept@example.com", "Kept", "example.com")
+	_, err := f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO participants (display_name)
+		WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < ?)
+		SELECT 'Member' FROM filler`, removed)
+	require.NoError(err, "seed participants")
+	_, err = f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO conversation_participants (conversation_id, participant_id, role)
+		SELECT ?, id, 'member' FROM participants`, f.ConvID)
+	require.NoError(err, "seed memberships")
 
-	refs := make([]store.ConversationParticipantRef, members)
-	for index, id := range ids {
-		refs[index] = store.ConversationParticipantRef{ParticipantID: id, Role: "member"}
-	}
-	require.NoError(f.Store.ReplaceConversationParticipants(f.ConvID, refs),
-		"membership beyond the bound-variable cap must sync")
-
-	require.NoError(f.Store.ReplaceConversationParticipants(f.ConvID, refs[:100]),
-		"shrinking the membership must delete through the JSON set parameter")
-	var remaining int
-	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
-		`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`),
+	require.NoError(f.Store.ReplaceConversationParticipants(f.ConvID,
+		[]store.ConversationParticipantRef{{ParticipantID: kept, Role: "member"}}),
+		"removing members beyond the bound-variable cap must succeed")
+	var remaining int64
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		`SELECT SUM(participant_id) FROM conversation_participants WHERE conversation_id = ?`,
 		f.ConvID).Scan(&remaining))
-	assert.Equal(100, remaining)
+	assert.Equal(kept, remaining)
+}
+
+// insertFillerMessages adds count messages to the default conversation in one
+// statement and returns their IDs in ascending order.
+func insertFillerMessages(t *testing.T, f *storetest.Fixture, count int) []int64 {
+	t.Helper()
+	require := require.New(t)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+		INSERT INTO messages (conversation_id, source_id, source_message_id, message_type)
+		WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < ?)
+		SELECT CAST(? AS BIGINT), CAST(? AS BIGINT), 'filler-' || i, 'email' FROM filler`),
+		count, f.ConvID, f.Source.ID)
+	require.NoError(err, "insert filler messages")
+	rows, err := f.Store.DB().QueryContext(t.Context(), `SELECT id FROM messages WHERE source_message_id LIKE 'filler-%' ORDER BY id`)
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+	ids := make([]int64, 0, count)
+	for rows.Next() {
+		var id int64
+		require.NoError(rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(rows.Err())
+	require.Len(ids, count)
+	return ids
 }
 
 func expandActivityConversations(t *testing.T, st *store.Store) {
 	t.Helper()
 	for {
-		expanded, err := st.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+		expanded, err := activityrepo.New(st).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 		require.NoError(t, err)
 		if !expanded {
 			return
@@ -185,7 +190,11 @@ func TestConversationActivityExpansionBoundsAndRestarts(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	ids := f.CreateMessages(1001)
+	ids := insertFillerMessages(t, f, 1001)
+	_, err := f.Store.DB().ExecContext(t.Context(), `
+		INSERT INTO activity_projection_queue (message_id, revision, queued_at)
+		SELECT id, 1, CURRENT_TIMESTAMP FROM messages`)
+	require.NoError(err, "queue the messages as saving them does")
 	firstBefore := activityQueueRevision(t, f.Store, ids[0])
 	lastBefore := activityQueueRevision(t, f.Store, ids[1000])
 	member := f.EnsureParticipant("member@example.com", "Member", "example.com")
@@ -196,7 +205,7 @@ func TestConversationActivityExpansionBoundsAndRestarts(t *testing.T) {
 	assert.Equal(firstBefore, activityQueueRevision(t, f.Store, ids[0]))
 	assert.Equal(lastBefore, activityQueueRevision(t, f.Store, ids[1000]))
 
-	expanded, err := f.Store.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
+	expanded, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
 	require.NoError(err)
 	assert.True(expanded)
 	assert.Equal(firstBefore+1, activityQueueRevision(t, f.Store, ids[0]))
@@ -256,7 +265,7 @@ func TestConversationActivityExpansionSkipsSnapshotPersistencePG(t *testing.T) {
 		done <- err
 	})
 	waitForLockWait(t, f.Store, "WITH attribution", "snapshot must reach the message queue while holding its membership marker")
-	expanded, err := f.Store.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+	expanded, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(ctx, func() error { return nil })
 	require.NoError(err)
 	assert.False(expanded, "a locked marker is skipped before touching message queue rows")
 	require.NoError(blocker.Rollback())
@@ -300,7 +309,7 @@ func TestConversationActivityExpansionWithSourceRemoval(t *testing.T) {
 	waitForLockWait(t, f.Store, "archive_metadata", "source removal must reach the identity lock")
 	expandDone := make(chan error, 1)
 	wg.Go(func() {
-		_, err := f.Store.ExpandActivityConversationQueueContext(ctx, func() error { return nil })
+		_, err := activityrepo.New(f.Store).ExpandActivityConversationQueueContext(ctx, func() error { return nil })
 		expandDone <- err
 	})
 	// Both operations must wait before touching the queues. Without this

@@ -101,11 +101,11 @@ func issueDraftRecoveryToken(t *testing.T, server *httptest.Server, sourceID int
 
 func runDraftRecoveryHTTP(t *testing.T, server *httptest.Server, secret, draftID string, revision int64) []api.CLIRunEvent {
 	t.Helper()
-	body, err := json.Marshal(api.CLIRunRequest{Args: []string{
+	body, err := json.Marshal(testDraftRequest(t, []string{
 		draftRecoverCommand, draftID, "--revision", strconv.FormatInt(revision, 10), "--json",
-	}})
+	}))
 	require.NoError(t, err)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -184,9 +184,9 @@ func TestDraftRecoverThroughHTTP(t *testing.T) {
 	}
 
 	run := func(secret, draftID string, revision int64) []api.CLIRunEvent {
-		body, err := json.Marshal(api.CLIRunRequest{Args: []string{draftRecoverCommand, draftID, "--revision", strconv.FormatInt(revision, 10), "--json"}})
+		body, err := json.Marshal(testDraftRequest(t, []string{draftRecoverCommand, draftID, "--revision", strconv.FormatInt(revision, 10), "--json"}))
 		requirements.NoError(err)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/draft", bytes.NewReader(body))
 		requirements.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -689,23 +689,6 @@ func TestDraftRecoverPolicy(t *testing.T) {
 	}
 }
 
-func TestDraftRecoverParser(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	for _, args := range [][]string{
-		{draftRecoverCommand, "draft-1"},
-		{draftRecoverCommand, "draft-1", "--revision", "1", "--body", "blocked"},
-		{draftRecoverCommand, "draft-1", "--revision", "0"},
-	} {
-		_, err := parseDraftLifecycleArgs(args)
-		requirements.Error(err)
-		assertions.Equal("invalid_args", err.Error())
-	}
-	intent, err := parseDraftLifecycleArgs([]string{draftRecoverCommand, "draft-1", "--revision", "1", "--json"})
-	requirements.NoError(err)
-	assertions.Equal(draftRecoverCommand, intent.Operation)
-}
-
 func TestDraftRecoverSavedRemovedDeleteFinishesWithoutProvider(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -876,10 +859,7 @@ func TestDraftRecoverReloadsActionAndSourceAfterSourceLock(t *testing.T) {
 			defer slog.SetDefault(previous)
 
 			var events []api.CLIRunEvent
-			err = fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
-				Args:  []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"},
-				Grant: grant,
-			}, func(event api.CLIRunEvent) error {
+			err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"}), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -970,10 +950,7 @@ func TestDraftRecoverRejectsWrongSourceAndAction(t *testing.T) {
 				return nil, errors.New("denial must not connect")
 			}
 			var events []api.CLIRunEvent
-			err = fixture.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
-				Args:  []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"},
-				Grant: grant,
-			}, func(event api.CLIRunEvent) error {
+			err = fixture.adapter.RunDraft(t.Context(), testDraftRequest(t, []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"}), grant, func(event api.CLIRunEvent) error {
 				events = append(events, event)
 				return nil
 			})
@@ -1020,20 +997,6 @@ func TestDraftRecoverSettledRepeatNoProvider(t *testing.T) {
 	assertions.Equal(0, providerCalls)
 }
 
-func TestDraftRecoverRejectsEnvAndCwd(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	adapter := &storeAPIAdapter{}
-	for _, request := range []api.CLIRunRequest{
-		{Args: []string{draftRecoverCommand, "draft-1", "--revision", "1"}, Env: map[string]string{"HOME": "blocked"}},
-		{Args: []string{draftRecoverCommand, "draft-1", "--revision", "1"}, Cwd: `C:\blocked`},
-	} {
-		err := adapter.runCLIDraftLifecycle(t.Context(), request, nil)
-		requirements.Error(err)
-		assertions.Equal("invalid_args", err.Error())
-	}
-}
-
 func publishRecoveryReplacement(t *testing.T, fixture reviewManagedLifecycleFixture, candidate []byte) store.IMAPDraft {
 	t.Helper()
 	draft, err := fixture.store.GetIMAPDraftContext(t.Context(), fixture.draft.DraftID)
@@ -1045,8 +1008,8 @@ func publishRecoveryReplacement(t *testing.T, fixture reviewManagedLifecycleFixt
 	replyTo, err := fixture.store.GetMessageReplyToMessageIDContext(t.Context(), draft.CurrentMessageID)
 	require.NoError(t, err)
 	replacement := *draft.Pending.ReplacementReceipt
-	participants, build := draftLifecyclePersistData(message.ConversationID, replyTo, imaplib.ReplyDraft{Raw: candidate, Parsed: parsed}, replacement, nil)
-	published, err := fixture.store.PublishIMAPDraftReplacementContext(t.Context(), draft.DraftID, draft.Revision, participants, build)
+	record := imapReplacementRecord(message.ConversationID, replyTo, imaplib.ReplyDraft{Raw: candidate, Parsed: parsed}, replacement, nil)
+	published, err := fixture.store.PublishIMAPDraftReplacementContext(t.Context(), draft.DraftID, draft.Revision, record.participants(), record.build)
 	require.NoError(t, err)
 	return published
 }
@@ -1064,9 +1027,7 @@ func TestDraftRecoverRefusalAfterCancellation(t *testing.T) {
 		return imaplib.NewClient(fixture.config, testutil.IMAPTestPassword), nil
 	}
 	var events []api.CLIRunEvent
-	err = fixture.adapter.runCLIDraftLifecycle(ctx, api.CLIRunRequest{
-		Args: []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"},
-	}, func(event api.CLIRunEvent) error {
+	err = fixture.adapter.RunDraft(ctx, testDraftRequest(t, []string{draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json"}), nil, func(event api.CLIRunEvent) error {
 		events = append(events, event)
 		return nil
 	})

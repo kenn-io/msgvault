@@ -156,7 +156,7 @@ func refreshDerivedDatasetsOnly(
 	if derivedRefreshBeforeSnapshotHook != nil {
 		derivedRefreshBeforeSnapshotHook()
 	}
-	sourceSnapshot, err := openCacheSourceSnapshot(ctx, duckDB, dbPath)
+	sourceSnapshot, err := openCacheSourceSnapshot(ctx, duckDB, dbPath, staging.root)
 	if err != nil {
 		return nil, err
 	}
@@ -262,9 +262,9 @@ func refreshDerivedDatasetsOnly(
 			return nil, err
 		}
 	}
-	groupPath := strings.ReplaceAll(filepath.ToSlash(filepath.Join(analyticsDir, identityindex.DatasetMeetingGroups, "*.parquet")), "'", "''")
+	groupPath := quoteCacheSQL(duckdbutil.ParquetGlob(analyticsDir, identityindex.DatasetMeetingGroups, "*.parquet"))
 	var meetingGroupsChanged bool
-	groupDiff := `SELECT EXISTS ((SELECT message_id, group_id FROM tmp_meeting_groups EXCEPT SELECT message_id, group_id FROM read_parquet('` + groupPath + `')) UNION ALL (SELECT message_id, group_id FROM read_parquet('` + groupPath + `') EXCEPT SELECT message_id, group_id FROM tmp_meeting_groups))`
+	groupDiff := `SELECT EXISTS ((SELECT message_id, group_id FROM tmp_meeting_groups EXCEPT SELECT message_id, group_id FROM read_parquet('` + groupPath + `', hive_partitioning=false)) UNION ALL (SELECT message_id, group_id FROM read_parquet('` + groupPath + `', hive_partitioning=false) EXCEPT SELECT message_id, group_id FROM tmp_meeting_groups))`
 	if err := exportDB.QueryRowContext(ctx, groupDiff).Scan(&meetingGroupsChanged); err != nil {
 		return nil, fmt.Errorf("compare meeting groups: %w", err)
 	}

@@ -28,19 +28,19 @@ func TestSaveIMAPFolderStates_ExclusionPreservesPriorState(t *testing.T) {
 	seedObservedIMAPMessages(t, st, src, first)
 	require.NoError(SaveFolderStates(t.Context(), st, src, first, completedIMAPSyncSummary(t, st, src), 0))
 	require.NoError(first.Close())
-	before, err := loadFolderStates(st, src.ID)
+	before, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE source_id = ? AND source_message_id = 'Trash|1'`), src.ID)
 	require.NoError(err)
 	testutil.ExpungeIMAPMessage(t, addr, "INBOX", imapapi.UID(1))
 	testutil.ExpungeIMAPMessage(t, addr, "Trash", imapapi.UID(1))
 	testutil.AppendIMAPMessage(t, user, "INBOX")
-	opts := append(FolderStateOptions(st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)), imaplib.WithFolderFilter(nil, []string{"Trash"}))
+	opts := append(FolderStateOptions(t.Context(), st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)), imaplib.WithFolderFilter(nil, []string{"Trash"}))
 	second, labels := syncedIMAPClient(t, addr, opts...)
 	require.Len(labels, 1, "the changed selected mailbox was listed again")
 	seedObservedIMAPMessages(t, st, src, second)
 	require.NoError(SaveFolderStates(t.Context(), st, src, second, completedIMAPSyncSummary(t, st, src), 0))
-	after, err := loadFolderStates(st, src.ID)
+	after, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Equal(before, after, "filtered runs retain prior cursors and known UIDs")
 	assert.Equal(2, imaptest.MembershipRowCount(t, st, src.ID))
@@ -106,7 +106,7 @@ func TestSaveIMAPFolderStates_CleanRunPersists(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, completedIMAPSyncSummary(t, st, src), 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Equal(t, map[string]imaplib.FolderState{
 		"INBOX": {
@@ -143,7 +143,7 @@ func TestSaveIMAPFolderStates_SupersededGenerationCannotOverwriteNewerRun(t *tes
 		t.Context(), st, src, client, &gmail.SyncSummary{SyncRunID: oldRunID}, 0)
 	require.ErrorIs(err, store.ErrSyncRunSuperseded)
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Equal(map[string]imaplib.FolderState{
 		"Prior": {
@@ -169,7 +169,7 @@ func TestSaveIMAPFolderStates_ErrorsBlockPersistence(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, &gmail.SyncSummary{Errors: 1}, 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Equal(t, map[string]imaplib.FolderState{
 		"prior": {UIDValidity: 7, UIDNext: 9, HighestModSeq: 11, KnownUIDs: []uint32{}},
@@ -189,7 +189,7 @@ func TestSaveIMAPFolderStates_InterruptionBlocksPersistence(t *testing.T) {
 	cancel()
 	require.NoError(SaveFolderStates(ctx, st, src, client, &gmail.SyncSummary{}, 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(t, loaded, "an interrupted run must leave durable incremental state untouched")
 }
@@ -206,7 +206,7 @@ func TestSaveIMAPFolderStates_ResumedRunBlocksPersistence(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, &gmail.SyncSummary{WasResumed: true}, 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(t, loaded, "a resumed run must not publish a partial membership snapshot")
 }
@@ -222,7 +222,7 @@ func TestSaveIMAPFolderStates_LimitTruncationBlocksPersistence(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, &gmail.SyncSummary{MessagesFound: 3}, 3))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(t, loaded, "a --limit-truncated run must not advance folder high water marks")
 }
@@ -239,7 +239,7 @@ func TestSaveIMAPFolderStates_BelowLimitStillBlocksPersistence(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, &gmail.SyncSummary{MessagesFound: 1}, 3))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(t, loaded,
 		"any nonzero --limit must leave durable incremental state untouched")
@@ -255,7 +255,7 @@ func TestSaveIMAPFolderStates_NonIMAPClientIsNoOp(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, notIMAP, &gmail.SyncSummary{}, 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(t, loaded)
 }
@@ -276,7 +276,7 @@ func TestIMAPFolderStateOptions_RoundTripSkipsUnchangedFolders(t *testing.T) {
 	beforeMemberships := imaptest.MembershipRowCount(t, st, src.ID)
 	require.NotZero(beforeMemberships)
 
-	opts := FolderStateOptions(st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
+	opts := FolderStateOptions(t.Context(), st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
 	require.NotEmpty(opts, "saved states must produce a client option")
 
 	second := imaptest.ListedClient(t, addr, opts...)
@@ -314,7 +314,7 @@ func TestIMAPFolderStateOptions_ForceRescanRetainsStatesAndEnumerates(t *testing
 		t.Context(), st, src, first, completedIMAPSyncSummary(t, st, src), 0))
 	require.NoError(first.Close())
 
-	opts := FolderStateOptions(st, src, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
+	opts := FolderStateOptions(t.Context(), st, src, true, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
 
 	second := imaptest.ListedClient(t, addr, opts...)
 	ctx, cancel := context.WithTimeout(
@@ -384,7 +384,7 @@ func TestIMAPFolderStateOptions_RefreshesFlagChangeWithoutModSeq(t *testing.T) {
 
 	resync := func() {
 		t.Helper()
-		opts := FolderStateOptions(st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
+		opts := FolderStateOptions(t.Context(), st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))
 		client := imaptest.ListedClient(t, addr, opts...)
 		resp, err := client.ListMessages(ctx, "", "")
 		require.NoError(err)
@@ -421,7 +421,7 @@ func TestSaveIMAPFolderStates_UnmappableObservationRollsBackCursor(t *testing.T)
 		t.Context(), st, src, client, completedIMAPSyncSummary(t, st, src), 0)
 	require.Error(err)
 	assert.Contains(t, err.Error(), "resolve IMAP membership")
-	loaded, loadErr := loadFolderStates(st, src.ID)
+	loaded, loadErr := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(loadErr)
 	assert.Empty(t, loaded)
 }
@@ -451,10 +451,10 @@ func TestSaveIMAPFolderStates_StatusFailureBlocksDurableApply(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, &gmail.SyncSummary{}, 0))
 
-	states, err := st.GetIMAPFolderStates(src.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Empty(t, states)
-	known, err := st.GetIMAPKnownUIDs(src.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Empty(t, known)
 	var membershipCount int
@@ -480,7 +480,7 @@ func TestSaveIMAPFolderStates_StoreRoundTripValues(t *testing.T) {
 			Mailbox: "INBOX", UIDValidity: 42, UID: 7, SourceMessageID: "INBOX|7",
 		}},
 	}}))
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Equal(t, map[string]imaplib.FolderState{
 		"INBOX": {
@@ -524,10 +524,10 @@ func TestApplyIMAPMailboxDeltas_ConvertsObservationsAndVanishedUIDs(t *testing.T
 	}}, false)
 	require.NoError(err)
 
-	known, err := st.GetIMAPKnownUIDs(src.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Equal(t, map[string][]uint32{"INBOX": {2, 3}}, known)
-	states, err := st.GetIMAPFolderStates(src.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), src.ID)
 	require.NoError(err)
 	assert.Equal(t, []store.IMAPFolderState{{
 		Mailbox: "INBOX", UIDValidity: 17, UIDNext: 4, HighestModSeq: 101,
@@ -564,7 +564,7 @@ func TestSaveIMAPFolderStates_MessageGoneMidRunStillPersists(t *testing.T) {
 	require.NoError(SaveFolderStates(
 		t.Context(), st, src, client, completedIMAPSyncSummary(t, st, src), 0))
 
-	loaded, err := loadFolderStates(st, src.ID)
+	loaded, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	require.Contains(loaded, "INBOX")
 	assert.Equal(t, []uint32{1}, loaded["INBOX"].KnownUIDs)
@@ -684,7 +684,7 @@ func TestSaveIMAPFolderStates_RepublishGoneUIDRecoversByMessageCount(t *testing.
 	// skipped, and reading it again restores both the membership and the
 	// message.
 	hideUID(false)
-	third, thirdLabels := syncedIMAPClient(t, addr, FolderStateOptions(st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
+	third, thirdLabels := syncedIMAPClient(t, addr, FolderStateOptions(t.Context(), st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)
 	// The recovery is the count check, not another republish. The saved
 	// baseline holds one UID and the server reports two, so the mailbox is
 	// read again and the one missing UID is diffed back in.

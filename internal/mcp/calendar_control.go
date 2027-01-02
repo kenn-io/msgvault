@@ -110,11 +110,11 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 		handler := func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			data, err := json.Marshal(req.GetArguments())
 			if err != nil {
-				return contract.ErrorResult("Invalid calendar arguments"), nil
+				return contract.ErrorResult("Invalid calendar arguments"), nil //nolint:nilerr // Invalid input is an MCP tool error.
 			}
 			var request calcontrol.Request
 			if err := json.Unmarshal(data, &request, json.RejectUnknownMembers(true)); err != nil {
-				return contract.ErrorResult("Invalid calendar arguments"), nil
+				return contract.ErrorResult("Invalid calendar arguments"), nil //nolint:nilerr // Invalid input is an MCP tool error.
 			}
 			if request.Action != "" {
 				return contract.ErrorResult("action is fixed by the tool name"), nil

@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sweep"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -73,7 +74,7 @@ func TestProductionPersonSweepCodexUsesReleasedIsolationGate(t *testing.T) {
 	fullConfig.People.Sweep = config
 	st := testutil.NewTestStore(t)
 
-	worker, err := newProductionPersonSweepWorker(fullConfig, st)
+	worker, err := newProductionPersonSweepWorker(fullConfig, st, os.LookupEnv)
 	must.ErrorIs(err, peoplesweep.ErrCodexIsolationUnreleased)
 	checks.Nil(worker)
 	checks.NoDirExists(fullConfig.TokensDir())
@@ -140,7 +141,7 @@ func TestProductionPersonSweepConstructsEveryHTTPProtocolAndCredentialSource(t *
 					"production", test.provider.Endpoint, test.credential.Value())
 			}
 
-			runner, err := newProductionStructuredRunner(fullConfig, st)
+			runner, err := newProductionStructuredRunner(fullConfig, st, os.LookupEnv)
 			must.NoError(err)
 			profile, err := fullConfig.People.Sweep.Profile()
 			must.NoError(err)
@@ -229,7 +230,7 @@ func TestProductionPersonSweepBriefPins(t *testing.T) {
 		{SourceID: 7, TrustedAuthservIDs: []string{"mx.example.test"}},
 	}
 
-	worker, err := newProductionPersonSweepWorker(cfg, st)
+	worker, err := newProductionPersonSweepWorker(cfg, st, os.LookupEnv)
 	require.NoError(t, err)
 	cfg.SenderAuth.Sources[0].TrustedAuthservIDs[0] = "replacement.example.test"
 	assert.Equal(t, []string{"mx.example.test"}, worker.SenderAuthPins[7])
@@ -244,7 +245,7 @@ func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must.NoError(err)
 	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 	must.NoError(err)
-	_, err = st.EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
+	_, err = sweep.New(st).EnsurePersonSweepCursors(t.Context(), []peoplesweep.CursorKey{{
 		PersonID: personID, SourceLane: profile.AllowedSources[0],
 		ProgramFingerprint: peoplesweep.ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
 	}})
@@ -351,7 +352,7 @@ func TestProductionSharedRunnerReadsCurrentOffer(t *testing.T) {
 	})
 	full.People.Sweep = config
 	st := testutil.NewTestStore(t)
-	runner, err := newProductionStructuredRunner(full, st)
+	runner, err := newProductionStructuredRunner(full, st, os.LookupEnv)
 	require.NoError(t, err)
 	_, err = runner.Check(t.Context())
 	require.NoError(t, err)
@@ -365,7 +366,7 @@ func TestProductionSharedRunnerReadsCurrentOffer(t *testing.T) {
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	_, err = runner.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
-	restarted, err := newProductionStructuredRunner(full, st)
+	restarted, err := newProductionStructuredRunner(full, st, os.LookupEnv)
 	require.NoError(t, err)
 	_, err = restarted.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)

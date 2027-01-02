@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/mattn/go-sqlite3"
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -29,6 +29,8 @@ import (
 	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
+	"go.kenn.io/msgvault/internal/repaircmd"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -71,11 +73,9 @@ func TestProductionCacheBuilderOpenSitesUseConfiguredOverrides(t *testing.T) {
 	t.Run("derived refresh", func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
-		tmp := cachetest.SetupSQLite(t)
-		dbPath := filepath.Join(tmp, "test.db")
-		analyticsDir := filepath.Join(tmp, "analytics")
-		_, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
-		requirements.NoError(err)
+		cached, st := singleMessageArchive.open(t)
+		requirements.NoError(st.Close())
+		tmp, dbPath, analyticsDir := cached.Data.DataDir, cached.DatabaseDSN(), cached.AnalyticsDir()
 		before, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 		requirements.NoError(err)
 		configure(tmp, dbPath)
@@ -207,14 +207,14 @@ func TestBuildCacheInternalModesAreMutuallyExclusive(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	_, err := requestedBuildCacheMode(true, true, false, false)
+	_, err := requestedBuildCacheMode(true, true, false, false, false)
 	requirements.ErrorContains(err, "mutually exclusive")
-	_, err = requestedBuildCacheMode(false, true, true, false)
+	_, err = requestedBuildCacheMode(false, true, true, false, false)
 	requirements.ErrorContains(err, "mutually exclusive")
-	_, err = requestedBuildCacheMode(false, true, false, true)
+	_, err = requestedBuildCacheMode(false, true, false, true, false)
 	requirements.ErrorContains(err, "mutually exclusive")
 
-	mode, err := requestedBuildCacheMode(false, false, false, true)
+	mode, err := requestedBuildCacheMode(false, false, false, true, false)
 	requirements.NoError(err)
 	assertions.Equal(buildCacheModeScheduledAuto, mode)
 }
@@ -422,21 +422,14 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	assert.JSONEq(`{"shared_url":"https://example.com/post"}`, fmt.Sprint(afterMetadata))
 }
 
-func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *testing.T) {
-	useRealCacheRebuild(t)
-	cfg := testConfigValue()
-
+// TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache checks what the full
+// rebuild then publishes.
+func TestMixedBeeperMetadataRefreshNeedsFullRebuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
-	savedCfg := cfg
-	t.Cleanup(func() { cfg = savedCfg })
-	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	analyticsDir := cfg.AnalyticsDir()
-	invocationFromContext(testCtx).logger = testDiscardLogger()
+	analyticsDir := filepath.Join(tmpDir, "analytics")
 
 	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := st.GetOrCreateSource("beeper", "signal")
@@ -488,21 +481,6 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 	require.True(staleness.NeedsBuild)
 	assert.True(staleness.HasDerivedDataDrift)
 	assert.True(staleness.FullRebuild)
-	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
-	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
-	require.NoError(err)
-	result, err := engine.QuerySQL(testCtx, `
-		SELECT m.source_message_id, a.attachment_metadata
-		FROM messages m JOIN attachments a ON a.message_id = m.id
-		WHERE m.source_message_id IN ('mixed-old', 'mixed-new')
-		ORDER BY m.source_message_id`)
-	require.NoError(err)
-	require.NoError(engine.Close())
-	require.Len(result.Rows, 2)
-	assert.Equal("mixed-new", fmt.Sprint(result.Rows[0][0]))
-	assert.JSONEq(`{"source_transcript":{"provider":"beeper","text":"new"}}`, fmt.Sprint(result.Rows[0][1]))
-	assert.Equal("mixed-old", fmt.Sprint(result.Rows[1][0]))
-	assert.JSONEq(`{"source_transcript":{"provider":"beeper","text":"refreshed"}}`, fmt.Sprint(result.Rows[1][1]))
 }
 
 func TestScheduledCacheRefreshSkipsWhenAutoBuildCacheDisabled(t *testing.T) {
@@ -660,7 +638,7 @@ func observeCacheSQLiteReads(t *testing.T, st *store.Store, path string, observe
 	require := require.New(t)
 	info, err := os.Stat(path)
 	require.NoError(err)
-	driver, ok := st.DB().Driver().(*sqlite3.SQLiteDriver)
+	driver, ok := sqliteutil.SQLiteDriver(st.DB().Driver())
 	require.True(ok)
 	original := driver.ConnectHook
 	driver.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
@@ -811,9 +789,8 @@ func TestRepairEncodingReturnsCacheRefreshError(t *testing.T) {
 	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
 	t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	err := runRepairEncodingLocal(cmd)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	err := testEncodingRepair(testCtx, st, cfg)
 	require.ErrorIs(err, sentinel)
 	require.ErrorContains(err, "encoding repair completed")
 	require.ErrorContains(err, "analytics cache refresh failed")
@@ -908,16 +885,7 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 	require.NoError(err, "insert damaged calendar message")
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) VALUES (1, ?)`, canonicalBody)
 	require.NoError(err, "insert canonical calendar body")
-	require.NoError(st.Close(), "close fixture store")
-
-	cmd := &cobra.Command{}
-	cmd.SetContext(testCtx)
-	cmd.SetContext(testCtx)
-	require.NoError(runRepairEncodingLocal(cmd), "run local encoding repair")
-
-	st, err = store.Open(dbPath)
-	require.NoError(err, "reopen repaired store")
-	defer func() { assert.NoError(st.Close()) }()
+	require.NoError(testEncodingRepair(testCtx, st, cfg))
 	var stored string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = 1`).Scan(&stored),
 		"read repaired SQLite snippet")
@@ -1083,7 +1051,9 @@ func TestRebuildAfterSyncRunsThrottleCheckOffOperationGate(t *testing.T) {
 	oldRefresher := daemonCacheRefresher
 	daemonCacheRefresher = refresher
 	t.Cleanup(func() {
-		require.NoError(shutdownBackgroundCacheRefresher(refresher))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), serveOperationDrainTimeout)
+		defer cancel()
+		require.NoError(refresher.Shutdown(ctx))
 		daemonCacheRefresher = oldRefresher
 	})
 
@@ -1216,4 +1186,12 @@ func TestCacheRefresherShutdownWhileWaitingForBuilderLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	assert.NoError(t, refresher.Shutdown(ctx), "shutdown cancels a readiness check blocked behind another builder")
+}
+
+func testEncodingRepair(ctx context.Context, st *store.Store, cfg *config.Config) error {
+	rt := repaircmd.Runtime{Store: st, Config: cfg, Logger: testDiscardLogger(), RebuildLocked: func(ctx context.Context) error {
+		_, err := cachebuild.BuildLocked(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true, false, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
+		return err
+	}}
+	return rt.RepairEncoding(ctx, io.Discard, io.Discard)
 }

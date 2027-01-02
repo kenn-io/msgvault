@@ -13,7 +13,6 @@ import (
 )
 
 func TestDaemonBuildCacheChildUsesQuietConsolePolicy(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, "")
 	t.Setenv(buildCacheDaemonSubprocessEnv, strconv.Itoa(os.Getppid()))
 	assert.True(t, isDaemonConsoleSubprocess())
 }
@@ -34,13 +33,11 @@ func TestRunBuildCacheSubprocessCommandStreamsStderrOnSuccess(t *testing.T) {
 // account_identities before that ingest's ConfirmDefaultIdentity would
 // suppress the source's own address.
 func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
-	cfg := testConfigValue()
-
 	require := require.New(t)
 	assert := assert.New(t)
 	c, s := openTestDaemonAnalyticsStore(t)
+	c.Identity.Addresses = []string{"legacy@example.com"}
 	testCtx := withTUIConfig(t, c)
-	cfg.Identity.Addresses = []string{"legacy@example.com"}
 	_, err := s.DB().ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'user@example.com');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
@@ -50,10 +47,18 @@ func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
 	`)
 	require.NoError(err, "insert test data")
 
-	require.NoError(
-		runBuildCacheLocal(t.Context(), false, false, invocationFromContext(testCtx)),
-		"runBuildCacheLocal",
-	)
+	output := captureStdout(t)
+	err = runBuildCacheLocal(t.Context(), false, true, invocationFromContext(testCtx))
+	progress := output()
+	require.NoError(err)
+	assert.Contains(progress, "Building analytics cache")
+	assert.NotContains(progress, "Cache build complete!")
+
+	output = captureStdout(t)
+	err = runBuildCacheLocal(t.Context(), false, false, invocationFromContext(testCtx))
+	summary := output()
+	require.NoError(err)
+	assert.Contains(summary, "Cache build complete!")
 
 	var identities int
 	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM account_identities").Scan(&identities))

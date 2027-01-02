@@ -371,6 +371,7 @@ CREATE TABLE IF NOT EXISTS person_carddav_inference_state (
         CHECK (approved_revision >= 0 AND approved_revision <= inference_revision),
     approved_connection_generation BIGINT,
     approved_address_book_id BIGINT REFERENCES carddav_address_books(id) ON DELETE SET NULL,
+    approved_vcard_version TEXT,
     CHECK ((approved_connection_generation IS NULL) = (approved_address_book_id IS NULL))
 );
 
@@ -4066,6 +4067,33 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_loop_evidence_message_bodies ON message_bodies;
 CREATE TRIGGER trg_loop_evidence_message_bodies AFTER INSERT OR UPDATE OR DELETE ON message_bodies
  FOR EACH ROW EXECUTE FUNCTION invalidate_loop_evidence_message_bodies();
+
+-- Promises a people sweep read from one message. An empty list means it was
+-- read and held none. Changed text removes the row, so the next sweep reads it.
+CREATE TABLE IF NOT EXISTS message_commitments (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ promises TEXT NOT NULL
+);
+CREATE OR REPLACE FUNCTION invalidate_message_commitments() RETURNS TRIGGER AS $$
+BEGIN
+ IF TG_OP = 'UPDATE' AND OLD.message_id IS NOT DISTINCT FROM NEW.message_id AND OLD.body_text IS NOT DISTINCT FROM NEW.body_text THEN
+ RETURN NULL;
+ END IF;
+ DELETE FROM message_commitments WHERE message_id = NEW.message_id OR message_id = OLD.message_id;
+ RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_message_commitments_bodies ON message_bodies;
+CREATE TRIGGER trg_message_commitments_bodies AFTER UPDATE OR DELETE ON message_bodies
+ FOR EACH ROW EXECUTE FUNCTION invalidate_message_commitments();
+
+-- Done and snoozed choices outlive message_commitments, so a message read
+-- again keeps its choice.
+CREATE TABLE IF NOT EXISTS commitment_decisions (
+ message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ state TEXT NOT NULL,
+ snoozed_until TIMESTAMPTZ
+);
 
 -- Processing requests belong to the mirrored file and Docbank profile fingerprint.
 CREATE TABLE IF NOT EXISTS docbank_attachment_processing (

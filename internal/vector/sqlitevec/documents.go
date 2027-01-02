@@ -477,6 +477,16 @@ func (b *Backend) CleanupDocumentJournalIfUnused(ctx context.Context) error {
 	if b.mainPath == "" || b.readOnly {
 		return nil
 	}
+	// Every embedding pass ends here, and most archives never use the journal.
+	// Opening the connection below reloads both schemas and takes the writer lock.
+	if b.mainDB != nil {
+		var used bool
+		if err := b.mainDB.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM embedding_change_clock WHERE enabled)
+			    OR EXISTS (SELECT 1 FROM embedding_changes)`).Scan(&used); err == nil && !used {
+			return nil
+		}
+	}
 	conn, err := b.openFusedConn(ctx)
 	if err != nil {
 		return fmt.Errorf("open coordinated contextual journal cleanup: %w", err)

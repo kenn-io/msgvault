@@ -55,7 +55,7 @@ func TestLoadThreadMessagesBeyondRateLimitBurst(t *testing.T) {
 			page.Messages = append(page.Messages, query.ThreadMessage{ID: id})
 		}
 
-		messages, err := loadThreadMessages(t.Context(), client, page)
+		messages, err := loadThreadMessages(t.Context(), client, page, false)
 		require.NoError(err)
 		require.Len(messages, 100)
 		for i, message := range messages {
@@ -492,7 +492,7 @@ func TestLoadThreadMessagesBoundedAndOrdered(t *testing.T) {
 	var messages []*query.MessageDetail
 	var loadErr error
 	done := make(chan struct{})
-	go func() { messages, loadErr = loadThreadMessages(ctx, client, page); close(done) }()
+	go func() { messages, loadErr = loadThreadMessages(ctx, client, page, true); close(done) }()
 	overlapped := true
 	for range 4 {
 		select {

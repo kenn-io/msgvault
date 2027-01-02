@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -22,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
@@ -224,6 +224,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	imp = &scoped
 	summary.SyncRunID = syncID
 	completed := false
+	defer imp.store.FailSyncOnPanic(ctx, syncID)
 	defer func() {
 		if completed || retErr == nil {
 			return
@@ -251,7 +252,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 			if !errors.Is(err, store.ErrSourceSettingsInvalid) {
 				return summary, fmt.Errorf("update Discord guild name: %w", err)
 			}
-			slog.WarnContext(ctx,
+			logging.FromContext(ctx).WarnContext(ctx,
 				"Discord guild display name conflicts with another source selector; keeping current name",
 				"source_id", source.ID,
 			)
@@ -1979,9 +1980,6 @@ func (imp *Importer) persistPage(
 					if len(existingAttachments) > 0 || len(current.Attachments) > 0 {
 						if err := imp.store.ReplaceMessageDiscordAttachmentsContext(ctx, messageID, current.Attachments); err != nil {
 							return fmt.Errorf("persist Discord message %s attachment metadata: %w", message.ID, err)
-						}
-						if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-							return fmt.Errorf("recompute Discord message %s attachment metadata: %w", message.ID, err)
 						}
 					}
 				}

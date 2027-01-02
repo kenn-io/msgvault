@@ -386,9 +386,6 @@ func (imp *Importer) persistFiles(ctx context.Context, syncID, messageID int64, 
 		if err := imp.store.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
 			return fmt.Errorf("replace attachment rows: %w", err)
 		}
-		if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-			return fmt.Errorf("recompute attachment stats: %w", err)
-		}
 		return nil
 	}
 	err = writeRefs(ctx)

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
@@ -45,7 +46,7 @@ func TestLocalEmbeddingsKeepsIncrementalMessageGeneration(t *testing.T) {
 	})
 	embedFullRebuild, embedYes, embedBackstop = true, true, false
 	command := &cobra.Command{}
-	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	command.SetContext(embeddingTestContext(t, cfg))
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	require.NoError(runEmbeddingsBuildLocal(command))
@@ -98,7 +99,7 @@ func TestLocalEmbeddingsKeepsIncrementalMessageGeneration(t *testing.T) {
 
 func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	fixture := storetest.New(t)
+	fixture := storetest.NewOn(t, lendTestArchive(t))
 	ctx := withTestConfig(t, config.NewDefaultConfig())
 	cfg := invocationFromContext(ctx).cfg
 	cfg.Vector.Enabled = true
@@ -120,11 +121,13 @@ func TestLocalEmbeddingStatusDiscoversWithoutInstallation(t *testing.T) {
 	people.vectorConfig = func() vector.Config { return cfg.Vector }
 	var output bytes.Buffer
 	status.SetOut(&output)
-	require.NoError(runPersonSemanticProviderStatus(status, people, false, true))
+	view, err := runPersonSemanticProviderStatus(status, people, false)
+	require.NoError(err)
+	require.NoError(clioutput.WriteCompactJSON(&output, view.JSON))
 	assert.NotContains(output.String(), `"local_only"`)
 	require.NoError(runPersonSemanticProviderConsent(status, people, true, true))
 	cfg.Vector.Enabled = false
-	_, err := resolveLocalVectorConfig(ctx, cfg.Vector)
+	_, err = resolveLocalVectorConfig(ctx, cfg.Vector)
 	require.NoError(err)
 }
 

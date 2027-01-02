@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -18,6 +17,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/store"
@@ -267,17 +267,18 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			state.KnownExcluded = loaded.KnownExcluded
 		}
 	}
-	syncID, err := imp.store.StartSync(source.ID, SourceType)
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, SourceType)
 	if err != nil {
 		return nil, err
 	}
 	scoped := imp.store.ScopedToSync(source.ID, syncID)
 	imp = NewImporter(scoped, imp.runtime)
+	defer scoped.FailSyncOnPanic(ctx, syncID)
 	sum = &ImportSummary{}
 	completed := false
 	defer func() {
 		if err != nil && !completed {
-			_ = scoped.FailSync(syncID, err.Error())
+			_ = scoped.FailSyncContext(context.WithoutCancel(ctx), syncID, err.Error())
 		}
 	}()
 
@@ -339,7 +340,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		state.adoptMediaScope(scope)
 		state.Selection = &selection
 	}
-	if err = imp.checkpoint(syncID, state, sum); err != nil {
+	if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
 		return sum, err
 	}
 	if ctx.Err() != nil {
@@ -357,7 +358,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			state.MediaDiscoveryVersion = mediaDiscoveryVersion
 			state.MediaDiscoveryScope = scope
 		}
-		if err = imp.checkpoint(syncID, state, sum); err != nil {
+		if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
 			return sum, err
 		}
 	}
@@ -437,7 +438,7 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 				}
 				sum.ErrorsCount++
 				sum.RefusedRooms = append(sum.RefusedRooms, textutil.SanitizeTerminal(err.Error()))
-				if err := imp.checkpoint(syncID, state, sum); err != nil {
+				if err := imp.checkpoint(ctx, syncID, state, sum); err != nil {
 					return err
 				}
 			}
@@ -859,7 +860,7 @@ func (imp *Importer) resolveRoomSelection(
 		if !severalAccounts {
 			return nil, nil, unknown
 		}
-		slog.Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
+		logging.FromContext(ctx).Warn("Matrix room filter matches nothing in this account", "account", opts.UserID, "error", unknown)
 	}
 
 	knownList := slices.Collect(maps.Keys(knownRooms))
@@ -1095,10 +1096,10 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	}
 	// Save relations before the first history request. A failed page fetch
 	// must not advance past work that needs an older target.
-	if err := imp.checkpoint(syncID, state, sum); err != nil {
+	if err := imp.checkpoint(ctx, syncID, state, sum); err != nil {
 		return err
 	}
-	saveProgress := func(string) error { return imp.checkpoint(syncID, state, sum) }
+	saveProgress := func(string) error { return imp.checkpoint(ctx, syncID, state, sum) }
 	saveGap := func(end string) error {
 		if end != "" {
 			rs.GapFrom = end
@@ -1129,7 +1130,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 		}
 	}
 	rs.SyncedTo, rs.GapFrom, rs.GapTo = nextBatch, "", ""
-	if err := imp.checkpoint(syncID, state, sum); err != nil {
+	if err := imp.checkpoint(ctx, syncID, state, sum); err != nil {
 		return err
 	}
 	if !rs.Backfilled {
@@ -1165,7 +1166,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	if opts.Progress != nil {
 		opts.Progress(fmt.Sprintf("%s: %d members", roomID, len(members)))
 	}
-	return imp.checkpoint(syncID, state, sum)
+	return imp.checkpoint(ctx, syncID, state, sum)
 }
 
 func compareRelations(a, b *event.Event) int {
@@ -1359,12 +1360,13 @@ func decodeDeferredRelations(rawEvents []string) ([]*event.Event, error) {
 	return events, nil
 }
 
-func (imp *Importer) checkpoint(syncID int64, state *SyncState, sum *ImportSummary) error {
+// checkpoint also saves the progress of a run that was just canceled.
+func (imp *Importer) checkpoint(ctx context.Context, syncID int64, state *SyncState, sum *ImportSummary) error {
 	blob, err := state.marshal()
 	if err != nil {
 		return err
 	}
-	return imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+	return imp.store.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, &store.Checkpoint{
 		PageToken: blob, MessagesProcessed: sum.MessagesProcessed, MessagesAdded: sum.MessagesAdded,
 		MessagesUpdated: sum.MessagesUpdated, ErrorsCount: sum.ErrorsCount,
 	})

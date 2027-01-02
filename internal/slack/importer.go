@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/namematch"
 	"go.kenn.io/msgvault/internal/roomretention"
 	"go.kenn.io/msgvault/internal/store"
@@ -349,7 +349,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if err != nil {
 		return sum, fmt.Errorf("list Slack workspaces: %w", err)
 	}
-	convs, err := resolveConversationSelection(allConvs, &opts, state, severalWorkspaces)
+	convs, err := resolveConversationSelection(ctx, allConvs, &opts, state, severalWorkspaces)
 	if err != nil {
 		return sum, err
 	}
@@ -552,7 +552,7 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 // Slack's previous_names, and channel IDs remembered in state) and rejects
 // unmatched names before any conversation is archived. With several workspaces
 // it only warns, because the name may belong to another one.
-func resolveConversationSelection(all []Conversation, opts *ImportOptions, state *SyncState, severalWorkspaces bool) ([]Conversation, error) {
+func resolveConversationSelection(ctx context.Context, all []Conversation, opts *ImportOptions, state *SyncState, severalWorkspaces bool) ([]Conversation, error) {
 	var channels []Conversation
 	var channelNames []string
 	for _, c := range all {
@@ -624,7 +624,7 @@ func resolveConversationSelection(all []Conversation, opts *ImportOptions, state
 		if !severalWorkspaces {
 			return nil, unknown
 		}
-		slog.Warn("Slack channel filter matches nothing in this workspace", "team", opts.TeamID, "error", unknown)
+		logging.FromContext(ctx).Warn("Slack channel filter matches nothing in this workspace", "team", opts.TeamID, "error", unknown)
 	}
 
 	if len(nextExcluded) == 0 {

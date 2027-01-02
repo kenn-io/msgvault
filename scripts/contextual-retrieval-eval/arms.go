@@ -30,6 +30,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
@@ -372,7 +373,7 @@ func runReplayMode(ctx context.Context, parent string, events []replayEvent, mod
 		}
 		worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st,
 			Client: legacy, Preprocess: productionPreprocessConfig(), MaxInputChars: evaluationChunkRunes, BatchSize: 32,
-			Recorder: st})
+			Recorder: operationlog.New(st)})
 		runOnce = worker.RunOnce
 	} else {
 		semantic, ok := client.(embed.SemanticClient)
@@ -381,7 +382,7 @@ func runReplayMode(ctx context.Context, parent string, events []replayEvent, mod
 		}
 		worker := embed.NewContextWorker(embed.ContextWorkerDeps{Backend: backend, Publisher: backend, Store: st,
 			Assembler: embed.CompositeAssembler{Policy: policy, Chat: embed.ChatWindowAssembler{Policy: policy}},
-			Client:    semantic, ChangeBatchSize: 64, ReconcileBatchSize: 128, Recorder: st})
+			Client:    semantic, ChangeBatchSize: 64, ReconcileBatchSize: 128, Recorder: operationlog.New(st)})
 		runOnce = worker.RunOnce
 	}
 	before := replayUsageSnapshot(client, observer)
@@ -1148,7 +1149,7 @@ func buildFreshArmIndex(ctx context.Context, dir, arm string, documents []ArmDoc
 		}
 		worker := embed.NewWorker(embed.WorkerDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: mainStore.DB(),
 			Store: mainStore, Client: legacy, Preprocess: productionPreprocessConfig(),
-			MaxInputChars: config.Embeddings.MaxInputChars, BatchSize: config.Embeddings.BatchSize, Recorder: mainStore})
+			MaxInputChars: config.Embeddings.MaxInputChars, BatchSize: config.Embeddings.BatchSize, Recorder: operationlog.New(mainStore)})
 		if _, err := worker.RunOnce(ctx, generation, evaluationPassScope(
 			fmt.Sprintf("contextual-eval:index:%s:pass:1", arm),
 		)); err != nil {
@@ -1163,7 +1164,7 @@ func buildFreshArmIndex(ctx context.Context, dir, arm string, documents []ArmDoc
 		policy := evaluationAssemblyPolicy()
 		worker := embed.NewContextWorker(embed.ContextWorkerDeps{Backend: backend, Publisher: backend, Store: mainStore,
 			Assembler: embed.CompositeAssembler{Policy: policy, Chat: embed.ChatWindowAssembler{Policy: policy}},
-			Client:    semantic, ChangeBatchSize: 64, ReconcileBatchSize: 128, Recorder: mainStore})
+			Client:    semantic, ChangeBatchSize: 64, ReconcileBatchSize: 128, Recorder: operationlog.New(mainStore)})
 		if _, err := runContextWorkerUntilConverged(ctx, worker, generation,
 			"contextual-eval:index:"+arm); err != nil {
 			return fail(fmt.Errorf("run production N-c4 context worker: %w", err))

@@ -3,12 +3,16 @@ package whatsapp
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"iter"
+	"slices"
 	"strings"
 	"sync"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // hasColumn checks whether a table has a given column using PRAGMA table_info.
@@ -234,6 +238,8 @@ func fetchMedia(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int
 	}
 
 	hasCaption := hasColumn(ctx, db, "message_media", "media_caption")
+	hasTranscription := hasColumn(ctx, db, "message_media", "raw_transcription_text")
+	hasMediaName := hasColumn(ctx, db, "message_media", "media_name")
 
 	result := make(map[int64]waMedia)
 
@@ -254,6 +260,14 @@ func fetchMedia(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int
 		if hasCaption {
 			captionExpr = "mm.media_caption"
 		}
+		transcriptionExpr := "NULL"
+		if hasTranscription {
+			transcriptionExpr = "mm.raw_transcription_text"
+		}
+		mediaNameExpr := "NULL"
+		if hasMediaName {
+			mediaNameExpr = "mm.media_name"
+		}
 
 		query := fmt.Sprintf(`
 			SELECT
@@ -264,10 +278,12 @@ func fetchMedia(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int
 				mm.file_path,
 				mm.width,
 				mm.height,
-				mm.media_duration
+				mm.media_duration,
+				%s,
+				%s
 			FROM message_media mm
 			WHERE mm.message_row_id IN (%s)
-		`, captionExpr, strings.Join(placeholders, ","))
+		`, captionExpr, transcriptionExpr, mediaNameExpr, strings.Join(placeholders, ","))
 
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -292,7 +308,7 @@ func scanMediaChunk(rows *sql.Rows, result map[int64]waMedia) error {
 		if err := rows.Scan(
 			&m.MessageRowID, &m.MimeType, &m.MediaCaption,
 			&m.FileSize, &m.FilePath, &m.Width, &m.Height,
-			&m.MediaDuration,
+			&m.MediaDuration, &m.RawTranscriptionText, &m.MediaName,
 		); err != nil {
 			return fmt.Errorf("scan media: %w", err)
 		}
@@ -302,6 +318,468 @@ func scanMediaChunk(rows *sql.Rows, result map[int64]waMedia) error {
 		return fmt.Errorf("iterate media: %w", err)
 	}
 	return nil
+}
+
+// fetchTemplates returns business template text, footer, and button labels from
+// message_template and message_template_button for a batch of message row IDs.
+func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	if len(messageRowIDs) == 0 {
+		return result, nil
+	}
+
+	hasTemplateTable := hasColumn(ctx, db, "message_template", "message_row_id")
+	hasContent := hasTemplateTable && hasColumn(ctx, db, "message_template", "content_text_data")
+	hasFooter := hasTemplateTable && hasColumn(ctx, db, "message_template", "footer_text_data")
+	hasButtons := hasColumn(ctx, db, "message_template_button", "message_row_id") &&
+		hasColumn(ctx, db, "message_template_button", "text_data")
+	if (!hasContent && !hasFooter) && !hasButtons {
+		return result, nil
+	}
+
+	partsByMsg := make(map[int64][]string)
+	addPart := func(rowID int64, s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(partsByMsg[rowID], s) {
+			return
+		}
+		partsByMsg[rowID] = append(partsByMsg[rowID], s)
+	}
+
+	const chunkSize = 500
+	if hasContent || hasFooter {
+		contentExpr := "NULL"
+		if hasContent {
+			contentExpr = "content_text_data"
+		}
+		footerExpr := "NULL"
+		if hasFooter {
+			footerExpr = "footer_text_data"
+		}
+		for i := 0; i < len(messageRowIDs); i += chunkSize {
+			chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
+			placeholders, args := sqlInPlaceholders(chunk)
+			query := fmt.Sprintf(`
+				SELECT message_row_id, %s, %s
+				FROM message_template
+				WHERE message_row_id IN (%s)
+			`, contentExpr, footerExpr, placeholders)
+			rows, err := db.QueryContext(ctx, query, args...)
+			if err != nil {
+				if isTableNotFound(err) {
+					break
+				}
+				return nil, fmt.Errorf("fetch templates: %w", err)
+			}
+			if err := scanTemplateChunk(rows, addPart); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if hasButtons {
+		orderCol := "rowid"
+		if hasColumn(ctx, db, "message_template_button", "_id") {
+			orderCol = "_id"
+		}
+		for i := 0; i < len(messageRowIDs); i += chunkSize {
+			chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
+			placeholders, args := sqlInPlaceholders(chunk)
+			query := fmt.Sprintf(`
+				SELECT message_row_id, text_data
+				FROM message_template_button
+				WHERE message_row_id IN (%s)
+				ORDER BY %s ASC
+			`, placeholders, orderCol)
+			rows, err := db.QueryContext(ctx, query, args...)
+			if err != nil {
+				if isTableNotFound(err) {
+					break
+				}
+				return nil, fmt.Errorf("fetch template buttons: %w", err)
+			}
+			if err := scanSingleTextChunk(rows, "template button", addPart); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for rowID, parts := range partsByMsg {
+		result[rowID] = strings.Join(parts, "\n")
+	}
+	return result, nil
+}
+
+func scanTemplateChunk(rows *sql.Rows, addPart func(int64, string)) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rowID int64
+		var content, footer sql.NullString
+		if err := rows.Scan(&rowID, &content, &footer); err != nil {
+			return fmt.Errorf("scan template: %w", err)
+		}
+		if content.Valid {
+			addPart(rowID, content.String)
+		}
+		if footer.Valid {
+			addPart(rowID, footer.String)
+		}
+	}
+	return rows.Err()
+}
+
+// fetchUIElements returns parsed human-readable text from message_ui_elements
+// for a batch of message row IDs.
+func fetchUIElements(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	if len(messageRowIDs) == 0 ||
+		!hasColumn(ctx, db, "message_ui_elements", "message_row_id") ||
+		!hasColumn(ctx, db, "message_ui_elements", "element_content") {
+		return result, nil
+	}
+
+	orderCol := "rowid"
+	if hasColumn(ctx, db, "message_ui_elements", "_id") {
+		orderCol = "_id"
+	}
+
+	partsByMsg := make(map[int64][]string)
+	addPart := func(rowID int64, raw string) {
+		parsed := parseUIElementContent(raw)
+		if parsed == "" || slices.Contains(partsByMsg[rowID], parsed) {
+			return
+		}
+		partsByMsg[rowID] = append(partsByMsg[rowID], parsed)
+	}
+
+	const chunkSize = 500
+	for i := 0; i < len(messageRowIDs); i += chunkSize {
+		chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
+		placeholders, args := sqlInPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT message_row_id, element_content
+			FROM message_ui_elements
+			WHERE message_row_id IN (%s)
+			ORDER BY %s ASC
+		`, placeholders, orderCol)
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			if isTableNotFound(err) {
+				return result, nil
+			}
+			return nil, fmt.Errorf("fetch ui elements: %w", err)
+		}
+		if err := scanSingleTextChunk(rows, "ui element", addPart); err != nil {
+			return nil, err
+		}
+	}
+
+	for rowID, parts := range partsByMsg {
+		result[rowID] = strings.Join(parts, "\n")
+	}
+	return result, nil
+}
+
+// parseUIElementContent extracts display text from message_ui_elements.element_content.
+// Structured JSON payloads yield their title, subtitle, description, body,
+// footer, button labels, and section items; raw JSON is never returned verbatim.
+func parseUIElementContent(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var items []jsontext.Value
+		if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+			// Plain text starting with '[' (e.g., "[Order] ready").
+			return trimmed
+		}
+		var parts []string
+		for _, item := range items {
+			if text := parseUIElementContent(string(item)); text != "" && !slices.Contains(parts, text) {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		if strings.HasPrefix(trimmed, `"`) {
+			var s string
+			if err := json.Unmarshal([]byte(trimmed), &s); err == nil {
+				return strings.TrimSpace(s)
+			}
+		}
+		return trimmed
+	}
+
+	var payload struct {
+		Title       string           `json:"title"`
+		SubTitle    string           `json:"sub_title"`
+		Description string           `json:"description"`
+		Footer      string           `json:"footer"`
+		ButtonText  string           `json:"button_text"`
+		Buttons     []jsontext.Value `json:"buttons"`
+		Sections    []struct {
+			Title string `json:"title"`
+			Rows  []struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			} `json:"rows"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return ""
+	}
+
+	var parts []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || slices.Contains(parts, s) {
+			return
+		}
+		parts = append(parts, s)
+	}
+	add(payload.Title)
+	add(payload.SubTitle)
+	add(payload.Description)
+	add(payload.Footer)
+	add(payload.ButtonText)
+	for _, rawBtn := range payload.Buttons {
+		var label string
+		if err := json.Unmarshal(rawBtn, &label); err == nil {
+			add(label)
+			continue
+		}
+		var btn struct {
+			DisplayText string `json:"display_text"`
+			Text        string `json:"text"`
+			Title       string `json:"title"`
+			Name        string `json:"name"`
+		}
+		if err := json.Unmarshal(rawBtn, &btn); err != nil {
+			continue
+		}
+		add(btn.DisplayText)
+		add(btn.Text)
+		add(btn.Title)
+		if btn.DisplayText == "" && btn.Text == "" && btn.Title == "" {
+			add(btn.Name)
+		}
+	}
+	for _, sec := range payload.Sections {
+		add(sec.Title)
+		for _, r := range sec.Rows {
+			add(r.Title)
+			add(r.Description)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// fetchVCards returns formatted contact card text from message_vcard for a
+// batch of message row IDs.
+func fetchVCards(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	if len(messageRowIDs) == 0 ||
+		!hasColumn(ctx, db, "message_vcard", "message_row_id") ||
+		!hasColumn(ctx, db, "message_vcard", "vcard") {
+		return result, nil
+	}
+
+	orderCol := "rowid"
+	if hasColumn(ctx, db, "message_vcard", "_id") {
+		orderCol = "_id"
+	}
+
+	partsByMsg := make(map[int64][]string)
+	addPart := func(rowID int64, raw string) {
+		formatted := formatVCardContacts(raw)
+		if formatted == "" || slices.Contains(partsByMsg[rowID], formatted) {
+			return
+		}
+		partsByMsg[rowID] = append(partsByMsg[rowID], formatted)
+	}
+
+	const chunkSize = 500
+	for i := 0; i < len(messageRowIDs); i += chunkSize {
+		chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
+		placeholders, args := sqlInPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT message_row_id, vcard
+			FROM message_vcard
+			WHERE message_row_id IN (%s)
+			ORDER BY %s ASC
+		`, placeholders, orderCol)
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			if isTableNotFound(err) {
+				return result, nil
+			}
+			return nil, fmt.Errorf("fetch vcards: %w", err)
+		}
+		if err := scanSingleTextChunk(rows, "vcard", addPart); err != nil {
+			return nil, err
+		}
+	}
+
+	for rowID, parts := range partsByMsg {
+		result[rowID] = strings.Join(parts, "\n\n")
+	}
+	return result, nil
+}
+
+// formatVCardContacts parses one or more vCard blocks using the repository's
+// vCard decoder (handling quoted-printable soft line breaks, charsets, and
+// folding) into readable lines containing name, phones, and emails.
+func formatVCardContacts(raw string) string {
+	contacts, err := vcard.ParseReaderWithOptions(strings.NewReader(raw), vcard.ParseFileOptions{
+		NormalizePhone: strings.TrimSpace,
+	})
+	if err != nil {
+		return ""
+	}
+
+	var formatted []string
+	for _, c := range contacts {
+		var lines []string
+		if c.FullName != "" {
+			lines = append(lines, "Contact: "+c.FullName)
+		} else if len(c.Phones) > 0 || len(c.Emails) > 0 {
+			lines = append(lines, "Contact")
+		}
+		for _, phone := range c.Phones {
+			line := "Phone: " + phone
+			if !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
+		}
+		for _, email := range c.Emails {
+			line := "Email: " + email
+			if !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 0 {
+			formatted = append(formatted, strings.Join(lines, "\n"))
+		}
+	}
+	return strings.Join(formatted, "\n\n")
+}
+
+// fetchLocations returns formatted location text from message_location for a
+// batch of message row IDs.
+func fetchLocations(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	if len(messageRowIDs) == 0 || !hasColumn(ctx, db, "message_location", "message_row_id") {
+		return result, nil
+	}
+
+	colOrNull := func(col string) string {
+		if hasColumn(ctx, db, "message_location", col) {
+			return col
+		}
+		return "NULL"
+	}
+
+	latExpr := colOrNull("latitude")
+	lonExpr := colOrNull("longitude")
+	nameExpr := colOrNull("place_name")
+	addrExpr := colOrNull("place_address")
+	urlExpr := colOrNull("url")
+	finalLatExpr := colOrNull("live_location_final_latitude")
+	finalLonExpr := colOrNull("live_location_final_longitude")
+
+	const chunkSize = 500
+	for i := 0; i < len(messageRowIDs); i += chunkSize {
+		chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
+		placeholders, args := sqlInPlaceholders(chunk)
+		query := fmt.Sprintf(`
+			SELECT message_row_id, %s, %s, %s, %s, %s, %s, %s
+			FROM message_location
+			WHERE message_row_id IN (%s)
+		`, latExpr, lonExpr, nameExpr, addrExpr, urlExpr, finalLatExpr, finalLonExpr, placeholders)
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			if isTableNotFound(err) {
+				return result, nil
+			}
+			return nil, fmt.Errorf("fetch locations: %w", err)
+		}
+		if err := scanLocationChunk(rows, result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func scanLocationChunk(rows *sql.Rows, result map[int64]string) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rowID int64
+		var lat, lon, finalLat, finalLon sql.NullFloat64
+		var name, addr, url sql.NullString
+		if err := rows.Scan(&rowID, &lat, &lon, &name, &addr, &url, &finalLat, &finalLon); err != nil {
+			return fmt.Errorf("scan location: %w", err)
+		}
+		useLat, useLon := lat, lon
+		if (!useLat.Valid || !useLon.Valid || (useLat.Float64 == 0 && useLon.Float64 == 0)) &&
+			finalLat.Valid && finalLon.Valid && (finalLat.Float64 != 0 || finalLon.Float64 != 0) {
+			useLat, useLon = finalLat, finalLon
+		}
+		if formatted := formatLocationText(name.String, addr.String, url.String, useLat, useLon); formatted != "" {
+			result[rowID] = formatted
+		}
+	}
+	return rows.Err()
+}
+
+func formatLocationText(name, addr, url string, lat, lon sql.NullFloat64) string {
+	name = strings.TrimSpace(name)
+	addr = strings.TrimSpace(addr)
+	url = strings.TrimSpace(url)
+	hasCoords := lat.Valid && lon.Valid && (lat.Float64 != 0 || lon.Float64 != 0)
+
+	var lines []string
+	if name != "" {
+		lines = append(lines, "Location: "+name)
+	} else if addr != "" || hasCoords || url != "" {
+		lines = append(lines, "Location")
+	}
+	if addr != "" && addr != name {
+		lines = append(lines, addr)
+	}
+	if hasCoords {
+		lines = append(lines, fmt.Sprintf("%.6f, %.6f", lat.Float64, lon.Float64))
+	}
+	if url != "" {
+		lines = append(lines, url)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func sqlInPlaceholders(ids []int64) (string, []any) {
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	return strings.Join(placeholders, ","), args
+}
+
+func scanSingleTextChunk(rows *sql.Rows, kind string, addPart func(int64, string)) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var rowID int64
+		var text sql.NullString
+		if err := rows.Scan(&rowID, &text); err != nil {
+			return fmt.Errorf("scan %s: %w", kind, err)
+		}
+		if text.Valid {
+			addPart(rowID, text.String)
+		}
+	}
+	return rows.Err()
 }
 
 // fetchReactions returns reactions for a batch of message row IDs.

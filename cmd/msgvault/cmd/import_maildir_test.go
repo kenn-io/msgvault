@@ -1,40 +1,44 @@
 package cmd
 
 import (
-	"io"
+	"context"
 	"os"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestImportMaildirCommandArchivesMail(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	dataDir := t.TempDir()
-	testCfg := lifecycleTestConfig(dataDir)
-	testCtx := withStoreResolverConfig(t, testCfg)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	root := filepath.Join(dataDir, "mail")
+func writeMaildir(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
 	for _, dir := range []string{"new", "cur", "tmp"} {
-		require.NoError(os.MkdirAll(filepath.Join(root, dir), 0700))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0700))
 	}
-	require.NoError(os.WriteFile(filepath.Join(root, "new", "one"), []byte("From: alice@example.com\r\nSubject: Maildir CLI\r\n\r\nbody"), 0600))
-	command := newImportMaildirCommand()
-	command.SetContext(testCtx)
-	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
-	command.SetArgs([]string{root, "--identifier", "alice@example.com"})
-	require.NoError(command.Execute())
-	st, err := store.Open(testCfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	var subject, sourceType string
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT m.subject,s.source_type FROM messages m JOIN sources s ON s.id=m.source_id`).Scan(&subject, &sourceType))
-	assert.Equal("Maildir CLI", subject)
-	assert.Equal("maildir", sourceType)
+	testutil.WriteFile(t, root, "new/one", []byte("From: alice@example.com\r\nSubject: Maildir CLI\r\n\r\nbody"))
+	return root
+}
+
+func TestImportMaildirCommandArchivesMail(t *testing.T) {
+	f := newDaemonImportFixture(t)
+	_, stderr, err := f.run(t.Context(), "import-maildir", "--identifier=alice@example.com", writeMaildir(t))
+	require.NoError(t, err, stderr)
+	f.source(t, "maildir", "alice@example.com")
+	assert.Equal(t, 1, f.count(t, "messages WHERE subject = 'Maildir CLI'"))
+}
+
+// Ctrl-C can land while the importer commits the finished sync. The import
+// itself succeeded, so the default identity must still be recorded before the
+// legacy identity migration runs.
+func TestImportMaildirCancelDuringFinalSyncCommitRecordsDefaultIdentity(t *testing.T) {
+	f := newDaemonImportFixture(t)
+	_, _, canceled, err := f.runCanceled(t, func(_, data string) bool {
+		return strings.Contains(data, "sql tx commit") && f.count(t, "sync_runs WHERE status = 'completed'") > 0
+	}, "import-maildir", "--identifier=alice@example.com", writeMaildir(t))
+	require.True(t, canceled, "the cancel must land after the sync completes")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, f.count(t, "account_identities WHERE address = 'alice@example.com'"))
 }

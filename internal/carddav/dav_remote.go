@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -13,7 +12,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/netguard"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 )
 
 // davRemote is the CardDAV Remote. Google uses it with google set, because
@@ -58,19 +58,19 @@ func (r *davRemote) Limits() (time.Duration, int64) {
 }
 
 func (r *davRemote) Pull(
-	ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget,
-) (store.CardDAVSyncPlan, error) {
+	ctx context.Context, book carddavrecord.AddressBook, token string, budget *Budget,
+) (carddavrecord.SyncPlan, error) {
 	collection := davCollection{
 		URL: book.CanonicalURL, SupportsSync: book.SupportsSyncCollection, SupportsMultiget: book.SupportsMultiget,
 	}
 	plan, err := r.pullMembers(ctx, collection, token, budget)
 	if err != nil {
-		return store.CardDAVSyncPlan{}, err
+		return carddavrecord.SyncPlan{}, err
 	}
-	resources := make([]store.CardDAVRemoteResource, 0, len(plan.Members))
+	resources := make([]carddavrecord.RemoteResource, 0, len(plan.Members))
 	var skipped []string
 	for _, member := range plan.Members {
-		var resource store.CardDAVRemoteResource
+		var resource carddavrecord.RemoteResource
 		err := member.Err
 		if err == nil {
 			resource, err = parseRemoteResource(member.Href, member.ETag, member.Body)
@@ -85,13 +85,13 @@ func (r *davRemote) Pull(
 		}
 		if err != nil {
 			// Someone else can write this card. It must not stop the others.
-			slog.WarnContext(ctx, "skip unreadable CardDAV contact", "href", member.Href, "error", err)
+			sqltrace.FromContext(ctx).Logger.WarnContext(ctx, "skip unreadable CardDAV contact", "href", member.Href, "error", err)
 			skipped = append(skipped, member.Href)
 			continue
 		}
 		resources = append(resources, resource)
 	}
-	return store.CardDAVSyncPlan{
+	return carddavrecord.SyncPlan{
 		ReplaceAll: plan.ReplaceAll, NextSyncToken: plan.NextSyncToken,
 		Upserts: resources, RemovedHrefs: plan.RemovedHrefs, SkippedHrefs: skipped,
 	}, nil
@@ -330,13 +330,13 @@ func (r *davRemote) fetchCollectionSyncToken(
 		if SameCollectionURL(resolved, collection) {
 			token := mergeSuccessfulProperties(davResponse.PropStats).SyncToken
 			if token == "" {
-				slog.WarnContext(ctx, r.kind().name+" collection reported no sync token; every sync will enumerate the collection",
+				sqltrace.FromContext(ctx).Logger.WarnContext(ctx, r.kind().name+" collection reported no sync token; every sync will enumerate the collection",
 					"collection", collection.String())
 			}
 			return token, nil
 		}
 	}
-	slog.WarnContext(ctx, r.kind().name+" collection omitted its own response; every sync will enumerate the collection",
+	sqltrace.FromContext(ctx).Logger.WarnContext(ctx, r.kind().name+" collection omitted its own response; every sync will enumerate the collection",
 		"collection", collection.String())
 	return "", nil
 }
@@ -776,10 +776,10 @@ func (r *davRemote) CreateHref(collectionURL, uid string) (string, error) {
 	return canonicalDAVURLIdentity(&child), nil
 }
 
-func (r *davRemote) Get(ctx context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
+func (r *davRemote) Get(ctx context.Context, href string) (carddavrecord.RemoteResource, bool, error) {
 	target, err := url.Parse(href)
 	if err != nil || !validHTTPURL(target) || !netguard.SameOrigin(r.client.origin, target) {
-		return store.CardDAVRemoteResource{}, false, ErrUnsafeTarget
+		return carddavrecord.RemoteResource{}, false, ErrUnsafeTarget
 	}
 	href = canonicalDAVURLIdentity(target)
 	// An absent card is not an error, so the gate must see the status first.
@@ -790,14 +790,14 @@ func (r *davRemote) Get(ctx context.Context, href string) (store.CardDAVRemoteRe
 		return err
 	})
 	if isAbsentStatus(err) {
-		return store.CardDAVRemoteResource{Href: href}, true, nil
+		return carddavrecord.RemoteResource{Href: href}, true, nil
 	}
 	if err != nil {
-		return store.CardDAVRemoteResource{}, false, err
+		return carddavrecord.RemoteResource{}, false, err
 	}
 	etag := strings.TrimSpace(response.Header.Get("ETag"))
 	if etag == "" || len(response.Body) == 0 {
-		return store.CardDAVRemoteResource{}, false, ErrIncompleteMultiget
+		return carddavrecord.RemoteResource{}, false, ErrIncompleteMultiget
 	}
 	remote, err := parseRemoteResource(href, etag, response.Body)
 	return remote, false, err

@@ -2,8 +2,6 @@ package profilecmd
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"strconv"
@@ -25,11 +23,11 @@ type TierStore interface {
 type TierRuntime struct {
 	Runtime
 
-	Options            func(context.Context) (store.PersonTierOptions, error)
-	OpenStore          func(context.Context) (TierStore, func(), error)
-	IsDaemonSubprocess func() bool
-	CommandArgs        func(*cobra.Command, []string) ([]string, error)
-	Proxy              func(*cobra.Command, []string) error
+	Options     func(context.Context) (store.PersonTierOptions, error)
+	OpenStore   func(context.Context) (TierStore, func(), error)
+	InDaemon    func(context.Context) bool
+	CommandArgs func(*cobra.Command, []string) ([]string, error)
+	Proxy       func(*cobra.Command, []string) error
 }
 
 func (r TierRuntime) Tiers() *cobra.Command {
@@ -39,7 +37,6 @@ func (r TierRuntime) Tiers() *cobra.Command {
 }
 
 func (r TierRuntime) tiersPreview() *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "preview",
 		Short: "List saved people in tier 1 or 2",
@@ -51,72 +48,79 @@ thresholds come from [people.tiers]. Counts follow the timezone and direct
 limit the activity projection was built under. Nothing is written; pass the
 IDs you choose to "person track", which accepts several.`,
 		Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, args []string) error {
-			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
-				preview, err := st.PreviewPersonTiersContext(command.Context(), options)
-				if err != nil {
-					return err
-				}
-				writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
-				if jsonOutput {
-					return writeTierJSON(command.OutOrStdout(), preview)
-				}
-				return writePersonTiersPreview(command.OutOrStdout(), preview)
-			})
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, _ []string) (*store.PersonTierPreview, error) {
+		st, options, cleanup, err := r.openTiers(command.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		preview, err := st.PreviewPersonTiersContext(command.Context(), options)
+		if err != nil {
+			return nil, err
+		}
+		writePersonTiersWarning(command.ErrOrStderr(), preview.Readiness)
+		return preview, nil
+	}, clioutput.WriteIndentedJSON, writePersonTiersPreview)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, r.forwardToDaemon)
 	return command
 }
 
 func (r TierRuntime) tiersExplain() *cobra.Command {
-	var jsonOutput bool
 	command := &cobra.Command{
 		Use:   "explain <person-id>",
 		Short: "Show every count behind one person's tier",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, args []string) error {
-			personID, err := r.PositiveID(command, args[0], personValue)
-			if err != nil {
-				return err
-			}
-			return r.runPersonTiers(command, args, func(st TierStore, options store.PersonTierOptions) error {
-				explanation, err := st.ExplainPersonTierContext(command.Context(), personID, options)
-				if err != nil {
-					return err
-				}
-				writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
-				if jsonOutput {
-					return writeTierJSON(command.OutOrStdout(), explanation)
-				}
-				return writePersonTierExplanation(command.OutOrStdout(), explanation)
-			})
-		},
 	}
-	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	clioutput.BindResult(command, func(command *cobra.Command, args []string) (*store.PersonTierExplanation, error) {
+		personID, err := r.PositiveID(command, args[0], personValue)
+		if err != nil {
+			return nil, err
+		}
+		st, options, cleanup, err := r.openTiers(command.Context())
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		explanation, err := st.ExplainPersonTierContext(command.Context(), personID, options)
+		if err != nil {
+			return nil, err
+		}
+		writePersonTiersWarning(command.ErrOrStderr(), explanation.Readiness)
+		return explanation, nil
+	}, clioutput.WriteIndentedJSON, writePersonTierExplanation)
+	command.Flags().Lookup(flagJSON).Usage = "Output structured JSON"
+	clioutput.RunFirst(command, func(command *cobra.Command, args []string) (bool, error) {
+		// Reject a bad ID before contacting the daemon.
+		if _, err := r.PositiveID(command, args[0], personValue); err != nil {
+			return false, err
+		}
+		return r.forwardToDaemon(command, args)
+	})
 	return command
 }
 
-// runPersonTiers sends the command to the daemon from the CLI. In the daemon
-// it opens the store and runs the subcommand against it.
-func (r TierRuntime) runPersonTiers(command *cobra.Command, args []string, run func(TierStore, store.PersonTierOptions) error) error {
-	if !r.IsDaemonSubprocess() {
-		runArgs, err := r.CommandArgs(command, args)
-		if err != nil {
-			return err
-		}
-		return r.Proxy(command, runArgs)
+// forwardToDaemon sends the command to the daemon from the CLI. In the daemon
+// it does nothing, so the command runs there.
+func (r TierRuntime) forwardToDaemon(command *cobra.Command, args []string) (bool, error) {
+	if r.InDaemon(command.Context()) {
+		return false, nil
 	}
-	options, err := r.Options(command.Context())
+	runArgs, err := r.CommandArgs(command, args)
 	if err != nil {
-		return err
+		return false, err
 	}
-	st, cleanup, err := r.OpenStore(command.Context())
+	return true, r.Proxy(command, runArgs)
+}
+
+func (r TierRuntime) openTiers(ctx context.Context) (TierStore, store.PersonTierOptions, func(), error) {
+	options, err := r.Options(ctx)
 	if err != nil {
-		return err
+		return nil, options, nil, err
 	}
-	defer cleanup()
-	return run(st, options)
+	st, cleanup, err := r.OpenStore(ctx)
+	return st, options, cleanup, err
 }
 
 func writePersonTiersWarning(w io.Writer, readiness store.PersonTierReadiness) {
@@ -168,9 +172,4 @@ func writePersonTierExplanation(w io.Writer, e *store.PersonTierExplanation) err
 		return fmt.Errorf("write person tier thresholds: %w", err)
 	}
 	return nil
-}
-
-func writeTierJSON(w io.Writer, value any) error {
-	enc := jsontext.NewEncoder(w, jsontext.WithIndentPrefix(""), jsontext.WithIndent("  "))
-	return json.MarshalEncode(enc, value, json.Deterministic(true))
 }

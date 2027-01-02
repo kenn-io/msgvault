@@ -37,11 +37,11 @@ func authorizeMSCalendar(cmd *cobra.Command, email string) error {
 		return err
 	}
 	mgr := newGraphCalendarManager(state)
-	if calAddHeadless {
+	if invocationBoolFlag(cmd.Flags(), "headless") {
 		mgr.UseDeviceCode()
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Authorizing %s with Microsoft...\n", email)
-	if err := mgr.Authorize(cmd.Context(), email); err != nil {
+	if err := mgr.AuthorizeWithOutput(cmd.Context(), email, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
 		return fmt.Errorf("authorization failed: %w", err)
 	}
 	return nil
@@ -59,7 +59,7 @@ func rejectMSCalendarAddFlags(cmd *cobra.Command) error {
 }
 
 // preflightAddCalendarMicrosoft signs in from the frontend CLI, so the daemon
-// subprocess never waits on a browser. See preflightAddO365Authorize.
+// daemon never waits on a browser. See preflightAddO365Authorize.
 func preflightAddCalendarMicrosoft(cmd *cobra.Command, email string) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -97,11 +97,7 @@ func runAddCalendarMicrosoftLocal(cmd *cobra.Command, email string) error {
 			return err
 		}
 	}
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
+	st := sourceRequestFrom(cmd).env.Store
 	client, err := newMSCalendarClient(cmd.Context(), email, state)
 	if err != nil {
 		return err
@@ -138,8 +134,8 @@ func rejectMSCalendarSyncFlags(cmd *cobra.Command) error {
 	return nil
 }
 
-func hasMSCalendarSources(st *store.Store, email string) (bool, error) {
-	srcs, err := st.GetSourcesByTypeAndAccount(mscalendar.SourceType, email)
+func hasMSCalendarSources(ctx context.Context, st *store.Store, email string) (bool, error) {
+	srcs, err := st.GetSourcesByTypeAndAccountContext(ctx, mscalendar.SourceType, email)
 	if err != nil {
 		return false, fmt.Errorf("load Microsoft calendar sources for %s: %w", email, err)
 	}

@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/internal/testutil/carddavfixture"
 )
 
@@ -20,7 +22,7 @@ func TestConflictOwnedCreateRetryUsesCapturedApprovalScope(t *testing.T) {
 			// Approve the current tombstone artifact explicitly before preparing create.
 			plan := carddavfixture.ConflictApprovalPlan(t, st, c.ID)
 			require.NoError(st.ApproveCardDAVConflictLocalContext(t.Context(), plan))
-			c, err = st.GetCardDAVConflictContext(t.Context(), c.ID)
+			c, err = carddavrepo.New(st.Core()).GetConflict(t.Context(), c.ID)
 			require.NoError(err)
 			pending, err := st.PrepareCardDAVConflictLocalContext(t.Context(), store.CardDAVConflictLocalPlan{ConflictID: c.ID, ExpectedMappingRevision: c.MappingRevision, RemoteTombstone: true, OutgoingSemanticHash: "approved"})
 			require.NoError(err)
@@ -46,7 +48,7 @@ func TestConflictOwnedCreateRetryUsesCapturedApprovalScope(t *testing.T) {
 			case "generation", "book":
 				require.ErrorIs(err, store.ErrCardDAVReviewStale)
 			case "body":
-				require.ErrorIs(err, store.ErrCardDAVStalePlan)
+				require.ErrorIs(err, carddavrecord.ErrStalePlan)
 			}
 		})
 	}
@@ -64,8 +66,8 @@ func TestConflictOwnedReprepareRejectsOldCanonicalResult(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(first.OutgoingBody, second.OutgoingBody)
 	assert.Greater(second.MutationRevision, first.MutationRevision)
-	remote := store.CardDAVRemoteResource{Href: first.Href, RemoteUID: "standalone", RemoteETag: `"canonical"`, RemoteBody: first.OutgoingBody, SemanticHash: first.OutgoingSemanticHash}
-	require.ErrorIs(st.CommitCardDAVConflictLocalIntentContext(t.Context(), store.CardDAVCanonicalMutation{Publication: *first, Remote: remote}), store.ErrCardDAVStalePlan)
+	remote := carddavrecord.RemoteResource{Href: first.Href, RemoteUID: "standalone", RemoteETag: `"canonical"`, RemoteBody: first.OutgoingBody, SemanticHash: first.OutgoingSemanticHash}
+	require.ErrorIs(st.CommitCardDAVConflictLocalIntentContext(t.Context(), store.CardDAVCanonicalMutation{Publication: *first, Remote: remote}), carddavrecord.ErrStalePlan)
 	require.NoError(st.CommitCardDAVConflictLocalIntentContext(t.Context(), store.CardDAVCanonicalMutation{Publication: *second, Remote: remote}))
 }
 
@@ -74,11 +76,11 @@ func TestConflictOwnedIntentProtectsConnectionChangeUntilRollback(t *testing.T) 
 	st, c := carddavfixture.ApprovedStandaloneConflict(t)
 	pending, err := st.PrepareCardDAVConflictLocalContext(t.Context(), store.CardDAVConflictLocalPlan{ConflictID: c.ID, ExpectedMappingRevision: c.MappingRevision, RemoteETag: c.RemoteETag, OutgoingSemanticHash: "approved"})
 	require.NoError(err)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
+	account, err := carddavrepo.New(st.Core()).GetAccountByID(t.Context(), carddavrecord.DefaultAccountID)
 	require.NoError(err)
-	require.ErrorIs(st.ValidateCardDAVConnectionChangeContext(t.Context(), account.BaseURL, account.Username, true, "default"), store.ErrCardDAVCredentialChangePending)
+	require.ErrorIs(carddavrepo.New(st.Core()).ValidateConnectionChange(t.Context(), account.BaseURL, account.Username, true, "default"), carddavrecord.ErrCredentialChangePending)
 	require.NoError(st.RollbackCardDAVConflictLocalIntentContext(t.Context(), *pending))
-	require.NoError(st.ValidateCardDAVConnectionChangeContext(t.Context(), account.BaseURL, account.Username, true, "default"))
+	require.NoError(carddavrepo.New(st.Core()).ValidateConnectionChange(t.Context(), account.BaseURL, account.Username, true, "default"))
 }
 
 func TestConflictOwnedIntentRejectsPullBeforeAdvancingSyncToken(t *testing.T) {
@@ -95,17 +97,17 @@ func TestConflictOwnedIntentRejectsPullBeforeAdvancingSyncToken(t *testing.T) {
 			capture.LocalHash = source.Snapshot.Fingerprint
 			capture.RemoteETag = `"newer"`
 			capture.RemoteTombstone = tombstone
-			plan := store.CardDAVSyncPlan{AddressBookID: source.Book.ID, ConnectionGeneration: source.ConnectionGeneration, SyncRevision: source.Book.SyncRevision, NextSyncToken: "newer-token"}
+			plan := carddavrecord.SyncPlan{AddressBookID: source.Book.ID, ConnectionGeneration: source.ConnectionGeneration, SyncRevision: source.Book.SyncRevision, NextSyncToken: "newer-token"}
 			if tombstone {
 				capture.RemoteBody, capture.RemoteETag = nil, ""
 				plan.RemovedHrefs = []string{capture.Href}
 			} else {
-				plan.Upserts = []store.CardDAVRemoteResource{{Href: capture.Href, RemoteUID: source.Resource.RemoteUID, RemoteETag: capture.RemoteETag, RemoteBody: capture.RemoteBody, SemanticHash: "newer"}}
+				plan.Upserts = []carddavrecord.RemoteResource{{Href: capture.Href, RemoteUID: source.Resource.RemoteUID, RemoteETag: capture.RemoteETag, RemoteBody: capture.RemoteBody, SemanticHash: "newer"}}
 			}
-			plan.Conflicts = []store.CardDAVConflictCapture{capture}
+			plan.Conflicts = []carddavrecord.ConflictCapture{capture}
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), plan)
-			require.ErrorIs(err, store.ErrCardDAVPublicationPending)
-			books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+			require.ErrorIs(err, carddavrecord.ErrPublicationPending)
+			books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 			require.NoError(err)
 			assert.Equal(source.Book.SyncToken, books[0].SyncToken)
 			assert.Equal(source.Book.SyncRevision, books[0].SyncRevision)
@@ -114,7 +116,7 @@ func TestConflictOwnedIntentRejectsPullBeforeAdvancingSyncToken(t *testing.T) {
 			plan.Conflicts[0].ExpectedMappingRevision = pending.PreviousMappingRevision
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), plan)
 			require.NoError(err)
-			updated, err := st.GetCardDAVConflictContext(t.Context(), c.ID)
+			updated, err := carddavrepo.New(st.Core()).GetConflict(t.Context(), c.ID)
 			require.NoError(err)
 			assert.Equal(capture.RemoteBody, updated.RemoteBody)
 			assert.Equal(tombstone, updated.RemoteTombstone)

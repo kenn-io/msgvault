@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "faker>=28.0",
+#     "faker==40.69.0",
 # ]
 # ///
 """Generate a synthetic msgvault SQLite database for TUI demos.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from faker import Faker
 
-fake = Faker()
+fake = Faker("en_US")
 Faker.seed(42)
 random.seed(42)
 
@@ -76,6 +76,7 @@ ATTACHMENT_TYPES = [
 
 DATE_START = datetime.datetime(2022, 1, 1, tzinfo=datetime.timezone.utc)
 DATE_END = datetime.datetime(2024, 12, 31, tzinfo=datetime.timezone.utc)
+DEMO_NOW = "2024-12-31 23:59:59"
 TARGET_MESSAGES = 10000
 
 
@@ -115,8 +116,8 @@ def get_or_create_participant(conn: sqlite3.Connection, email: str, name: str | 
     else:
         domain = email.split("@")[1] if "@" in email else ""
         conn.execute(
-            "INSERT INTO participants (email_address, display_name, domain) VALUES (?, ?, ?)",
-            (email, name or fake.name(), domain),
+            "INSERT INTO participants (email_address, display_name, domain, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (email, name or fake.name(), domain, DEMO_NOW, DEMO_NOW),
         )
         pid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.execute(
@@ -295,10 +296,10 @@ def create_demo_thread(
     conv_id_str = "thread_demo_infra"
     conn.execute(
         "INSERT INTO conversations (source_id, source_conversation_id, conversation_type, "
-        "title, message_count, last_message_at) VALUES (?, ?, 'email_thread', ?, ?, ?)",
+        "title, message_count, last_message_at, created_at, updated_at) VALUES (?, ?, 'email_thread', ?, ?, ?, ?, ?)",
         (source_id, conv_id_str, "Re: Q3 Infrastructure Migration Plan",
          len(DEMO_THREAD_MESSAGES),
-         DEMO_THREAD_MESSAGES[-1]["date"].isoformat()),
+         DEMO_THREAD_MESSAGES[-1]["date"].isoformat(), DEMO_NOW, DEMO_NOW),
     )
     conv_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
@@ -322,11 +323,11 @@ def create_demo_thread(
         conn.execute(
             "INSERT INTO messages (conversation_id, source_id, source_message_id, message_type, "
             "sent_at, internal_date, sender_id, is_from_me, subject, snippet, "
-            "reply_to_message_id, thread_position, size_estimate, has_attachments, attachment_count) "
-            "VALUES (?, ?, ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            "reply_to_message_id, thread_position, size_estimate, has_attachments, attachment_count, archived_at) "
+            "VALUES (?, ?, ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)",
             (conv_id, source_id, source_msg_id, sent_at, sent_at,
              sender_id, int(is_from_me), msg["subject"], msg["body"][:100],
-             prev_msg_id, pos, len(msg["body"])),
+             prev_msg_id, pos, len(msg["body"]), DEMO_NOW),
         )
         msg_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         prev_msg_id = msg_id
@@ -375,9 +376,9 @@ def populate(conn: sqlite3.Connection) -> None:
     account_participant_ids = []
     for acct in ACCOUNTS:
         conn.execute(
-            "INSERT INTO sources (source_type, identifier, display_name, sync_cursor, last_sync_at) "
-            "VALUES ('gmail', ?, ?, '12345', datetime('now'))",
-            (acct["email"], acct["name"]),
+            "INSERT INTO sources (source_type, identifier, display_name, sync_cursor, last_sync_at, created_at, updated_at) "
+            "VALUES ('gmail', ?, ?, '12345', ?, ?, ?)",
+            (acct["email"], acct["name"], DEMO_NOW, DEMO_NOW, DEMO_NOW),
         )
         sid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         source_ids.append(sid)
@@ -412,9 +413,9 @@ def populate(conn: sqlite3.Connection) -> None:
         if random.random() < 0.7 or conv_counter == 0:
             conv_counter += 1
             conn.execute(
-                "INSERT INTO conversations (source_id, source_conversation_id, conversation_type, message_count, last_message_at) "
-                "VALUES (?, ?, 'email_thread', 1, ?)",
-                (sid, f"thread_{conv_counter:05d}", sent_at.isoformat()),
+                "INSERT INTO conversations (source_id, source_conversation_id, conversation_type, message_count, last_message_at, created_at, updated_at) "
+                "VALUES (?, ?, 'email_thread', 1, ?, ?, ?)",
+                (sid, f"thread_{conv_counter:05d}", sent_at.isoformat(), DEMO_NOW, DEMO_NOW),
             )
             conv_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         else:
@@ -441,10 +442,10 @@ def populate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "INSERT INTO messages (conversation_id, source_id, source_message_id, message_type, "
             "sent_at, internal_date, sender_id, is_from_me, subject, snippet, "
-            "size_estimate, has_attachments, attachment_count) "
-            "VALUES (?, ?, ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "size_estimate, has_attachments, attachment_count, archived_at) "
+            "VALUES (?, ?, ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (conv_id, sid, f"msg_{i:06d}", sent_at.isoformat(), sent_at.isoformat(),
-             sender_id, int(is_sent), subject, snippet, size, int(has_attach), num_attach),
+             sender_id, int(is_sent), subject, snippet, size, int(has_attach), num_attach, DEMO_NOW),
         )
         msg_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
@@ -508,9 +509,9 @@ def populate(conn: sqlite3.Connection) -> None:
                 chash = hashlib.sha256(f"{msg_id}_{fname}_{random.random()}".encode()).hexdigest()
                 spath = f"{chash[:2]}/{chash}"
                 conn.execute(
-                    "INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (msg_id, fname, mtype, asize, chash, spath),
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (msg_id, fname, mtype, asize, chash, spath, DEMO_NOW),
                 )
 
     # --- Curated email thread for screenshot demos ---

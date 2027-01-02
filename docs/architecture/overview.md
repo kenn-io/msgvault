@@ -108,13 +108,13 @@ reported separately so clients can reconcile a partial failure.
 
 | Component | Owns | Main source locations |
 |---|---|---|
-| Daemon and scheduler | Database lifecycle, request routing, mutation coordination, scheduled jobs, and operation history | `cmd/msgvault/cmd/serve*`, `internal/api`, `internal/scheduler`, `internal/operations` |
+| Daemon and scheduler | Database lifecycle, request routing, mutation coordination, scheduled jobs, and operation history | `cmd/msgvault/cmd/serve*`, `internal/api`, `internal/scheduler`, `internal/operations`, `internal/store/operationlog` |
 | Clients | Interaction, output formatting, and requests to the selected daemon | `web`, `internal/tui`, `internal/mcp`, `internal/daemonclient`, `cmd/msgvault/cmd` |
 | Ingestion | Source authorization, provider mapping, imports, checkpoints, and retry behavior | Provider packages in `internal/`, `internal/importer`, `internal/meetingarchive` |
 | Store | Archive schema, transactions, messages, provenance, profiles, and durable job state | `internal/store`, `internal/sqldialect` |
 | Attachment storage | Shared bytes, streaming reads, media policies, and packed/loose layouts | `internal/attachmentstore`, `internal/attachmentpolicy`, shared pack engine |
 | Search and analytics | Search parsing, query engines, caches, vector generations, and Docbank document search | `internal/search`, `internal/query`, `internal/vector`, `internal/docbankmedia` |
-| People | Observed identity links, curated facts, profiles, activity, consented maintenance, and contact sync | `internal/identityindex`, `internal/personfacts`, `internal/activity`, `internal/peoplesweep`, `internal/personenrichment`, `internal/carddav` |
+| People | Observed identity links, curated facts, profiles, activity, consented maintenance, and contact sync | `internal/identityindex`, `internal/personfacts`, `internal/activity`, `internal/peoplesweep`, `internal/personenrichment`, `internal/carddav`, `internal/store/activityrepo`, `internal/store/carddavrepo` |
 | Preservation and removal | Backups, duplicate handling, deletion manifests, and explicit execution | `internal/backupapp`, `internal/dedup`, `internal/deletion` |
 
 ## Rules that matter across components

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,17 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonanalytics"
 	"go.kenn.io/msgvault/internal/importer"
-	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 )
@@ -84,10 +80,8 @@ func newRootCommand() *cobra.Command {
 				if inv.options.homeDir != "" {
 					return withHint(usageErr(cmd, errors.New("--home is not allowed in agent-delegated mode")), "remove --home; delegated mode does not read local archive storage")
 				}
-				inv.cfg = &config.Config{}
-				inv.logger = slog.New(slog.DiscardHandler)
 				cmd.SilenceUsage = true
-				return nil
+				return inv.start(cmd)
 			}
 
 			// Skip config loading (and therefore logging setup) for
@@ -97,112 +91,9 @@ func newRootCommand() *cobra.Command {
 				return nil
 			}
 
-			// Load config first; logging options live under [log].
-			var err error
-			load := config.LoadClientWithOverrides
-			if requiresStrictConfig(cmd) {
-				load = config.LoadWithOverrides
-			}
-			inv.cfg, err = load(inv.options.cfgFile, inv.options.homeDir, serveRuntimeOverrides(cmd))
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			if inv.options.remoteName != "" {
-				if inv.options.useLocal {
-					return withHint(usageErr(cmd, errors.New("--local and --remote are incompatible")), "drop --local to use the named remote, or drop --remote to use the local daemon")
-				}
-				if err := inv.cfg.SelectRemote(inv.options.remoteName); err != nil {
-					return err
-				}
-			}
-			if err := inv.cfg.EnsureHomeDir(); err != nil {
-				return fmt.Errorf(
-					"create data directory %s: %w",
-					inv.cfg.HomeDir, err,
-				)
-			}
-
-			// Resolve logging options. CLI flags override config;
-			// --verbose forces debug level regardless of other
-			// settings.
-			var levelOverride *slog.Level
-			if inv.options.verbose {
-				lv := slog.LevelDebug
-				levelOverride = &lv
-			}
-			levelString := inv.options.logLevel
-			if levelString == "" {
-				levelString = inv.cfg.Log.Level
-			}
-			if err := logging.ValidateLevel(levelString); err != nil {
-				if inv.options.logLevel != "" {
-					return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
-				}
+			if err := inv.start(cmd); err != nil {
 				return err
 			}
-			logsDir := inv.cfg.LogsDir()
-			// File logging is opt-in: requires [log].enabled,
-			// [log].dir, or --log-file. --no-log-file overrides.
-			fileDisabled := inv.options.noLogFile || (inv.options.logFile == "" && !inv.cfg.Log.Enabled && inv.cfg.Log.Dir == "")
-
-			// SQL tracing (--log-sql or [log].sql_trace) emits at INFO, so treat
-			// it as an implicit request for info-level logging: skip the
-			// interactive-terminal quieting below that would otherwise raise the
-			// console level to WARN and suppress the very output the user asked for.
-			sqlTrace := inv.options.logSQL || inv.cfg.Log.SQLTrace
-
-			// When the stderr fallback is the only sink and the user
-			// hasn't asked for a level, quiet routine INFO noise on an
-			// interactive terminal. The terminal check preserves INFO
-			// for the background daemon child (stderr → serve.log).
-			// The same condition means a person is reading stderr, so
-			// render records human-style (no timestamps or run_id)
-			// instead of logfmt.
-			humanConsole := false
-			if levelOverride == nil && !sqlTrace {
-				stderrIsTerminal := isatty.IsTerminal(os.Stderr.Fd()) ||
-					isatty.IsCygwinTerminal(os.Stderr.Fd())
-				if consoleLevel := logging.ResolveConsoleLevel(
-					levelString, inv.options.verbose, fileDisabled, stderrIsTerminal, isDaemonConsoleSubprocess(),
-				); consoleLevel != nil {
-					levelOverride = consoleLevel
-					humanConsole = true
-				}
-			}
-
-			// Close a previous log handler if tests re-enter
-			// PersistentPreRunE without going through ExecuteContext.
-			if inv.logResult != nil {
-				inv.logResult.Close()
-				inv.logResult = nil
-			}
-
-			inv.logResult, err = logging.BuildHandler(logging.Options{
-				LogsDir:       logsDir,
-				FilePath:      inv.options.logFile,
-				FileDisabled:  fileDisabled,
-				LevelOverride: levelOverride,
-				LevelString:   levelString,
-				HumanConsole:  humanConsole,
-			})
-			if err != nil {
-				return fmt.Errorf("build logger: %w", err)
-			}
-			inv.logger = slog.New(inv.logResult.Handler)
-			// logResult.RunID is available for any command that needs it.
-			slog.SetDefault(inv.logger)
-
-			// Configure the store's SQL logging adapter now that
-			// slog.Default is set. Flag overrides config; a zero
-			// SlowMs falls back to the built-in default (100 ms).
-			slowMs := inv.options.logSQLSlow
-			if slowMs == 0 {
-				slowMs = inv.cfg.Log.SQLSlowMs
-			}
-			sqltrace.Configure(sqltrace.Options{
-				SlowMs:    slowMs,
-				FullTrace: sqlTrace,
-			})
 
 			// Startup header: one structured line per run that
 			// captures everything you'd want to correlate later.
@@ -388,13 +279,6 @@ func sanitizeArgs(args []string) []string {
 // Installs a panic recovery and closes the log file handler on
 // return so every run ends cleanly in the log.
 func ExecuteContext(ctx context.Context) error {
-	stopPipe := isDaemonCLISubprocess() && os.Getenv(daemonCLIImportCancelEnv) == "1"
-	if stopPipe {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		go waitForDaemonImportCancellation(os.Stdin, cancel)
-	}
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
 	inv := invocationFromContext(ctx)
@@ -403,11 +287,7 @@ func ExecuteContext(ctx context.Context) error {
 		ctx = withInvocation(ctx, inv)
 	}
 	inv.rawArgs = os.Args[1:]
-	err := executeAndRestart(ctx, rootCmd)
-	if stopPipe && ctx.Err() == context.Canceled && importer.OnlyErrorsOf(err, context.Canceled) {
-		return errors.Join(err, ErrSyncInterrupted)
-	}
-	return err
+	return executeAndRestart(ctx, rootCmd)
 }
 
 // A requested restart must finish starting its replacement after shutdown cancels ctx.
@@ -438,12 +318,9 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 
 	// Recover and render before closing invocation resources.
 	defer func() {
+		// Commands with their own pre-run can also send reports.
 		inv.sends.Wait(50 * time.Millisecond)
-		if inv.logResult != nil {
-			inv.logResult.Close()
-			inv.logResult = nil
-		}
-		inv.cfg = nil
+		inv.stop(ctx)
 		clearInvocationFlags(root)
 	}()
 	var executingCommand *cobra.Command

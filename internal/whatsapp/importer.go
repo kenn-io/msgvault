@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -64,7 +65,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	}
 
 	// Create or get the WhatsApp source.
-	source, err := imp.store.GetOrCreateSource("whatsapp", opts.Phone)
+	source, err := imp.store.GetOrCreateSourceContext(ctx, "whatsapp", opts.Phone)
 	if err != nil {
 		return nil, fmt.Errorf("get or create source: %w", err)
 	}
@@ -75,7 +76,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	summary.SourceID = source.ID
 
 	// Start a sync run for tracking.
-	syncID, err := imp.store.StartSync(source.ID, "whatsapp_import")
+	syncID, err := imp.store.StartSyncContext(ctx, source.ID, "whatsapp_import")
 	if err != nil {
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
@@ -84,10 +85,13 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	imp = &scoped
 	var unknownReactions int
 	unknownChats := make(map[int64]struct{})
+	// The run record stays complete after cancellation.
+	recordCtx := context.WithoutCancel(ctx)
 	checkpoint := func() error {
-		return imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
+		return imp.store.UpdateSyncCheckpointContext(recordCtx, syncID, &store.Checkpoint{
 			MessagesProcessed: summary.MessagesProcessed,
 			MessagesAdded:     summary.MessagesAdded,
+			MessagesUpdated:   summary.MessagesUpdated,
 			ErrorsCount:       summary.Errors,
 		})
 	}
@@ -104,9 +108,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		}
 		retErr = errors.Join(retErr, checkpoint())
 		if retErr != nil {
-			_ = imp.store.FailSync(syncID, retErr.Error())
+			_ = imp.store.FailSyncContext(recordCtx, syncID, retErr.Error())
 		} else {
-			_ = imp.store.CompleteSync(syncID, "")
+			_ = imp.store.CompleteSyncContext(recordCtx, syncID, "")
 		}
 	}()
 
@@ -130,6 +134,18 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	if err != nil {
 		return nil, fmt.Errorf("fetch lid map: %w", err)
 	}
+	hasMediaCaptionCol := hasColumn(ctx, waDB, "message_media", "media_caption")
+	hasTranscriptionCol := hasColumn(ctx, waDB, "message_media", "raw_transcription_text")
+	hasTemplateTable := hasColumn(ctx, waDB, "message_template", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_template", "content_text_data") &&
+		hasColumn(ctx, waDB, "message_template_button", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_template_button", "text_data")
+	hasUITable := hasColumn(ctx, waDB, "message_ui_elements", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_ui_elements", "element_content")
+	hasVCardTable := hasColumn(ctx, waDB, "message_vcard", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_vcard", "vcard")
+	hasLocationTable := hasColumn(ctx, waDB, "message_location", "message_row_id")
+	seenMessageIDs := make(map[int64]bool)
 
 	batchSize := opts.BatchSize
 	if batchSize <= 0 {
@@ -333,9 +349,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
-			// Batch-fetch media, reactions, and quotes.
+			// Batch-fetch media, reactions, quotes, templates, UI elements, vCards, and locations.
+			var mediaFetchErr, templateFetchErr, uiFetchErr, vcardFetchErr, locationFetchErr bool
 			mediaMap, err := fetchMedia(ctx, waDB, msgRowIDs)
 			if err != nil {
+				mediaFetchErr = true
 				summary.Errors++
 				summary.failures = append(summary.failures, store.ImportError{Name: sourceConvID, Err: err})
 				imp.progress.OnError(fmt.Errorf("fetch media: %w", err))
@@ -355,6 +373,38 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				summary.Errors++
 				imp.progress.OnError(fmt.Errorf("fetch quoted messages: %w", err))
 				quotedMap = make(map[int64]waQuoted)
+			}
+
+			templateMap, err := fetchTemplates(ctx, waDB, msgRowIDs)
+			if err != nil {
+				templateFetchErr = true
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("fetch templates: %w", err))
+				templateMap = make(map[int64]string)
+			}
+
+			uiMap, err := fetchUIElements(ctx, waDB, msgRowIDs)
+			if err != nil {
+				uiFetchErr = true
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("fetch ui elements: %w", err))
+				uiMap = make(map[int64]string)
+			}
+
+			vcardMap, err := fetchVCards(ctx, waDB, msgRowIDs)
+			if err != nil {
+				vcardFetchErr = true
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("fetch vcards: %w", err))
+				vcardMap = make(map[int64]string)
+			}
+
+			locationMap, err := fetchLocations(ctx, waDB, msgRowIDs)
+			if err != nil {
+				locationFetchErr = true
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("fetch locations: %w", err))
+				locationMap = make(map[int64]string)
 			}
 
 			for _, waMsg := range messages {
@@ -409,64 +459,191 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					chatSenderIDs[senderID.Int64] = struct{}{}
 				}
 
-				// Build and upsert the message.
-				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
+				media, hasMedia := mediaMap[waMsg.RowID]
+				bodyText := composeAndroidMessageText(
+					waMsg, media, hasMedia,
+					templateMap[waMsg.RowID],
+					uiMap[waMsg.RowID],
+					vcardMap[waMsg.RowID],
+					locationMap[waMsg.RowID],
+				)
+
+				// Build the message and determine whether it already exists.
+				msg := mapMessage(waMsg, bodyText, conversationID, source.ID, senderID)
+				rawJSON, rawErr := marshalWhatsAppRaw(waMsg)
+
 				_, inOtherChat := sharedMessages[keyOf(&msg)]
 				owner, exists := stored[waMsg.KeyID]
 				reused := exists && !SameMessage(owner, &msg)
 				archived := owner
 				if reused {
 					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
-					if inOtherChat {
-						rows, err := imp.store.StoredMessagesContext(ctx, source.ID, "", []string{msg.SourceMessageID})
-						if err != nil {
-							return nil, fmt.Errorf("load stored message: %w", err)
-						}
-						archived = rows[msg.SourceMessageID]
+					rows, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", []string{msg.SourceMessageID})
+					if err != nil {
+						return nil, fmt.Errorf("load stored message: %w", err)
 					}
+					archived, exists = rows[msg.SourceMessageID]
 				}
-				// A message in two chats stays in the first one. A move would take
-				// the policy of that chat to the other one.
+				// A message appearing in two chats (distinct conversations or
+				// phone + @lid alias chats) is owned by the first chat processed.
+				// Secondary copies skip rewriting message/body/raw so replays do
+				// not oscillate, while still merging any stars, media, or
+				// reactions found only on the secondary copy.
+				secondaryCopy := exists && (seenMessageIDs[archived.ID] ||
+					(inOtherChat && archived.ConversationID != 0 && archived.ConversationID != conversationID))
+				if secondaryCopy {
+					if !reused {
+						keyIDToMsgID[waMsg.KeyID] = archived.ID
+					}
+					mergedChange := false
+					if waMsg.Starred != 0 {
+						if starredLabelID == 0 {
+							starredLabelID, err = imp.store.EnsureLabel(ctx, source.ID, "STARRED", "STARRED", "system")
+							if err != nil {
+								return nil, fmt.Errorf("ensure starred label: %w", err)
+							}
+						}
+						if labels, err := imp.store.MessageLabelIDsContext(ctx, archived.ID); err != nil {
+							summary.Errors++
+							imp.progress.OnError(fmt.Errorf("read labels for message %s: %w", waMsg.KeyID, err))
+						} else if !slices.Contains(labels, starredLabelID) {
+							if err := imp.store.LinkMessageLabel(ctx, archived.ID, starredLabelID); err != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("label starred message %s: %w", waMsg.KeyID, err))
+							} else {
+								mergedChange = true
+							}
+						}
+					}
+					// Only merge a missing or extended body/caption from a secondary
+					// copy that belongs to the same conversation (e.g. a phone/@lid
+					// alias chat), never across distinct conversations where one
+					// chat may be excluded/cold.
+					if bodyText.Valid && archived.ConversationID == conversationID {
+						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
+						extendsPrior := priorBody == "" ||
+							(bodyText.String != priorBody && (strings.HasPrefix(bodyText.String, priorBody) || strings.HasSuffix(bodyText.String, priorBody)))
+						if bodyErr == nil && extendsPrior {
+							updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
+							updatedMsg.SourceMessageID = msg.SourceMessageID
+							if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
+							} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, bodyText, sql.NullString{}); bodyUpsertErr != nil {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
+							} else {
+								if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
+									summary.Errors++
+									imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
+								}
+								mergedChange = true
+							}
+						}
+					}
+					if hasMedia {
+						mediaUpdated, _ := imp.syncAndroidMedia(ctx, archived.ID, waMsg, media, opts, false, true, summary)
+						if mediaUpdated {
+							mergedChange = true
+						}
+					}
+					if reactions, ok := reactionMap[waMsg.RowID]; ok {
+						addedRx := imp.mergeAndroidReactions(
+							ctx, archived.ID, chat, reactions, selfParticipantID, lidMap,
+							false, summary, &unknownReactions, unknownChats,
+						)
+						if addedRx > 0 {
+							mergedChange = true
+						}
+					}
+					if mergedChange {
+						summary.MessagesUpdated++
+						chatAdded++
+						totalAdded++
+					} else {
+						summary.MessagesSkipped++
+					}
+					continue
+				}
 				if inOtherChat && archived.ConversationID != 0 {
 					msg.ConversationID = archived.ConversationID
 				}
-				messageID, inserted, err := imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
-				if err != nil {
-					summary.Errors++
-					imp.progress.OnError(fmt.Errorf("upsert message %s: %w", waMsg.KeyID, err))
-					continue
-				}
 
-				// Track for reply threading.
-				if reused {
-					shared.add(waMsg.KeyID, owner, storedIdentity(messageID, &msg))
-				} else {
-					stored[waMsg.KeyID] = storedIdentity(messageID, &msg)
-					keyIDToMsgID[waMsg.KeyID] = messageID
-				}
-
-				summary.MessagesAdded++
-				chatAdded++
-				totalAdded++
-
-				// Store message body.
-				bodyText := sql.NullString{}
-				if waMsg.TextData.Valid && waMsg.TextData.String != "" {
-					bodyText = waMsg.TextData
-				}
-				// Check for media caption as additional body text.
-				if media, ok := mediaMap[waMsg.RowID]; ok {
-					if media.MediaCaption.Valid && media.MediaCaption.String != "" {
-						if bodyText.Valid && bodyText.String != "" {
-							// Append caption to body.
-							bodyText.String += "\n\n" + media.MediaCaption.String
-						} else {
-							bodyText = media.MediaCaption
+				// Never erase an existing body when the auxiliary query or schema
+				// column that could supply extra text for this message is missing
+				// and text_data itself did not change, or when another chat copy
+				// may hold the media caption.
+				if exists && !androidTextDataChanged(archived.Raw, waMsg.TextData) {
+					mediaSourceIncomplete := mediaFetchErr ||
+						inOtherChat ||
+						(hasMedia && (!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol)))
+					auxSourceIncomplete := androidAuxSourceIncomplete(
+						waMsg.MessageType, hasMedia,
+						hasTemplateTable, templateFetchErr,
+						hasUITable, uiFetchErr,
+						hasVCardTable, vcardFetchErr,
+						hasLocationTable, locationFetchErr,
+					)
+					if mediaSourceIncomplete || auxSourceIncomplete {
+						if priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID); bodyErr == nil && priorBody != "" {
+							wouldLoseText := !bodyText.Valid ||
+								(bodyText.String != priorBody && (strings.HasPrefix(priorBody, bodyText.String) || strings.HasSuffix(priorBody, bodyText.String)))
+							if wouldLoseText {
+								bodyText = sql.NullString{String: priorBody, Valid: true}
+								msg = mapMessage(waMsg, bodyText, msg.ConversationID, source.ID, senderID)
+								if reused {
+									msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+								}
+							}
 						}
 					}
 				}
-				if bodyText.Valid {
-					_ = imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{})
+
+				var messageID int64
+				var inserted bool
+				var messageChanged bool
+				var bodyChanged bool
+
+				if exists {
+					messageID = archived.ID
+					metaMatches := rawErr == nil && archived.Matches(&msg, rawJSON)
+					bodyMatches, err := imp.store.TolerantStoredMessageContentMatchesContext(ctx, messageID, bodyText)
+					if err != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("compare stored message %s: %w", waMsg.KeyID, err))
+						continue
+					}
+					bodyChanged = !bodyMatches
+					if !metaMatches || !bodyMatches {
+						var upsertErr error
+						messageID, inserted, upsertErr = imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
+						if upsertErr != nil {
+							summary.Errors++
+							imp.progress.OnError(fmt.Errorf("upsert message %s: %w", waMsg.KeyID, upsertErr))
+							continue
+						}
+						messageChanged = true
+					}
+				} else {
+					var upsertErr error
+					messageID, inserted, upsertErr = imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
+					if upsertErr != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("upsert message %s: %w", waMsg.KeyID, upsertErr))
+						continue
+					}
+					bodyChanged = true
+				}
+
+				// Store or clear message body. Clearing an emptied caption updates
+				// message_bodies and invalidates FTS before re-indexing.
+				if (inserted && bodyText.Valid) || (!inserted && bodyChanged) {
+					if err := imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{}); err != nil {
+						summary.Errors++
+						summary.failures = append(summary.failures, store.ImportError{Name: waMsg.KeyID, Err: err})
+						imp.progress.OnError(fmt.Errorf("upsert body for message %s: %w", waMsg.KeyID, err))
+						continue
+					}
 				}
 
 				// Only add STARRED: an unset starred column is not evidence the
@@ -478,58 +655,59 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							return nil, fmt.Errorf("ensure starred label: %w", err)
 						}
 					}
-					if err := imp.store.LinkMessageLabel(ctx, messageID, starredLabelID); err != nil {
-						summary.Errors++
-						imp.progress.OnError(fmt.Errorf("label starred message %s: %w", waMsg.KeyID, err))
-					}
-				}
-
-				// Store raw JSON for re-parsing.
-				rawJSON, err := json.Marshal(waMsg, json.Deterministic(true))
-				if err == nil {
-					_ = imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json")
-				}
-
-				// Handle media/attachments.
-				recount := !inserted
-				if media, ok := mediaMap[waMsg.RowID]; ok {
-					summary.AttachmentsFound++
-					write := mediaMetadata(waMsg.MessageType, media)
-					write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
-					if write.StoragePath != "" {
-						summary.MediaCopied++
-					}
-					if write.ContentHash != "" {
-						if write.StoragePath == "" && media.FileSize.Valid {
-							write.Size = media.FileSize.Int64
-						}
-						if media.MimeType.Valid {
-							write.MIMEType = media.MimeType.String
-						}
-						if media.FilePath.Valid {
-							write.Filename = filepath.Base(media.FilePath.String)
-						}
-						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
+					needStar := inserted
+					if !needStar {
+						labels, err := imp.store.MessageLabelIDsContext(ctx, messageID)
 						if err != nil {
 							summary.Errors++
-							summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
-							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
+							imp.progress.OnError(fmt.Errorf("read labels for message %s: %w", waMsg.KeyID, err))
+						} else if !slices.Contains(labels, starredLabelID) {
+							needStar = true
 						}
-						recount = !inserted && !updated
-					} else if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
+					}
+					if needStar {
+						if err := imp.store.LinkMessageLabel(ctx, messageID, starredLabelID); err != nil {
+							summary.Errors++
+							imp.progress.OnError(fmt.Errorf("label starred message %s: %w", waMsg.KeyID, err))
+						} else if !inserted {
+							messageChanged = true
+						}
+					}
+				}
+
+				// Store raw JSON for re-parsing when inserted or metadata changed.
+				if rawErr == nil && (inserted || messageChanged) {
+					if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json"); err != nil {
 						summary.Errors++
-						imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
+						summary.failures = append(summary.failures, store.ImportError{Name: waMsg.KeyID, Err: err})
+						imp.progress.OnError(fmt.Errorf("upsert raw for message %s: %w", waMsg.KeyID, err))
+					}
+				}
+
+				// Handle media/attachments. Even when the media file is missing or
+				// --media-dir is omitted, archive the attachment metadata without
+				// overwriting a previously stored file.
+				recount := !inserted
+				if hasMedia {
+					var mediaUpdated bool
+					mediaUpdated, recount = imp.syncAndroidMedia(ctx, messageID, waMsg, media, opts, inserted, false, summary)
+					if mediaUpdated && !inserted {
+						messageChanged = true
 					}
 				}
 
 				if recount {
-					if err := imp.store.RepairMessageAttachmentStatsContext(ctx, messageID); err != nil {
+					repaired, err := imp.store.RepairMessageAttachmentStatsChangedContext(ctx, messageID)
+					if err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("recompute attachment stats for message %s: %w", waMsg.KeyID, err))
+					} else if repaired && !inserted {
+						messageChanged = true
 					}
 				}
 
 				// Handle quoted/reply messages.
+				replyLinked := archived.ReplyToMessageID
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
 					// The target is 0 if two messages have the ID and the quoted one is not certain.
 					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
@@ -542,67 +720,65 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							replyToMsgID = dbMsgID
 						}
 					}
-					if replyToMsgID > 0 {
+					if replyToMsgID > 0 && (!replyLinked.Valid || replyLinked.Int64 != replyToMsgID) {
 						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
 							return nil, fmt.Errorf("link reply: %w", err)
+						}
+						replyLinked = sql.NullInt64{Int64: replyToMsgID, Valid: true}
+						if !inserted {
+							messageChanged = true
 						}
 					}
 				}
 
 				// Handle reactions.
 				if reactions, ok := reactionMap[waMsg.RowID]; ok {
-					for _, r := range reactions {
-						reactionValue := mapReaction(r)
-						if reactionValue == "" {
-							continue
-						}
-
-						reactorID := selfParticipantID
-						if r.FromMe != 1 {
-							var phone string
-							if r.SenderServer.String == lidServer {
-								phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
-							} else {
-								phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
-							}
-							if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
-								switch chat.Server {
-								case lidServer:
-									phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
-								case "s.whatsapp.net":
-									phone = NormalizePhone(chat.User, chat.Server)
-								}
-							}
-							if phone == "" {
-								summary.Errors++
-								unknownReactions++
-								unknownChats[chat.RowID] = struct{}{}
-								imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
-								continue
-							}
-							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-							if err != nil {
-								summary.Errors++
-								imp.progress.OnError(fmt.Errorf("ensure reaction sender: %w", err))
-								continue
-							}
-							reactorID = pid
-						}
-
-						createdAt := time.Unix(r.Timestamp/1000, 0).UTC()
-						if err := imp.store.UpsertReaction(ctx, messageID, reactorID, reactionTypeEmoji, reactionValue, createdAt); err != nil {
-							summary.Errors++
-							imp.progress.OnError(fmt.Errorf("upsert reaction: %w", err))
-						} else {
-							summary.ReactionsAdded++
-						}
+					addedRx := imp.mergeAndroidReactions(
+						ctx, messageID, chat, reactions, selfParticipantID, lidMap,
+						inserted, summary, &unknownReactions, unknownChats,
+					)
+					if addedRx > 0 && !inserted {
+						messageChanged = true
 					}
 				}
 
-				// FTS indexing.
-				if err := imp.store.IndexStoredMessageContext(ctx, messageID); err != nil {
-					summary.Errors++
-					imp.progress.OnError(fmt.Errorf("upsert FTS: %w", err))
+				// FTS indexing when new or changed.
+				if inserted || messageChanged || bodyChanged {
+					if err := imp.store.IndexStoredMessageContext(ctx, messageID); err != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("upsert FTS: %w", err))
+					}
+				}
+
+				// Track for reply threading and within-batch duplicate detection.
+				seenMessageIDs[messageID] = true
+				saved := storedIdentity(messageID, &msg)
+				saved.Raw = rawJSON
+				saved.ReplyToMessageID = replyLinked
+				if reused {
+					shared.add(waMsg.KeyID, owner, saved)
+				} else {
+					stored[waMsg.KeyID] = saved
+					keyIDToMsgID[waMsg.KeyID] = messageID
+				}
+
+				switch {
+				case inserted:
+					summary.MessagesAdded++
+					chatAdded++
+					totalAdded++
+					if !bodyText.Valid && !hasMedia {
+						summary.EmptyMessages++
+					}
+				case messageChanged || bodyChanged:
+					summary.MessagesUpdated++
+					chatAdded++
+					totalAdded++
+					if !bodyText.Valid && !hasMedia {
+						summary.EmptyMessages++
+					}
+				default:
+					summary.MessagesSkipped++
 				}
 			}
 
@@ -758,6 +934,239 @@ func mediaMetadata(messageType int, media waMedia) store.AttachmentWrite {
 		write.DurationMS = media.MediaDuration.Int64 * 1000
 	}
 	return write.Normalized()
+}
+
+func waMediaFilename(media waMedia, mediaType string) string {
+	if media.FilePath.Valid {
+		if base := filepath.Base(strings.TrimSpace(media.FilePath.String)); base != "" && base != "." && base != string(filepath.Separator) {
+			return base
+		}
+	}
+	if media.MediaName.Valid {
+		if name := filepath.Base(strings.TrimSpace(media.MediaName.String)); name != "" && name != "." && name != string(filepath.Separator) {
+			return name
+		}
+	}
+	return cmp.Or(mediaType, "attachment")
+}
+
+func hasStoredAttachment(refs []store.AttachmentRef) bool {
+	return slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
+		return ref.StoragePath != "" || ref.ContentHash != ""
+	})
+}
+
+func (imp *Importer) syncAndroidMedia(
+	ctx context.Context,
+	messageID int64,
+	waMsg waMessage,
+	media waMedia,
+	opts ImportOptions,
+	inserted bool,
+	secondaryCopy bool,
+	summary *ImportSummary,
+) (updated bool, recount bool) {
+	recount = !inserted
+	summary.AttachmentsFound++
+	write := mediaMetadata(waMsg.MessageType, media)
+	write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
+	if write.StoragePath != "" {
+		summary.MediaCopied++
+	}
+	if write.StoragePath == "" && media.FileSize.Valid && media.FileSize.Int64 > 0 {
+		write.Size = media.FileSize.Int64
+	}
+	if media.MimeType.Valid {
+		write.MIMEType = media.MimeType.String
+	}
+	write.Filename = waMediaFilename(media, write.MediaType)
+
+	if write.ContentHash != "" {
+		var err error
+		updated, err = imp.storeMedia(ctx, messageID, write, inserted)
+		if err != nil {
+			summary.Errors++
+			summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
+			imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
+		}
+		return updated, !inserted && !updated
+	}
+
+	existingAtts, attErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey)
+	if attErr != nil {
+		summary.Errors++
+		imp.progress.OnError(fmt.Errorf("read attachments for message %s: %w", waMsg.KeyID, attErr))
+		return false, recount
+	}
+	if hasStoredAttachment(existingAtts) {
+		if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
+			summary.Errors++
+			imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
+		} else if !inserted {
+			if afterAtts, afterErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey); afterErr == nil && !slices.Equal(existingAtts, afterAtts) {
+				updated = true
+			}
+		}
+		return updated, recount
+	}
+	// On a secondary copy without stored bytes, keep the primary copy's
+	// metadata row intact so differing filenames across copies do not oscillate.
+	if secondaryCopy && len(existingAtts) > 0 {
+		return false, recount
+	}
+
+	var err error
+	updated, err = imp.storeMedia(ctx, messageID, write, inserted)
+	if err != nil {
+		summary.Errors++
+		summary.failures = append(summary.failures, store.ImportError{Name: write.Filename, Err: err})
+		imp.progress.OnError(fmt.Errorf("upsert attachment metadata for message %s: %w", waMsg.KeyID, err))
+	}
+	return updated, !inserted && !updated
+}
+
+func (imp *Importer) mergeAndroidReactions(
+	ctx context.Context,
+	messageID int64,
+	chat waChat,
+	reactions []waReaction,
+	selfParticipantID int64,
+	lidMap map[int64]waLidMapping,
+	inserted bool,
+	summary *ImportSummary,
+	unknownReactions *int,
+	unknownChats map[int64]struct{},
+) int {
+	var existingReactions []store.ReactionRef
+	if !inserted {
+		if byMsg, rxErr := imp.store.MessageReactionsBatchContext(ctx, []int64{messageID}); rxErr == nil {
+			existingReactions = byMsg[messageID]
+		}
+	}
+	var added int
+	for _, r := range reactions {
+		reactionValue := mapReaction(r)
+		if reactionValue == "" {
+			continue
+		}
+
+		reactorID := selfParticipantID
+		if r.FromMe != 1 {
+			var phone string
+			if r.SenderServer.String == lidServer {
+				phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
+			} else {
+				phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
+			}
+			if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
+				switch chat.Server {
+				case lidServer:
+					phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+				case "s.whatsapp.net":
+					phone = NormalizePhone(chat.User, chat.Server)
+				}
+			}
+			if phone == "" {
+				summary.Errors++
+				*unknownReactions++
+				unknownChats[chat.RowID] = struct{}{}
+				imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
+				continue
+			}
+			pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
+			if err != nil {
+				summary.Errors++
+				imp.progress.OnError(fmt.Errorf("ensure reaction sender: %w", err))
+				continue
+			}
+			reactorID = pid
+		}
+
+		createdAt := time.Unix(r.Timestamp/1000, 0).UTC()
+		// The reactions table is unique on (message_id, participant_id,
+		// reaction_type, reaction_value), ignoring timestamp.
+		if !inserted && slices.ContainsFunc(existingReactions, func(s store.ReactionRef) bool {
+			return s.ParticipantID == reactorID && s.Type == reactionTypeEmoji && s.Value == reactionValue
+		}) {
+			continue
+		}
+		if err := imp.store.UpsertReaction(ctx, messageID, reactorID, reactionTypeEmoji, reactionValue, createdAt); err != nil {
+			summary.Errors++
+			imp.progress.OnError(fmt.Errorf("upsert reaction: %w", err))
+		} else {
+			summary.ReactionsAdded++
+			added++
+			existingReactions = append(existingReactions, store.ReactionRef{
+				ParticipantID: reactorID,
+				Type:          reactionTypeEmoji,
+				Value:         reactionValue,
+				CreatedAt:     createdAt,
+			})
+		}
+	}
+	return added
+}
+
+func marshalWhatsAppRaw(waMsg waMessage) ([]byte, error) {
+	raw, err := json.Marshal(waMsg, json.Deterministic(true))
+	if err == nil {
+		return raw, nil
+	}
+	// Replace invalid UTF-8 bytes so JSON v2 marshaling and PostgreSQL UTF-8
+	// storage stay deterministic across replays.
+	clean := waMsg
+	clean.KeyID = strings.ToValidUTF8(clean.KeyID, "\uFFFD")
+	if clean.SenderRawString.Valid {
+		clean.SenderRawString.String = strings.ToValidUTF8(clean.SenderRawString.String, "\uFFFD")
+	}
+	if clean.SenderUser.Valid {
+		clean.SenderUser.String = strings.ToValidUTF8(clean.SenderUser.String, "\uFFFD")
+	}
+	if clean.SenderServer.Valid {
+		clean.SenderServer.String = strings.ToValidUTF8(clean.SenderServer.String, "\uFFFD")
+	}
+	if clean.TextData.Valid {
+		clean.TextData.String = strings.ToValidUTF8(clean.TextData.String, "\uFFFD")
+	}
+	return json.Marshal(clean, json.Deterministic(true))
+}
+
+func androidTextDataChanged(priorRaw []byte, incoming sql.NullString) bool {
+	if len(priorRaw) == 0 {
+		return false
+	}
+	var prior struct {
+		TextData sql.NullString `json:"text_data"`
+	}
+	if err := json.Unmarshal(priorRaw, &prior); err != nil {
+		return false
+	}
+	return prior.TextData != incoming
+}
+
+func androidAuxSourceIncomplete(
+	messageType int,
+	hasMedia bool,
+	hasTemplateTable, templateFetchErr bool,
+	hasUITable, uiFetchErr bool,
+	hasVCardTable, vcardFetchErr bool,
+	hasLocationTable, locationFetchErr bool,
+) bool {
+	switch messageType {
+	case 4, 14:
+		return !hasVCardTable || vcardFetchErr
+	case 5, 16:
+		return !hasLocationTable || locationFetchErr
+	case 25, 26, 27, 28, 62:
+		return !hasTemplateTable || templateFetchErr
+	case 45, 54, 55, 57:
+		return !hasUITable || uiFetchErr
+	default:
+		if !hasMedia {
+			return templateFetchErr || uiFetchErr
+		}
+		return false
+	}
 }
 
 // lookupMessageByKeyID looks up a previously imported message by its WhatsApp key_id.

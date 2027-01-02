@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/vector"
 	"golang.org/x/sync/singleflight"
 )
@@ -198,7 +199,7 @@ func (src Source) Read(ctx context.Context, sourceID int64) (vector.EmbeddingSta
 // setEmbeddingRunStatus adds the active and latest message-embedding runs,
 // which status uses to decide liveness and which failures to report.
 func setEmbeddingRunStatus(ctx context.Context, st *store.Store, status *vector.EmbeddingStatus) error {
-	lane, err := st.LaneStatus(ctx, operations.KindMessageEmbedding)
+	lane, err := operationlog.New(st).LaneStatus(ctx, operations.KindMessageEmbedding)
 	if err != nil {
 		return err
 	}

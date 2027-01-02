@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api/mediasearch"
 	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/queryapi"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -357,6 +358,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	directoryRoutes.RegisterStandalonePersonRoute(apiV1)
 	registerSemanticPersonSearch(apiV1)
 	directoryRoutes.RegisterPersonProfileRoutes(apiV1)
+	registerWhoKnowsRoutes(apiV1)
 	directoryRoutes.RegisterPersonIdentityRoutes(apiV1)
 	directoryRoutes.RegisterContactRouteRoutes(apiV1)
 	directoryRoutes.RegisterDeliveryPolicyRoutes(apiV1)
@@ -449,6 +451,7 @@ func registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithRequest[CLIDeleteStagedPlanRequest, CLIDeleteStagedPlanResponse](apiV1, "planCLIDeleteStaged", http.MethodPost, "/cli/delete-staged/plan", "Plan CLI staged deletion execution", withServer((*Server).handleCLIDeleteStagedPlan))
 	registerAPIV1RawHumaJSONRouteWithRequest[deletion.Manifest, CLIDeletionManifestResponse](apiV1, "createCLIDeletionManifest", http.MethodPost, "/cli/deletion-manifests", "Create a staged deletion manifest", withServer((*Server).handleCLICreateDeletionManifest))
 	registerAPIV1RawHumaJSONRouteWithRequest[CLIEmbeddingsPlanRequest, CLIEmbeddingsPlanResponse](apiV1, "planCLIEmbeddings", http.MethodPost, "/cli/embeddings/plan", "Plan CLI embeddings management", withServer((*Server).handleCLIEmbeddingsPlan))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[apiprotocol.DraftRequest, CLIRunEvent](apiV1, "runDraft", http.MethodPost, "/cli/draft", "Run a managed draft operation", withServer((*Server).handleDraft))
 	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRunRequest, CLIRunEvent](apiV1, "runCLI", http.MethodPost, "/cli/run", "Run an allowlisted CLI command", withServer((*Server).handleCLIRun))
 	registerAPIV1RawHumaJSONRouteWithErrors[cliMessageResponse](apiV1, "getCLIMessage", http.MethodGet, "/cli/message", "Get one message for CLI output", withServer((*Server).handleCLIMessage), http.StatusRequestEntityTooLarge)
 	registerAPIV1RawHumaJSONRouteWithErrors[cliOriginalMessageResponse](apiV1, "getCLIMessageOriginal", http.MethodGet, "/cli/message/original", "Get one message's original MIME for export", withServer((*Server).handleCLIMessageOriginal),
@@ -921,7 +924,12 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			apiwire.QueryRefArrayParam("direction", "Person relation: from_person, to_person, or group"),
 			apiwire.QueryIntegerParam(apiwire.LimitParam, "Maximum occurrences to return, default 20, max 100"),
 		}
-	case "getCLIMessage", "getCLIMessageRaw":
+	case "getCLIMessage":
+		return []*huma.Param{
+			apiwire.QueryStringParam("id", "Message numeric ID or source message ID", true),
+			apiwire.QueryBooleanParam("include_sender_class", "Include sender authentication and sender class metadata (default true)"),
+		}
+	case "getCLIMessageRaw":
 		return []*huma.Param{apiwire.QueryStringParam("id", "Message numeric ID or source message ID", true)}
 	case "getCLIMessageOriginal":
 		return []*huma.Param{
@@ -1061,6 +1069,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			apiwire.QueryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
 			apiwire.QueryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			apiwire.QueryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
+			apiwire.QueryBooleanParam("rerank", "Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured"),
 			apiwire.QueryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 		}, scopeParams(), semanticMessageFilterParams())
 	case "getAggregates":

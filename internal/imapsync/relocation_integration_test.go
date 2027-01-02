@@ -86,7 +86,7 @@ func newRelocationFixture(t *testing.T) relocationFixture {
 
 func (f relocationFixture) sync(t *testing.T, extra ...imap.Option) (*imap.Client, error) {
 	t.Helper()
-	opts := append(FolderStateOptions(f.st, f.source, false, nil, slog.New(slog.DiscardHandler)), extra...)
+	opts := append(FolderStateOptions(t.Context(), f.st, f.source, false, nil, slog.New(slog.DiscardHandler)), extra...)
 	client := newScriptedRFC7162Client(t, f.addr, opts...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
@@ -152,7 +152,7 @@ func TestIMAPFlagRefreshSurvivesCanonicalRelocation(t *testing.T) {
 	runSync := func() {
 		t.Helper()
 		client := newScriptedRFC7162Client(t, addr,
-			FolderStateOptions(st, src, false, cfg, slog.New(slog.DiscardHandler))...)
+			FolderStateOptions(t.Context(), st, src, false, cfg, slog.New(slog.DiscardHandler))...)
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
@@ -197,7 +197,7 @@ func TestIMAPFlagRefreshSurvivesCanonicalRelocation(t *testing.T) {
 		WHERE source_id = ? AND mailbox = ? AND uid = ?
 	`), src.ID, "Work", 1).Scan(&workMessageID))
 	assert.Equal(id, workMessageID)
-	states, err := loadFolderStates(st, src.ID)
+	states, err := loadFolderStates(t.Context(), st, src.ID)
 	require.NoError(err)
 	assert.Empty(states["Archive"].KnownUIDs, "the run must commit the expunge")
 }
@@ -223,7 +223,7 @@ func TestIMAPRelocationHistoricalNULIdentity(t *testing.T) {
 	var storedID sql.NullString
 	require.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT rfc822_message_id FROM messages WHERE id = ?`, f.id).Scan(&storedID))
 	assert.False(storedID.Valid, "validated historical evidence is omitted from the new identity projection")
-	known, err := f.st.GetIMAPKnownUIDs(f.source.ID)
+	known, err := f.st.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 	require.NoError(err)
 	assert.Empty(known["Drafts"])
 	assert.Equal([]uint32{1}, known["Sent"])
@@ -270,7 +270,7 @@ func TestIMAPRelocationAfterOverlapVANISHED(t *testing.T) {
 				assert.Contains(f.server.commandsFor(2), "BODY.PEEK",
 					"the forced loader fetches the unchanged Sent survivor")
 			}
-			states, err := f.st.GetIMAPFolderStates(f.source.ID)
+			states, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(err)
 			require.Len(states, len(f.final.Mailboxes))
 			for i, state := range states {
@@ -297,7 +297,7 @@ func TestIMAPRelocationFailureKeepsSnapshotAndCursorsRetryable(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := newRelocationFixture(t)
-			beforeStates, err := f.st.GetIMAPFolderStates(f.source.ID)
+			beforeStates, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(err)
 			beforeMemberships := queryScriptedRFC7162Memberships(t, f.st, f.source.ID)
 			beforeRaw, err := f.st.GetMessageRaw(f.id)
@@ -338,7 +338,7 @@ func TestIMAPRelocationFailureKeepsSnapshotAndCursorsRetryable(t *testing.T) {
 			client, err := f.sync(t, extra...)
 			require.Error(err)
 			require.NoError(client.Close())
-			afterStates, err := f.st.GetIMAPFolderStates(f.source.ID)
+			afterStates, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(err)
 			assert.Equal(beforeStates, afterStates)
 			assert.Equal(beforeMemberships, queryScriptedRFC7162Memberships(t, f.st, f.source.ID))
@@ -377,7 +377,7 @@ func TestIMAPRelocationBeforeReusedUIDRouting(t *testing.T) {
 			f.final.Mailboxes[0].HighestModSeq = 1
 			f.final.Mailboxes[0].VanishedUIDs = nil
 			f.final.Mailboxes[0].Messages = []scriptedRFC7162Message{unrelated}
-			beforeStates, err := f.st.GetIMAPFolderStates(f.source.ID)
+			beforeStates, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(err)
 			beforeMemberships := queryScriptedRFC7162Memberships(t, f.st, f.source.ID)
 			before, err := f.st.GetMessage(f.id)
@@ -404,7 +404,7 @@ func TestIMAPRelocationBeforeReusedUIDRouting(t *testing.T) {
 				require.NoError(syncErr)
 			} else {
 				require.Error(syncErr)
-				afterStates, err := f.st.GetIMAPFolderStates(f.source.ID)
+				afterStates, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 				require.NoError(err)
 				assert.Equal(beforeStates, afterStates)
 				assert.Equal(beforeMemberships, queryScriptedRFC7162Memberships(t, f.st, f.source.ID))
@@ -454,14 +454,14 @@ func TestIMAPRelocationBeforeReusedUIDRouting(t *testing.T) {
 			var count int
 			require.NoError(f.st.DB().QueryRowContext(t.Context(), f.st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), f.source.ID).Scan(&count))
 			assert.Equal(2, count, "no invalidated stale archive row is stranded")
-			states, err := f.st.GetIMAPFolderStates(f.source.ID)
+			states, err := f.st.GetIMAPFolderStates(t.Context(), f.source.ID)
 			require.NoError(err)
 			require.Len(states, 2)
 			for i, state := range states {
 				assert.Equal(f.final.Mailboxes[i].UIDValidity, state.UIDValidity)
 				assert.Equal(f.final.Mailboxes[i].HighestModSeq, state.HighestModSeq)
 			}
-			known, err := f.st.GetIMAPKnownUIDs(f.source.ID)
+			known, err := f.st.GetIMAPKnownUIDs(t.Context(), f.source.ID)
 			require.NoError(err)
 			assert.Equal(map[string][]uint32{"Drafts": {1}, "Sent": {1}}, known)
 			noop, err := f.sync(t, imap.WithRelocationCandidateLoader(func(context.Context, []string) ([]imap.RelocationCandidate, error) {
@@ -519,11 +519,11 @@ func TestIMAPRelocationUIDValidityChangeSameUIDSurvivor(t *testing.T) {
 			require.NoError(err, "unchanged composite key after an epoch change must not strand the sync")
 			require.NoError(second.Close())
 
-			states, err := st.GetIMAPFolderStates(source.ID)
+			states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 			require.NoError(err)
 			require.Len(states, 1)
 			assert.Equal(uint32(99), states[0].UIDValidity)
-			known, err := st.GetIMAPKnownUIDs(source.ID)
+			known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 			require.NoError(err)
 			assert.Equal(map[string][]uint32{"Drafts": {1}}, known)
 
@@ -624,11 +624,11 @@ func TestIMAPRelocationSkipsSameCompositeForcedCandidate(t *testing.T) {
 	assert.NotContains(message.BodyText, draft.Body)
 	assert.ElementsMatch([]string{"Drafts"}, message.Labels)
 	assert.ElementsMatch([]string{"Drafts|1|[\"\\\\Seen\"]"}, queryScriptedRFC7162Memberships(t, st, source.ID))
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(states, 1)
 	assert.Equal(uint32(99), states[0].UIDValidity)
-	known, err := st.GetIMAPKnownUIDs(source.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(map[string][]uint32{"Drafts": {1}}, known)
 
@@ -638,11 +638,30 @@ func TestIMAPRelocationSkipsSameCompositeForcedCandidate(t *testing.T) {
 	assert.NotContains(server.commandsFor(3), "BODY.PEEK[]")
 }
 
+// requireForgedArchivedApart checks that a forged email with the Message-ID of an
+// archived one became a message of its own at location.
+func requireForgedArchivedApart(t *testing.T, st *store.Store, sourceID, originalID int64, rfc822ID, location, wantRaw string) {
+	t.Helper()
+	ids, err := st.GetMessageIDsByRFC822ID(t.Context(), sourceID, "<"+rfc822ID+">")
+	require.NoError(t, err)
+	require.Len(t, ids, 2)
+	require.Equal(t, originalID, ids[0])
+	forged, err := st.GetMessage(ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, location, forged.SourceMessageID)
+	raw, err := st.GetMessageRaw(ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, wantRaw, string(raw))
+	var gone bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		st.Rebind("SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?"), originalID).Scan(&gone))
+	assert.True(t, gone, "the original is no longer on the server")
+}
+
 // A forged RFC822 Message-ID on an incoming message must not replace an
 // archived snapshot. Content refresh is authorized only by provider-controlled
 // placement evidence (server-advertised \Sent or \Drafts special use), which
-// external senders cannot produce; every other adoption keeps the canonical
-// snapshot and only rekeys the location, matching pre-relocation behavior.
+// external senders cannot produce. The forged email is archived on its own.
 func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -716,7 +735,7 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("INBOX|2", message.SourceMessageID, "the forged survivor still rekeys the location")
+	assert.Equal("INBOX|1", message.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(message.BodyText, victim.Body, "the archived body must survive a forged Message-ID")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual("Forged replacement", message.Subject)
@@ -730,18 +749,7 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(victim.Raw, string(raw))
-	assert.ElementsMatch([]string{"INBOX"}, message.Labels)
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
-	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(results, 1)
-	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", forger.Raw)
 	refs, err := st.MessageRemoteImages(id)
 	require.NoError(err)
 	assert.Empty(refs, "rejected forged bytes must not trigger remote-image processing")
@@ -750,7 +758,8 @@ func TestIMAPRelocationForgedSurvivorPreservesSnapshot(t *testing.T) {
 	message, err = st.GetMessage(id)
 	require.NoError(err)
 	assert.Contains(message.BodyText, victim.Body)
-	assert.Equal("INBOX|2", message.SourceMessageID)
+	assert.Equal("INBOX|1", message.SourceMessageID)
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", forger.Raw)
 	refs, err = st.MessageRemoteImages(id)
 	require.NoError(err)
 	assert.Empty(refs)
@@ -902,24 +911,20 @@ func testForgedMembership(t *testing.T, legacy bool) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("INBOX|2", message.SourceMessageID, "forced recovery still rekeys to the surviving location")
+	assert.Equal("INBOX|1", message.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(message.BodyText, victim.Body, "forced recovery must not adopt forged content")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual(forger.Subject, message.Subject)
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(scriptedRFC7162RawMessage(victim), string(raw))
-	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
-	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Equal(int64(1), total)
-	require.Len(results, 1)
-	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, st, source.ID, id, victim.MessageID, "INBOX|2", scriptedRFC7162RawMessage(forger))
+	downloads := 0
+	for connection := range server.connectionCount() {
+		downloads += strings.Count(server.commandsFor(connection+1), "BODY.PEEK[]")
+	}
+	assert.Equal(2, downloads, "a second download of an email could miss it if it is deleted in between")
+	assert.Equal([]string{"INBOX|2|[\"\\\\Seen\"]"}, queryScriptedRFC7162Memberships(t, st, source.ID))
 }
 
 // Without advertised \Sent or \Drafts special use there is no defensible
@@ -989,7 +994,7 @@ func runScriptedRelocationSync(
 	t.Helper()
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(t.Context(), st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1260,7 +1265,7 @@ func runScriptedRelocationResync(
 	t.Helper()
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, true, nil, slog.New(slog.DiscardHandler))...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(t.Context(), st, source, true, nil, slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1498,7 +1503,7 @@ func runScriptedRelocationSyncSummary(
 	t.Helper()
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	opts := FolderStateOptions(st, source, false, nil, slog.New(slog.DiscardHandler))
+	opts := FolderStateOptions(t.Context(), st, source, false, nil, slog.New(slog.DiscardHandler))
 	client := newScriptedRFC7162Client(t, addr, append(opts, extra...)...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
@@ -1567,7 +1572,7 @@ func TestIMAPRelocationPersistentFailureKeepsUnrelatedMailFlowing(t *testing.T) 
 		t, st, source, []byte(scriptedRFC7162RawMessage(sent)), "<"+draft.MessageID+">")
 	before, err := st.GetMessage(id)
 	require.NoError(err)
-	beforeStates, err := st.GetIMAPFolderStates(source.ID)
+	beforeStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	beforeMemberships := queryScriptedRFC7162Memberships(t, st, source.ID)
 	beforeRaw, err := st.GetMessageRaw(id)
@@ -1634,7 +1639,7 @@ func TestIMAPRelocationPersistentFailureKeepsUnrelatedMailFlowing(t *testing.T) 
 	_, duplicateHits, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{"duplicatecopyword"}}, 0, 10)
 	require.NoError(err)
 	assert.Zero(duplicateHits, "a later-page duplicate must not mutate or join the guarded row")
-	afterStates, err := st.GetIMAPFolderStates(source.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(beforeStates, afterStates, "a run reporting errors must not publish folder state")
 	assert.Equal(beforeMemberships, queryScriptedRFC7162Memberships(t, st, source.ID))
@@ -1672,7 +1677,7 @@ func TestIMAPRelocationPersistentFailureKeepsUnrelatedMailFlowing(t *testing.T) 
 	assert.Equal("Drafts|1", reusedMessage.SourceMessageID)
 	assert.Contains(reusedMessage.BodyText, reusedKey.Body)
 	assert.NotEqual(id, reusedID, "the held message archives as its own row")
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(states, 4)
 	byMailbox := map[string]uint32{}
@@ -1680,7 +1685,7 @@ func TestIMAPRelocationPersistentFailureKeepsUnrelatedMailFlowing(t *testing.T) 
 		byMailbox[state.Mailbox] = state.UIDValidity
 	}
 	assert.Equal(uint32(99), byMailbox["Drafts"], "folder state advances after the successful retry")
-	known, err := st.GetIMAPKnownUIDs(source.ID)
+	known, err := st.GetIMAPKnownUIDs(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal([]uint32{1}, known["Sent"])
 }
@@ -1744,7 +1749,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 		t, st, source, []byte(scriptedRFC7162RawMessage(sent)), "<"+draft.MessageID+">")
 	before, err := st.GetMessage(id)
 	require.NoError(err)
-	beforeStates, err := st.GetIMAPFolderStates(source.ID)
+	beforeStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 
 	// Failing snapshot: reused old composite, unfetchable survivor, and
@@ -1771,7 +1776,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	source2, err := st.GetSourceByIdentifier(t.Context(), identifier)
 	require.NoError(err)
 	pagedOptions := append(
-		FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
+		FolderStateOptions(t.Context(), st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
 		imap.WithListPageSize(2))
 	interrupted := &cancelOnSecondListIMAP{Client: newScriptedRFC7162Client(t, addr, pagedOptions...)}
 	options := msgsync.DefaultOptions()
@@ -1795,7 +1800,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	resumableOptions := msgsync.DefaultOptions()
 	resumableOptions.SourceType = sourceTypeIMAP
 	resumable := newScriptedRFC7162Client(t, addr, append(
-		FolderStateOptions(st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
+		FolderStateOptions(t.Context(), st, source2, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler)),
 		imap.WithListPageSize(2))...)
 	summary, err := msgsync.New(resumable, st, resumableOptions).
 		WithLogger(slog.New(slog.DiscardHandler)).
@@ -1812,7 +1817,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	reusedID, err := st.GetMessageIDByRFC822ID(t.Context(), source.ID, "<interrupted-reused@example.test>")
 	require.NoError(err)
 	assert.Zero(reusedID, "the reused old composite stays deferred across the restart")
-	afterStates, err := st.GetIMAPFolderStates(source.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(beforeStates, afterStates)
 
@@ -1829,7 +1834,7 @@ func TestIMAPRelocationDeferredTargetInterruptedRunRestart(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("Sent|1", message.SourceMessageID)
 	assert.Contains(message.BodyText, sent.Body)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(states, 3)
 	byMailbox := map[string]uint32{}
@@ -1890,7 +1895,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
  SELECT source_id,mailbox,uidvalidity,?,message_id,flags FROM imap_message_memberships WHERE message_id = ? AND mailbox = 'All Mail' AND uid = 1`), uid, id)
 		require.NoError(err)
 	}
-	beforeStates, err := st.GetIMAPFolderStates(source.ID)
+	beforeStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 
 	// Failing sync: the canonical mirror vanishes, the selector's candidate
@@ -1930,7 +1935,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.Equal(scriptedRFC7162RawMessage(draft), string(raw))
-	afterStates, err := st.GetIMAPFolderStates(source.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(beforeStates, afterStates, "a run reporting errors publishes no folder state")
 
@@ -1958,7 +1963,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	_, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{draft.Body}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(states, 3)
 }
@@ -2012,7 +2017,7 @@ func TestIMAPRelocationUntrustedAdoptionKeepsOldKeyOnLabelFailure(t *testing.T) 
 	before, err := st.GetMessage(id)
 	require.NoError(err)
 	require.Equal("OldBox|1", before.SourceMessageID)
-	beforeStates, err := st.GetIMAPFolderStates(source.ID)
+	beforeStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 
 	// The canonical mailbox rebuilds (new epoch), making the untrusted
@@ -2048,7 +2053,7 @@ func TestIMAPRelocationUntrustedAdoptionKeepsOldKeyOnLabelFailure(t *testing.T) 
 		src, srcErr := st.GetSourceByIdentifier(t.Context(), identifier)
 		require.NoError(srcErr)
 		client := &immediateLabelScriptedIMAP{Client: newScriptedRFC7162Client(
-			t, addr, FolderStateOptions(st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)}
+			t, addr, FolderStateOptions(t.Context(), st, src, false, config.NewDefaultConfig(), slog.New(slog.DiscardHandler))...)}
 		options := msgsync.DefaultOptions()
 		options.SourceType = sourceTypeIMAP
 		options.NoResume = true
@@ -2070,7 +2075,7 @@ func TestIMAPRelocationUntrustedAdoptionKeepsOldKeyOnLabelFailure(t *testing.T) 
 		"a failed untrusted adoption must not consume the old composite key")
 	assert.Equal(before.Labels, after.Labels)
 	assert.Contains(after.BodyText, draft.Body)
-	afterStates, err := st.GetIMAPFolderStates(source.ID)
+	afterStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	assert.Equal(beforeStates, afterStates, "a run reporting errors publishes no folder state")
 
@@ -2087,7 +2092,7 @@ func TestIMAPRelocationUntrustedAdoptionKeepsOldKeyOnLabelFailure(t *testing.T) 
 	require.NoError(err)
 	assert.Equal("NewBox|1", message.SourceMessageID)
 	assert.Contains(message.BodyText, draft.Body)
-	states, err := st.GetIMAPFolderStates(source.ID)
+	states, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 	require.NoError(err)
 	require.Len(states, 2)
 }
@@ -2185,7 +2190,7 @@ func runScriptedSourceSync(
 	t.Helper()
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
+	client := newScriptedRFC7162Client(t, addr, FolderStateOptions(t.Context(), st, source, false, firstConfig(cfgs), slog.New(slog.DiscardHandler))...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -2317,8 +2322,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 
 	messageB, err := stB.GetMessage(idB)
 	require.NoError(err)
-	assert.Equal("Gesendete Elemente|2", messageB.SourceMessageID,
-		"the surviving location in the same-named folder is still adopted")
+	assert.Equal("INBOX|1", messageB.SourceMessageID, "a different email must not take the original's place")
 	assert.Contains(messageB.BodyText, victimB.Body,
 		"the unconfigured source's same-named folder cannot replace the snapshot")
 	assert.NotContains(messageB.BodyText, "forgerbword")
@@ -2329,9 +2333,7 @@ func TestIMAPRelocationSentTrustIsSourceScoped(t *testing.T) {
 	rawB, err := stB.GetMessageRaw(idB)
 	require.NoError(err)
 	assert.Equal(victimB.Raw, string(rawB))
-	_, hitsB, err := stB.SearchMessagesQuery(&search.Query{TextTerms: []string{"forgerbword"}}, 0, 10)
-	require.NoError(err)
-	assert.Zero(hitsB, "forged content must not reach the search index")
+	requireForgedArchivedApart(t, stB, sourceB.ID, idB, victimB.MessageID, "Gesendete Elemente|2", forgerB.Raw)
 	refsB, err := stB.MessageRemoteImages(idB)
 	require.NoError(err)
 	assert.Empty(refsB,
@@ -2911,7 +2913,7 @@ func TestIMAPRelocationMalformedSentAdvancesFolderStates(t *testing.T) {
 				raw, err := st.GetMessageRaw(id)
 				require.NoError(err)
 				assert.Equal(sent.Raw, string(raw))
-				afterStates, err := st.GetIMAPFolderStates(source.ID)
+				afterStates, err := st.GetIMAPFolderStates(t.Context(), source.ID)
 				require.NoError(err)
 				require.Len(afterStates, 3)
 				for _, state := range afterStates {

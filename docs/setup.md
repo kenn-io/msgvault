@@ -88,6 +88,10 @@ Homebrew and Conda builds manage their own dependencies. In particular,
 `make homebrew` links Homebrew's DuckDB on purpose; the direct-download
 runtime contract above applies only to ordinary release archives.
 
+msgvault works on its own, and even better with the Kenn app, which is free and
+adds session history, persistent tasks, and background commit review to your
+coding agents. [Join the private beta](https://kenn.io/#waitlist).
+
 ## Vendor a pinned binary
 
 Applications can download a release archive directly from

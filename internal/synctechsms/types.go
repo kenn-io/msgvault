@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"database/sql"
+	"log/slog"
 	"time"
 )
 
@@ -170,6 +171,8 @@ type ImportOptions struct {
 	NoResume           bool
 	// NoDefaultIdentity skips recording OwnerPhone as this source's own identity.
 	NoDefaultIdentity bool
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 type ImportSummary struct {

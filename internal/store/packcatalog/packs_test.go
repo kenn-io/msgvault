@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
@@ -25,22 +26,23 @@ func TestRecordAndGetPackedBlobs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
-	rec := store.PackRecord{
+	rec := packstore.PackRecord{
 		PackID:      "01hzy3v7q8r9s0t1a2v3w4x5y6",
 		EntryCount:  2,
 		StoredBytes: 4096,
 		CreatedAt:   time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
 	}
-	entries := []store.PackIndexEntry{
+	entries := []packcatalog.PackIndexEntry{
 		{BlobHash: "aa11223344556677889900aabbccddeeff00112233445566778899aabbccddee",
 			PackID: rec.PackID, Offset: 6, StoredLen: 2048, RawLen: 4000, Flags: 1, CRC32C: 4022250974},
 		{BlobHash: "bb11223344556677889900aabbccddeeff00112233445566778899aabbccddee",
 			PackID: rec.PackID, Offset: 2054, StoredLen: 2048, RawLen: 2048, Flags: 0, CRC32C: 1},
 	}
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	got, err := st.GetAttachmentPackEntry(t.Context(), entries[0].BlobHash)
+	got, err := packs.GetAttachmentPackEntry(t.Context(), entries[0].BlobHash)
 	require.NoError(err)
 	require.NotNil(got)
 	assert.Equal(entries[0], *got)
@@ -48,35 +50,36 @@ func TestRecordAndGetPackedBlobs(t *testing.T) {
 	// CRC32C above int32 max must round-trip on both backends (BIGINT column).
 	assert.Equal(uint32(4022250974), got.CRC32C)
 
-	missing, err := st.GetAttachmentPackEntry(
+	missing, err := packs.GetAttachmentPackEntry(
 		t.Context(),
 		"cc11223344556677889900aabbccddeeff00112233445566778899aabbccddee")
 	require.NoError(err)
 	assert.Nil(missing)
 
 	// Idempotent re-record (crash-reconciliation re-runs adoption).
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 }
 
 func TestRecordPackedBlobsRejectsMismatchedPackID(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
-	rec := store.PackRecord{
+	rec := packstore.PackRecord{
 		PackID:      "01hzy3v7q8r9s0t1a2v3w4x5y6",
 		EntryCount:  1,
 		StoredBytes: 64,
 		CreatedAt:   time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
 	}
-	entries := []store.PackIndexEntry{
+	entries := []packcatalog.PackIndexEntry{
 		{BlobHash: "dd11223344556677889900aabbccddeeff00112233445566778899aabbccddee",
 			PackID: "01hzy3v7q8r9s0t1a2v3w4x5y7", Offset: 6, StoredLen: 64, RawLen: 64},
 	}
-	err := st.RecordPackedBlobs(t.Context(), rec, entries)
+	err := packs.RecordPackedBlobs(t.Context(), rec, entries)
 	require.Error(err)
 
 	// The mismatch must fail the whole call: no index row was written.
-	got, err := st.GetAttachmentPackEntry(t.Context(), entries[0].BlobHash)
+	got, err := packs.GetAttachmentPackEntry(t.Context(), entries[0].BlobHash)
 	require.NoError(err)
 	require.Nil(got)
 }
@@ -84,6 +87,7 @@ func TestRecordPackedBlobsRejectsMismatchedPackID(t *testing.T) {
 func TestRecordPackedBlobsRejectsInvalidPackID(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
 	// Crockford base32 excludes "u", so this 26-character value is not a
 	// canonical pack ULID even though its shape looks plausible.
@@ -91,13 +95,13 @@ func TestRecordPackedBlobsRejectsInvalidPackID(t *testing.T) {
 	hash := packTestHash("ee06")
 	rec, entries := packTestRecord(invalidPackID, hash)
 
-	err := st.RecordPackedBlobs(t.Context(), rec, entries)
+	err := packs.RecordPackedBlobs(t.Context(), rec, entries)
 	require.ErrorContains(err, "malformed pack id")
 
-	has, err := st.HasPackRecordContext(t.Context(), invalidPackID)
+	has, err := packs.HasPackRecord(t.Context(), invalidPackID)
 	require.NoError(err)
 	require.False(has, "invalid metadata must not be persisted")
-	entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(err)
 	require.Nil(entry, "invalid metadata must fail atomically")
 }
@@ -105,36 +109,36 @@ func TestRecordPackedBlobsRejectsInvalidPackID(t *testing.T) {
 func TestRecordAndAdoptPackedBlobsRejectInvalidMetadataAtomically(t *testing.T) {
 	tests := []struct {
 		name   string
-		mutate func(*store.PackRecord, []store.PackIndexEntry)
+		mutate func(*packstore.PackRecord, []packcatalog.PackIndexEntry)
 	}{
-		{name: "negative offset", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "negative offset", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].Offset = -1
 		}},
-		{name: "negative stored length", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "negative stored length", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].StoredLen = -1
 		}},
-		{name: "negative raw length", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "negative raw length", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].RawLen = -1
 		}},
-		{name: "raw length beyond pack limit", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "raw length beyond pack limit", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].RawLen = int64(pack.MaxRawLen) + 1
 		}},
-		{name: "negative record entry count", mutate: func(rec *store.PackRecord, _ []store.PackIndexEntry) {
+		{name: "negative record entry count", mutate: func(rec *packstore.PackRecord, _ []packcatalog.PackIndexEntry) {
 			rec.EntryCount = -1
 		}},
-		{name: "negative record stored bytes", mutate: func(rec *store.PackRecord, _ []store.PackIndexEntry) {
+		{name: "negative record stored bytes", mutate: func(rec *packstore.PackRecord, _ []packcatalog.PackIndexEntry) {
 			rec.StoredBytes = -1
 		}},
-		{name: "submitted entry count exceeds record", mutate: func(rec *store.PackRecord, _ []store.PackIndexEntry) {
+		{name: "submitted entry count exceeds record", mutate: func(rec *packstore.PackRecord, _ []packcatalog.PackIndexEntry) {
 			rec.EntryCount = 0
 		}},
-		{name: "submitted stored bytes exceed record", mutate: func(rec *store.PackRecord, _ []store.PackIndexEntry) {
+		{name: "submitted stored bytes exceed record", mutate: func(rec *packstore.PackRecord, _ []packcatalog.PackIndexEntry) {
 			rec.StoredBytes = 127
 		}},
-		{name: "nonhex hash", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "nonhex hash", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].BlobHash = packTestHash("zzzz")
 		}},
-		{name: "noncanonical uppercase hash", mutate: func(_ *store.PackRecord, entries []store.PackIndexEntry) {
+		{name: "noncanonical uppercase hash", mutate: func(_ *packstore.PackRecord, entries []packcatalog.PackIndexEntry) {
 			entries[0].BlobHash = strings.ToUpper(entries[0].BlobHash)
 		}},
 	}
@@ -152,6 +156,7 @@ func TestRecordAndAdoptPackedBlobsRejectInvalidMetadataAtomically(t *testing.T) 
 				require := require.New(t)
 				assert := assert.New(t)
 				st := testutil.NewTestStore(t)
+				packs := packcatalog.New(st)
 				fx := newPackAttachmentFixture(t, st)
 				hash := packTestHash("ab07")
 				legacyPath := "legacy/" + hash
@@ -163,7 +168,7 @@ func TestRecordAndAdoptPackedBlobsRejectInvalidMetadataAtomically(t *testing.T) 
 				)
 				if op.adopt {
 					oldRec, oldEntries := packTestRecord(oldPackID, hash)
-					require.NoError(st.RecordPackedBlobs(t.Context(), oldRec, oldEntries))
+					require.NoError(packs.RecordPackedBlobs(t.Context(), oldRec, oldEntries))
 					_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
 						UPDATE attachments SET storage_path = ? WHERE content_hash = ?`),
 						legacyPath, hash)
@@ -174,16 +179,16 @@ func TestRecordAndAdoptPackedBlobsRejectInvalidMetadataAtomically(t *testing.T) 
 				tc.mutate(&rec, entries)
 				var err error
 				if op.adopt {
-					err = st.AdoptPackedBlobs(rec, entries)
+					err = packs.AdoptPackedBlobs(t.Context(), rec, entries)
 				} else {
-					err = st.RecordPackedBlobs(t.Context(), rec, entries)
+					err = packs.RecordPackedBlobs(t.Context(), rec, entries)
 				}
 				require.Error(err)
 
-				has, getErr := st.HasPackRecordContext(t.Context(), newPackID)
+				has, getErr := packs.HasPackRecord(t.Context(), newPackID)
 				require.NoError(getErr)
 				assert.False(has, "invalid input must not create a pack record")
-				entry, getErr := st.GetAttachmentPackEntry(t.Context(), hash)
+				entry, getErr := packs.GetAttachmentPackEntry(t.Context(), hash)
 				require.NoError(getErr)
 				if op.adopt {
 					require.NotNil(entry)
@@ -206,7 +211,7 @@ func TestAdoptPackedBlobsAllowsPartialPackMetadata(t *testing.T) {
 	rec.EntryCount = 2
 	rec.StoredBytes = 256
 
-	require.NoError(t, st.AdoptPackedBlobs(rec, entries),
+	require.NoError(t, packcatalog.New(st).AdoptPackedBlobs(t.Context(), rec, entries),
 		"orphan adoption may submit only the newly recovered subset")
 }
 
@@ -214,22 +219,23 @@ func TestAdoptPackedBlobsRepointsExistingIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
 	hash := packTestHash("fa07")
 	recA, entriesA := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5a1", hash)
 	recB, entriesB := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5a2", hash)
-	require.NoError(st.RecordPackedBlobs(t.Context(), recA, entriesA))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), recA, entriesA))
 
-	require.NoError(st.AdoptPackedBlobs(recB, entriesB))
+	require.NoError(packs.AdoptPackedBlobs(t.Context(), recB, entriesB))
 
-	entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(err)
 	require.NotNil(entry)
 	assert.Equal(recB.PackID, entry.PackID, "adoption transaction replaces unreadable source index")
-	oldCount, err := st.CountPackIndexEntries(recA.PackID)
+	oldCount, err := packs.CountPackIndexEntries(t.Context(), recA.PackID)
 	require.NoError(err)
 	assert.Zero(oldCount, "old pack remains recorded but no longer owns the rescued blob")
-	newCount, err := st.CountPackIndexEntries(recB.PackID)
+	newCount, err := packs.CountPackIndexEntries(t.Context(), recB.PackID)
 	require.NoError(err)
 	assert.Equal(int64(1), newCount)
 }
@@ -238,6 +244,7 @@ func TestAdoptPackedBlobsWithAliasesCanonicalizesLocalReferences(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	hash := packTestHash("fa08")
@@ -260,8 +267,10 @@ func TestAdoptPackedBlobsWithAliasesCanonicalizesLocalReferences(t *testing.T) {
 	fx.setThumbnail(carrierEmpty, uppercase, "")
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5a6", hash)
-	require.NoError(st.AdoptPackedBlobsWithAliasesContext(t.Context(), rec, []store.PackIndexAdoption{{
-		Entry:          entries[0],
+	indexed, convertErr := entries[0].IndexEntry()
+	require.NoError(convertErr)
+	require.NoError(packs.AdoptPack(t.Context(), rec, []packstore.Adoption{{
+		Entry:          indexed,
 		OriginalHashes: []string{uppercase},
 	}}))
 
@@ -271,11 +280,11 @@ func TestAdoptPackedBlobsWithAliasesCanonicalizesLocalReferences(t *testing.T) {
 		"URL-backed and empty content paths retain their original hash and path")
 	assert.ElementsMatch([]string{thumbnailURL, ""}, fx.thumbnailPathsForHash(uppercase),
 		"URL-backed and empty thumbnail paths retain their original hash and path")
-	entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(err)
 	require.NotNil(entry)
 	assert.Equal(rec.PackID, entry.PackID)
-	usage, err := st.ListPackUsage(t.Context())
+	usage, err := packs.ListPackUsage(t.Context())
 	require.NoError(err)
 	require.Len(usage, 1)
 	assert.Equal(int64(1), usage[0].LiveEntries)
@@ -306,8 +315,10 @@ func TestAdoptPackedBlobsWithAliasesPreservesKeyedDuplicateOccurrences(t *testin
 	}))
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5a7", hash)
-	require.NoError(st.AdoptPackedBlobsWithAliasesContext(t.Context(), rec, []store.PackIndexAdoption{{
-		Entry: entries[0], OriginalHashes: []string{uppercase},
+	indexed, convertErr := entries[0].IndexEntry()
+	require.NoError(convertErr)
+	require.NoError(packcatalog.New(st).AdoptPack(t.Context(), rec, []packstore.Adoption{{
+		Entry: indexed, OriginalHashes: []string{uppercase},
 	}}))
 
 	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
@@ -341,7 +352,7 @@ func TestCanonicalizeAttachmentBlobAliasesDeduplicatesCaseEquivalentRows(t *test
 	fx.addAttachment(uppercase, "legacy/"+uppercase, 100)
 	fx.addAttachment(hash, "legacy/"+hash, 100)
 
-	err := st.CanonicalizeAttachmentBlobAliases(hash, []string{uppercase, hash})
+	err := packcatalog.New(st).CanonicalizeAttachmentBlobAliases(t.Context(), hash, []string{uppercase, hash})
 	require.NoError(err)
 
 	var rows int
@@ -377,7 +388,7 @@ func TestCanonicalizeAttachmentBlobAliasesPreservesCaseEquivalentNonlocalRows(t 
 				`UPDATE attachments SET attachment_state = 'stored' WHERE message_id = ?`), fx.msgID)
 			require.NoError(err)
 
-			err = st.CanonicalizeAttachmentBlobAliases(hash, []string{uppercase})
+			err = packcatalog.New(st).CanonicalizeAttachmentBlobAliases(t.Context(), hash, []string{uppercase})
 			require.NoError(err)
 
 			rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
@@ -415,6 +426,7 @@ func TestAdoptPackedBlobsWithAliasesRejectsInvalidAliasesAtomically(t *testing.T
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
+			packs := packcatalog.New(st)
 			fx := newPackAttachmentFixture(t, st)
 
 			hashA := packTestHash("fb01")
@@ -427,17 +439,21 @@ func TestAdoptPackedBlobsWithAliasesRejectsInvalidAliasesAtomically(t *testing.T
 			fx.addAttachmentOnNewMessage(uppercaseB, legacyB, 100)
 			rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5a7", hashA, hashB)
 
-			err := st.AdoptPackedBlobsWithAliasesContext(t.Context(), rec, []store.PackIndexAdoption{
-				{Entry: entries[0], OriginalHashes: []string{uppercaseA}},
-				{Entry: entries[1], OriginalHashes: []string{tc.alias}},
+			first, err := entries[0].IndexEntry()
+			require.NoError(err)
+			second, err := entries[1].IndexEntry()
+			require.NoError(err)
+			err = packs.AdoptPack(t.Context(), rec, []packstore.Adoption{
+				{Entry: first, OriginalHashes: []string{uppercaseA}},
+				{Entry: second, OriginalHashes: []string{tc.alias}},
 			})
 
 			require.Error(err)
-			has, getErr := st.HasPackRecordContext(t.Context(), rec.PackID)
+			has, getErr := packs.HasPackRecord(t.Context(), rec.PackID)
 			require.NoError(getErr)
 			assert.False(has)
 			for _, hash := range []string{hashA, hashB} {
-				entry, entryErr := st.GetAttachmentPackEntry(t.Context(), hash)
+				entry, entryErr := packs.GetAttachmentPackEntry(t.Context(), hash)
 				require.NoError(entryErr)
 				assert.Nil(entry)
 			}
@@ -453,16 +469,16 @@ func packTestHash(prefix string) string {
 	return prefix + filler[len(prefix):]
 }
 
-func packTestRecord(packID string, hashes ...string) (store.PackRecord, []store.PackIndexEntry) {
-	rec := store.PackRecord{
+func packTestRecord(packID string, hashes ...string) (packstore.PackRecord, []packcatalog.PackIndexEntry) {
+	rec := packstore.PackRecord{
 		PackID:      packID,
 		EntryCount:  int64(len(hashes)),
 		StoredBytes: int64(len(hashes)) * 128,
 		CreatedAt:   time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
 	}
-	entries := make([]store.PackIndexEntry, 0, len(hashes))
+	entries := make([]packcatalog.PackIndexEntry, 0, len(hashes))
 	for i, h := range hashes {
-		entries = append(entries, store.PackIndexEntry{
+		entries = append(entries, packcatalog.PackIndexEntry{
 			BlobHash: h, PackID: packID,
 			Offset: int64(6 + i*128), StoredLen: 128, RawLen: 256,
 		})
@@ -553,6 +569,7 @@ func TestResolveAttachmentBlob(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	contentHash := packTestHash("a101")
@@ -565,27 +582,27 @@ func TestResolveAttachmentBlob(t *testing.T) {
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5v1",
 		contentHash, thumbnailHash, staleHash)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
 	for _, hash := range []string{contentHash, thumbnailHash} {
-		loc, err := st.ResolveAttachmentBlobContext(t.Context(), hash)
+		loc, err := packs.ResolveAttachmentBlobContext(t.Context(), hash)
 		require.NoError(err)
 		assert.True(loc.Referenced, "%s is referenced through content or thumbnail", hash)
 		require.NotNil(loc.Pack)
 		assert.Equal(hash, loc.Pack.BlobHash)
 	}
 
-	loc, err := st.ResolveAttachmentBlobContext(t.Context(), unindexedHash)
+	loc, err := packs.ResolveAttachmentBlobContext(t.Context(), unindexedHash)
 	require.NoError(err)
 	assert.True(loc.Referenced)
 	assert.Nil(loc.Pack, "referenced loose hash has no pack location")
 
-	loc, err = st.ResolveAttachmentBlobContext(t.Context(), staleHash)
+	loc, err = packs.ResolveAttachmentBlobContext(t.Context(), staleHash)
 	require.NoError(err)
 	assert.False(loc.Referenced, "a stale mapping is not a live attachment reference")
 	assert.Nil(loc.Pack, "unreferenced mappings must not be exposed by production resolution")
 
-	loc, err = st.ResolveAttachmentBlobContext(t.Context(), packTestHash("e105"))
+	loc, err = packs.ResolveAttachmentBlobContext(t.Context(), packTestHash("e105"))
 	require.NoError(err)
 	assert.False(loc.Referenced)
 	assert.Nil(loc.Pack)
@@ -605,6 +622,7 @@ func TestResolveAttachmentBlobNormalizesPreservedCaseAliases(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
+			packs := packcatalog.New(st)
 			forceCaseSensitiveSQLiteLike(t, st)
 			fx := newPackAttachmentFixture(t, st)
 
@@ -613,10 +631,10 @@ func TestResolveAttachmentBlobNormalizesPreservedCaseAliases(t *testing.T) {
 			preservedPath := tc.path(uppercase)
 			fx.addAttachment(uppercase, preservedPath, 100)
 			rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5v4", hash)
-			require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+			require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
 			for _, requested := range []string{hash, uppercase} {
-				loc, err := st.ResolveAttachmentBlobContext(t.Context(), requested)
+				loc, err := packs.ResolveAttachmentBlobContext(t.Context(), requested)
 				require.NoError(err)
 				assert.True(loc.Referenced)
 				require.NotNil(loc.Pack)
@@ -628,7 +646,7 @@ func TestResolveAttachmentBlobNormalizesPreservedCaseAliases(t *testing.T) {
 	}
 
 	st := testutil.NewTestStore(t)
-	_, err := st.ResolveAttachmentBlobContext(t.Context(), "not-a-content-hash")
+	_, err := packcatalog.New(st).ResolveAttachmentBlobContext(t.Context(), "not-a-content-hash")
 	require.ErrorContains(t, err, "malformed blob hash")
 }
 
@@ -652,23 +670,23 @@ func TestPackIndexReadsRejectOutOfRangeScalars(t *testing.T) {
 		read func(*store.Store, string, string) error
 	}{
 		{name: "get", read: func(st *store.Store, hash, _ string) error {
-			_, err := st.GetAttachmentPackEntry(t.Context(), hash)
+			_, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), hash)
 			return err
 		}},
 		{name: "resolve", read: func(st *store.Store, hash, _ string) error {
-			_, err := st.ResolveAttachmentBlobContext(t.Context(), hash)
+			_, err := packcatalog.New(st).ResolveAttachmentBlobContext(t.Context(), hash)
 			return err
 		}},
 		{name: "list pack", read: func(st *store.Store, _, packID string) error {
-			_, err := st.ListAttachmentPackEntriesContext(t.Context(), packID)
+			_, err := packcatalog.New(st).ListAttachmentPackEntriesContext(t.Context(), packID)
 			return err
 		}},
 		{name: "list referenced pack", read: func(st *store.Store, _, packID string) error {
-			_, err := st.ListReferencedPackEntries(t.Context(), packID)
+			_, err := packcatalog.New(st).ListReferencedPackEntries(t.Context(), packID)
 			return err
 		}},
 		{name: "list indexed", read: func(st *store.Store, _, _ string) error {
-			_, err := st.ListIndexedBlobEntriesContext(t.Context())
+			_, err := packcatalog.New(st).ListIndexedBlobEntriesContext(t.Context())
 			return err
 		}},
 	}
@@ -681,7 +699,7 @@ func TestPackIndexReadsRejectOutOfRangeScalars(t *testing.T) {
 			const packID = "01hzy3v7q8r9s0t1a2v3w4x5t1"
 			fx.addAttachment(hash, hash[:2]+"/"+hash, 100)
 			rec, entries := packTestRecord(packID, hash)
-			require.NoError(t, st.RecordPackedBlobs(t.Context(), rec, entries))
+			require.NoError(t, packcatalog.New(st).RecordPackedBlobs(t.Context(), rec, entries))
 
 			_, err := st.DB().ExecContext(t.Context(), st.Rebind(fmt.Sprintf(
 				"UPDATE attachment_pack_index SET %s = ? WHERE blob_hash = ?", tc.field,
@@ -711,23 +729,23 @@ func TestPackIndexReadsRejectMalformedHashes(t *testing.T) {
 		read func(*store.Store, string, string) error
 	}{
 		{name: "get", read: func(st *store.Store, hash, _ string) error {
-			_, err := st.GetAttachmentPackEntry(t.Context(), hash)
+			_, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), hash)
 			return err
 		}},
 		{name: "resolve", read: func(st *store.Store, hash, _ string) error {
-			_, err := st.ResolveAttachmentBlobContext(t.Context(), hash)
+			_, err := packcatalog.New(st).ResolveAttachmentBlobContext(t.Context(), hash)
 			return err
 		}},
 		{name: "list pack", read: func(st *store.Store, _, packID string) error {
-			_, err := st.ListAttachmentPackEntriesContext(t.Context(), packID)
+			_, err := packcatalog.New(st).ListAttachmentPackEntriesContext(t.Context(), packID)
 			return err
 		}},
 		{name: "list referenced pack", read: func(st *store.Store, _, packID string) error {
-			_, err := st.ListReferencedPackEntries(t.Context(), packID)
+			_, err := packcatalog.New(st).ListReferencedPackEntries(t.Context(), packID)
 			return err
 		}},
 		{name: "list indexed", read: func(st *store.Store, _, _ string) error {
-			_, err := st.ListIndexedBlobEntriesContext(t.Context())
+			_, err := packcatalog.New(st).ListIndexedBlobEntriesContext(t.Context())
 			return err
 		}},
 	}
@@ -771,7 +789,7 @@ func TestListReferencedBlobHashes(t *testing.T) {
 	fx.addAttachment(sharedAcrossColumns, sharedAcrossColumns[:2]+"/"+sharedAcrossColumns, 100)
 	fx.setThumbnail(sharedAcrossColumns, sharedAcrossColumns, sharedAcrossColumns[:2]+"/"+sharedAcrossColumns)
 
-	hashes, err := st.ListReferencedBlobHashesContext(t.Context())
+	hashes, err := packcatalog.New(st).ListReferencedBlobHashesContext(t.Context())
 	require.NoError(err)
 	assert.Equal(t, map[string]struct{}{
 		contentHash: {}, thumbnailHash: {}, sharedAcrossColumns: {},
@@ -782,6 +800,7 @@ func TestPruneUnreferencedPackIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	contentHash := packTestHash("a121")
@@ -792,17 +811,17 @@ func TestPruneUnreferencedPackIndex(t *testing.T) {
 	fx.setThumbnail(contentHash, thumbnailHash, thumbnailHash[:2]+"/"+thumbnailHash)
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5v2",
 		contentHash, thumbnailHash, staleA, staleB)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	pruned, err := st.PruneUnreferencedPackIndex(t.Context())
+	pruned, err := packs.PruneUnreferenced(t.Context())
 	require.NoError(err)
 	assert.Equal(int64(2), pruned)
 
-	indexed, err := st.ListIndexedBlobHashes()
+	indexed, err := packs.ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	assert.Equal(map[string]struct{}{contentHash: {}, thumbnailHash: {}}, indexed)
 
-	pruned, err = st.PruneUnreferencedPackIndex(t.Context())
+	pruned, err = packs.PruneUnreferenced(t.Context())
 	require.NoError(err)
 	assert.Zero(pruned, "repair is idempotent")
 }
@@ -811,19 +830,20 @@ func TestPruneUnreferencedPackIndexPreservesCaseAliasReference(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	hash := packTestHash("a125")
 	uppercase := strings.ToUpper(hash)
 	fx.addAttachment(uppercase, "legacy/"+uppercase, 100)
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5v3", hash)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	pruned, err := st.PruneUnreferencedPackIndex(t.Context())
+	pruned, err := packs.PruneUnreferenced(t.Context())
 
 	require.NoError(err)
 	assert.Zero(pruned, "case aliases must preserve an otherwise-live packed mapping")
-	entry, err := st.GetAttachmentPackEntry(t.Context(), hash)
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), hash)
 	require.NoError(err)
 	require.NotNil(entry)
 	assert.Equal(rec.PackID, entry.PackID)
@@ -902,7 +922,7 @@ func TestCanonicalizeAttachmentBlobPaths(t *testing.T) {
 		fx.setThumbnail(contentHash, hash, path)
 	}
 
-	require.NoError(st.CanonicalizeAttachmentBlobPaths(strings.ToUpper(hash)))
+	require.NoError(packcatalog.New(st).CanonicalizeAttachmentBlobPaths(t.Context(), strings.ToUpper(hash)))
 
 	assert.Equal([]string{
 		canonical,
@@ -940,7 +960,7 @@ func TestCanonicalizeAttachmentBlobPathsPreservesURLsWithCaseSensitiveLike(t *te
 	fx.addAttachment(carrierHash, carrierHash[:2]+"/"+carrierHash, 100)
 	fx.setThumbnail(carrierHash, hash, thumbnailURL)
 
-	require.NoError(st.CanonicalizeAttachmentBlobPaths(hash))
+	require.NoError(packcatalog.New(st).CanonicalizeAttachmentBlobPaths(t.Context(), hash))
 	assert.Equal([]string{contentURL}, fx.pathsForContentHash(hash))
 	assert.Equal([]string{thumbnailURL}, fx.thumbnailPathsForHash(hash))
 }
@@ -949,6 +969,7 @@ func TestCanonicalizeAttachmentBlobPathsNormalizesUppercaseStoredHash(t *testing
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 	attachmentsDir := t.TempDir()
 
@@ -985,8 +1006,8 @@ func TestCanonicalizeAttachmentBlobPathsNormalizesUppercaseStoredHash(t *testing
 		require.NoError(os.WriteFile(fullPath, data, 0o600))
 	}
 
-	require.NoError(st.CanonicalizeAttachmentBlobPaths(uppercaseContentHash))
-	require.NoError(st.CanonicalizeAttachmentBlobPaths(uppercaseThumbnailHash))
+	require.NoError(packs.CanonicalizeAttachmentBlobPaths(t.Context(), uppercaseContentHash))
+	require.NoError(packs.CanonicalizeAttachmentBlobPaths(t.Context(), uppercaseThumbnailHash))
 
 	var storedContentHash, storedContentPath string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -1013,7 +1034,7 @@ func TestCanonicalizeAttachmentBlobPathsNormalizesUppercaseStoredHash(t *testing
 		uppercaseThumbnailHash, thumbnailURL).Scan(&preserved))
 	assert.Equal(2, preserved, "thumbnail URL and empty rows retain their original hash and path")
 
-	loose, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
+	loose, err := attachmentstore.New(packs, attachmentsDir)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(loose.Close()) })
 	for _, tc := range []struct {
@@ -1043,7 +1064,7 @@ func TestCanonicalizeAttachmentBlobPathsRejectsMalformedHash(t *testing.T) {
 	path := "legacy/" + malformed
 	fx.addAttachment(malformed, path, 100)
 
-	err := st.CanonicalizeAttachmentBlobPaths(malformed)
+	err := packcatalog.New(st).CanonicalizeAttachmentBlobPaths(t.Context(), malformed)
 	require.ErrorContains(err, "malformed blob hash")
 	assert.Equal([]string{path}, fx.pathsForContentHash(malformed),
 		"validation failure leaves paths untouched")
@@ -1053,6 +1074,7 @@ func TestRecordPackedBlobsCanonicalizesPaths(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	hashLoose := packTestHash("aa01")
@@ -1075,7 +1097,7 @@ func TestRecordPackedBlobsCanonicalizesPaths(t *testing.T) {
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z1",
 		hashLoose, hashCanonical, hashURL, hashThumb, hashThumbURL)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
 	assert.Equal([]string{canonicalOf(hashLoose)}, fx.pathsForContentHash(hashLoose),
 		"noncanonical storage_path is rewritten")
@@ -1092,7 +1114,7 @@ func TestRecordPackedBlobsCanonicalizesPaths(t *testing.T) {
 
 	// Canonicalization and index inserts share one transaction: the index
 	// rows for the same call must be visible too.
-	got, err := st.GetAttachmentPackEntry(t.Context(), hashLoose)
+	got, err := packs.GetAttachmentPackEntry(t.Context(), hashLoose)
 	require.NoError(err)
 	require.NotNil(got)
 	assert.Equal(rec.PackID, got.PackID)
@@ -1102,26 +1124,27 @@ func TestRecordPackedBlobsRejectsMalformedHash(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	hashGood := packTestHash("aa11")
 	fx.addAttachment(hashGood, "synctech-sms/aa/"+hashGood, 100)
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z2", hashGood)
-	entries = append(entries, store.PackIndexEntry{
+	entries = append(entries, packcatalog.PackIndexEntry{
 		BlobHash: "deadbeef", PackID: rec.PackID, Offset: 134, StoredLen: 8, RawLen: 8,
 	})
 	rec.EntryCount = 2
 
-	err := st.RecordPackedBlobs(t.Context(), rec, entries)
+	err := packs.RecordPackedBlobs(t.Context(), rec, entries)
 	require.Error(err)
 	assert.Contains(err.Error(), "malformed blob hash")
 
 	// Nothing was written: no pack record, no index rows, no path rewrite.
-	has, err := st.HasPackRecordContext(t.Context(), rec.PackID)
+	has, err := packs.HasPackRecord(t.Context(), rec.PackID)
 	require.NoError(err)
 	assert.False(has, "pack record must not exist")
-	got, err := st.GetAttachmentPackEntry(t.Context(), hashGood)
+	got, err := packs.GetAttachmentPackEntry(t.Context(), hashGood)
 	require.NoError(err)
 	assert.Nil(got, "no index row for the valid entry either")
 	assert.Equal([]string{"synctech-sms/aa/" + hashGood}, fx.pathsForContentHash(hashGood),
@@ -1132,6 +1155,7 @@ func TestListUnpackedBlobs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	fx := newPackAttachmentFixture(t, st)
 
 	hashLoose := packTestHash("aa21")
@@ -1152,12 +1176,12 @@ func TestListUnpackedBlobs(t *testing.T) {
 	fx.setThumbnail(hashPacked, hashThumbOnly, "thumbs/"+hashThumbOnly)
 
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z3", hashPacked)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	blobs, err := st.ListUnpackedBlobsContext(t.Context())
+	blobs, err := packs.ListUnpackedBlobsContext(t.Context())
 	require.NoError(err)
 
-	byHash := make(map[string]store.UnpackedBlob, len(blobs))
+	byHash := make(map[string]packcatalog.UnpackedBlob, len(blobs))
 	for _, b := range blobs {
 		_, dup := byHash[b.Hash]
 		require.Falsef(dup, "duplicate hash %s in ListUnpackedBlobs", b.Hash)
@@ -1169,7 +1193,7 @@ func TestListUnpackedBlobs(t *testing.T) {
 	assert.NotContains(byHash, hashEmpty, "empty-path rows are skipped")
 
 	require.Contains(byHash, hashLoose)
-	assert.Equal(store.UnpackedBlob{
+	assert.Equal(packcatalog.UnpackedBlob{
 		Hash: hashLoose, OriginalHashes: []string{hashLoose},
 		Paths: []string{hashLoose[:2] + "/" + hashLoose}, Size: 100,
 	}, byHash[hashLoose])
@@ -1181,7 +1205,7 @@ func TestListUnpackedBlobs(t *testing.T) {
 		byHash[hashBoth].Paths, "all content and thumbnail candidate paths are retained")
 
 	require.Contains(byHash, hashThumbOnly)
-	assert.Equal(store.UnpackedBlob{
+	assert.Equal(packcatalog.UnpackedBlob{
 		Hash: hashThumbOnly, OriginalHashes: []string{hashThumbOnly},
 		Paths: []string{"thumbs/" + hashThumbOnly}, Size: -1,
 	}, byHash[hashThumbOnly], "thumbnail-only blobs have Size -1")
@@ -1206,7 +1230,7 @@ func TestListUnpackedBlobsCoalescesCaseAliasesDeterministically(t *testing.T) {
 	fx.addAttachmentOnNewMessage("bad-hash", "malformed/bad-hash", 60)
 	fx.setThumbnail(unrelated, uppercase, "thumbs/"+uppercase)
 
-	blobs, err := st.ListUnpackedBlobsContext(t.Context())
+	blobs, err := packcatalog.New(st).ListUnpackedBlobsContext(t.Context())
 
 	require.NoError(err)
 	require.Len(blobs, 4, "valid case aliases coalesce while malformed spellings remain distinct")
@@ -1217,11 +1241,11 @@ func TestListUnpackedBlobsCoalescesCaseAliasesDeterministically(t *testing.T) {
 		blobs[0].Paths)
 	assert.Equal(int64(300), blobs[0].Size, "content aliases retain the largest recorded size")
 	assert.Equal(unrelated, blobs[1].Hash, "content-first first-seen order remains deterministic")
-	assert.Equal(store.UnpackedBlob{
+	assert.Equal(packcatalog.UnpackedBlob{
 		Hash: "BAD-HASH", OriginalHashes: []string{"BAD-HASH"},
 		Paths: []string{"malformed/BAD-HASH"}, Size: 50,
 	}, blobs[2])
-	assert.Equal(store.UnpackedBlob{
+	assert.Equal(packcatalog.UnpackedBlob{
 		Hash: "bad-hash", OriginalHashes: []string{"bad-hash"},
 		Paths: []string{"malformed/bad-hash"}, Size: 60,
 	}, blobs[3])
@@ -1231,6 +1255,7 @@ func TestListUnpackedBlobsExcludesPackedCaseAliases(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 	forceCaseSensitiveSQLiteLike(t, st)
 	fx := newPackAttachmentFixture(t, st)
 
@@ -1243,12 +1268,12 @@ func TestListUnpackedBlobsExcludesPackedCaseAliases(t *testing.T) {
 	fx.addAttachment(carrierHash, carrierHash[:2]+"/"+carrierHash, 100)
 	fx.setThumbnail(carrierHash, uppercaseThumbnail, "legacy/thumb/"+uppercaseThumbnail)
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z6", contentHash, thumbnailHash)
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	blobs, err := st.ListUnpackedBlobsContext(t.Context())
+	blobs, err := packs.ListUnpackedBlobsContext(t.Context())
 
 	require.NoError(err)
-	byHash := make(map[string]store.UnpackedBlob, len(blobs))
+	byHash := make(map[string]packcatalog.UnpackedBlob, len(blobs))
 	for _, blob := range blobs {
 		byHash[blob.Hash] = blob
 	}
@@ -1273,9 +1298,9 @@ func TestListUnpackedBlobsExcludesURLsWithCaseSensitiveLike(t *testing.T) {
 	fx.addAttachment(carrierHash, carrierHash[:2]+"/"+carrierHash, 100)
 	fx.setThumbnail(carrierHash, thumbnailURLHash, "Http://cdn.example.com/"+thumbnailURLHash)
 
-	blobs, err := st.ListUnpackedBlobsContext(t.Context())
+	blobs, err := packcatalog.New(st).ListUnpackedBlobsContext(t.Context())
 	require.NoError(err)
-	byHash := make(map[string]store.UnpackedBlob, len(blobs))
+	byHash := make(map[string]packcatalog.UnpackedBlob, len(blobs))
 	for _, blob := range blobs {
 		byHash[blob.Hash] = blob
 	}
@@ -1287,6 +1312,7 @@ func TestPackRecordLifecycle(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
 	hashA := packTestHash("aa31")
 	hashB := packTestHash("bb32")
@@ -1294,69 +1320,70 @@ func TestPackRecordLifecycle(t *testing.T) {
 
 	recA, entriesA := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z4", hashA, hashB)
 	recB, entriesB := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5z5", hashC)
-	require.NoError(st.RecordPackedBlobs(t.Context(), recA, entriesA))
-	require.NoError(st.RecordPackedBlobs(t.Context(), recB, entriesB))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), recA, entriesA))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), recB, entriesB))
 
-	recs, err := st.ListPackRecordsContext(t.Context())
+	recs, err := packs.ListPackRecords(t.Context())
 	require.NoError(err)
-	assert.Equal([]store.PackRecord{recA, recB}, recs, "ordered by pack_id")
+	assert.Equal([]packstore.PackRecord{recA, recB}, recs, "ordered by pack_id")
 
-	hashes, err := st.ListIndexedBlobHashes()
+	hashes, err := packs.ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	assert.Equal(map[string]struct{}{
 		hashA: {}, hashB: {}, hashC: {},
 	}, hashes)
 
-	has, err := st.HasPackRecordContext(t.Context(), recA.PackID)
+	has, err := packs.HasPackRecord(t.Context(), recA.PackID)
 	require.NoError(err)
 	assert.True(has)
-	has, err = st.HasPackRecordContext(t.Context(), "01hzy3v7q8r9s0t1a2v3w4x5z9")
+	has, err = packs.HasPackRecord(t.Context(), "01hzy3v7q8r9s0t1a2v3w4x5z9")
 	require.NoError(err)
 	assert.False(has)
 
-	n, err := st.CountPackIndexEntries(recA.PackID)
+	n, err := packs.CountPackIndexEntries(t.Context(), recA.PackID)
 	require.NoError(err)
 	assert.Equal(int64(2), n)
-	n, err = st.CountPackIndexEntries("01hzy3v7q8r9s0t1a2v3w4x5z9")
+	n, err = packs.CountPackIndexEntries(t.Context(), "01hzy3v7q8r9s0t1a2v3w4x5z9")
 	require.NoError(err)
 	assert.Zero(n)
 
-	require.NoError(st.DeletePackRecordContext(t.Context(), recA.PackID))
+	require.NoError(packs.DeletePackRecord(t.Context(), recA.PackID))
 
-	has, err = st.HasPackRecordContext(t.Context(), recA.PackID)
+	has, err = packs.HasPackRecord(t.Context(), recA.PackID)
 	require.NoError(err)
 	assert.False(has, "attachment_packs row removed")
-	n, err = st.CountPackIndexEntries(recA.PackID)
+	n, err = packs.CountPackIndexEntries(t.Context(), recA.PackID)
 	require.NoError(err)
 	assert.Zero(n, "index rows removed")
-	got, err := st.GetAttachmentPackEntry(t.Context(), hashA)
+	got, err := packs.GetAttachmentPackEntry(t.Context(), hashA)
 	require.NoError(err)
 	assert.Nil(got)
 
 	// The other pack is untouched.
-	recs, err = st.ListPackRecordsContext(t.Context())
+	recs, err = packs.ListPackRecords(t.Context())
 	require.NoError(err)
-	assert.Equal([]store.PackRecord{recB}, recs)
+	assert.Equal([]packstore.PackRecord{recB}, recs)
 
 	// Deleting an absent pack is not an error (idempotent cleanup).
-	require.NoError(st.DeletePackRecordContext(t.Context(), recA.PackID))
+	require.NoError(packs.DeletePackRecord(t.Context(), recA.PackID))
 }
 
 func TestListIndexedBlobEntries(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
 	hashA := packTestHash("ad31")
 	hashB := packTestHash("be32")
 	rec, entries := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5r1", hashA, hashB)
 	entries[0].Flags = 1
 	entries[0].CRC32C = 4022250974
-	require.NoError(st.RecordPackedBlobs(t.Context(), rec, entries))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), rec, entries))
 
-	indexed, err := st.ListIndexedBlobEntriesContext(t.Context())
+	indexed, err := packs.ListIndexedBlobEntriesContext(t.Context())
 	require.NoError(err)
-	assert.Equal(map[string]store.PackIndexEntry{
+	assert.Equal(map[string]packcatalog.PackIndexEntry{
 		hashA: entries[0],
 		hashB: entries[1],
 	}, indexed, "sweep metadata includes every referenced or stale index row")
@@ -1366,28 +1393,29 @@ func TestClearAttachmentPackMetadata(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
+	packs := packcatalog.New(st)
 
 	recA, entriesA := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5w1",
 		packTestHash("aa41"), packTestHash("bb42"))
 	recB, entriesB := packTestRecord("01hzy3v7q8r9s0t1a2v3w4x5w2",
 		packTestHash("cc43"))
-	require.NoError(st.RecordPackedBlobs(t.Context(), recA, entriesA))
-	require.NoError(st.RecordPackedBlobs(t.Context(), recB, entriesB))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), recA, entriesA))
+	require.NoError(packs.RecordPackedBlobs(t.Context(), recB, entriesB))
 
-	require.NoError(st.ClearAttachmentPackMetadataContext(t.Context()))
+	require.NoError(packs.ClearPackMetadata(t.Context()))
 
-	recs, err := st.ListPackRecordsContext(t.Context())
+	recs, err := packs.ListPackRecords(t.Context())
 	require.NoError(err)
 	assert.Empty(recs, "attachment_packs cleared")
-	hashes, err := st.ListIndexedBlobHashes()
+	hashes, err := packs.ListIndexedBlobHashes(t.Context())
 	require.NoError(err)
 	assert.Empty(hashes, "attachment_pack_index cleared")
-	entry, err := st.GetAttachmentPackEntry(t.Context(), packTestHash("aa41"))
+	entry, err := packs.GetAttachmentPackEntry(t.Context(), packTestHash("aa41"))
 	require.NoError(err)
 	assert.Nil(entry, "cleared blob reads as unpacked")
 
 	// Idempotent on an already-empty state (restore of an unpacked vault).
-	require.NoError(st.ClearAttachmentPackMetadataContext(t.Context()))
+	require.NoError(packs.ClearPackMetadata(t.Context()))
 }
 
 func TestStore_RemoveSourceSerialized_PackedLogicalGC(t *testing.T) {
@@ -1451,14 +1479,14 @@ func TestStore_RemoveSourceSerialized_PackedLogicalGC(t *testing.T) {
 		uniqueContent, uniqueThumbnail, sharedContentContent,
 		sharedThumbnailThumbnail, sharedContentThumbnail, sharedThumbnailContent,
 	}
-	entries := make([]store.PackIndexEntry, 0, len(packedHashes))
+	entries := make([]packcatalog.PackIndexEntry, 0, len(packedHashes))
 	for i, packedHash := range packedHashes {
-		entries = append(entries, store.PackIndexEntry{
+		entries = append(entries, packcatalog.PackIndexEntry{
 			BlobHash: packedHash, PackID: packID, Offset: int64(i * 10),
 			StoredLen: 10, RawLen: 10,
 		})
 	}
-	require.NoError(f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{
+	require.NoError(packcatalog.New(f.Store).RecordPackedBlobs(t.Context(), packstore.PackRecord{
 		PackID: packID, EntryCount: int64(len(entries)), StoredBytes: int64(len(entries) * 10),
 		CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
 	}, entries))
@@ -1478,7 +1506,7 @@ func TestStore_RemoveSourceSerialized_PackedLogicalGC(t *testing.T) {
 	assert.Nil(src)
 
 	for _, removedHash := range []string{uniqueContent, uniqueThumbnail} {
-		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), removedHash)
+		entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(t.Context(), removedHash)
 		require.NoError(err)
 		assert.Nil(entry, "%s is logically deleted", removedHash)
 	}
@@ -1486,7 +1514,7 @@ func TestStore_RemoveSourceSerialized_PackedLogicalGC(t *testing.T) {
 		sharedContentContent, sharedThumbnailThumbnail,
 		sharedContentThumbnail, sharedThumbnailContent,
 	} {
-		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), sharedHash)
+		entry, err := packcatalog.New(f.Store).GetAttachmentPackEntry(t.Context(), sharedHash)
 		require.NoError(err)
 		assert.NotNil(entry, "%s remains shared through either hash column", sharedHash)
 	}

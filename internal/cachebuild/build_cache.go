@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -132,31 +133,37 @@ func invalidateSyncStateFile(stateFile string) error {
 // and rebuild; no policy or cache lock spans a Store mutation, which may itself
 // require the exclusive policy fence. A destructive mutation must not proceed
 // when invalidation or unlocking fails.
-func LockCacheAndInvalidateSyncState(s *store.Store, analyticsDir string) (func() error, error) {
-	builderLock, err := AcquireCacheBuildLock(context.Background(), analyticsDir)
+func LockCacheAndInvalidateSyncState(ctx context.Context, s *store.Store, analyticsDir string, out io.Writer) (release func() error, retErr error) {
+	builderLock, err := acquireCacheBuildLock(ctx, analyticsDir, out)
 	if err != nil {
 		return nil, fmt.Errorf("serialize against cache builders: %w", err)
 	}
-	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(context.Background(), store.ConversationPolicyShared)
+	unlock := func() error { return WrapError(builderLock.Unlock(), "unlock cache builder lock") }
+	// The daemon can recover a panic before the caller owns the lock.
+	defer func() {
+		if release == nil {
+			retErr = errors.Join(retErr, unlock())
+		}
+	}()
+	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(ctx, store.ConversationPolicyShared)
 	if err != nil {
-		_ = builderLock.Unlock()
 		return nil, err
 	}
-	defer releasePolicy()
-	if err := InvalidateCacheWithPublicationLock(context.Background(), analyticsDir, func(*flock.Flock) error {
-		return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
-	}); err != nil {
-		return nil, errors.Join(err, WrapError(builderLock.Unlock(), "unlock cache builder lock"))
+	err = func() error {
+		defer releasePolicy()
+		return InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(*flock.Flock) error {
+			return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
+		})
+	}()
+	if err != nil {
+		return nil, err
 	}
-
-	release := func() error { return WrapError(builderLock.Unlock(), "unlock cache builder lock") }
-
-	return release, nil
+	return unlock, nil
 }
 
 // InvalidateCacheWithPublicationLock drains readers before invalidating the
 // commit marker. The caller holds the builder lock and any policy fence.
-func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string, invalidate func(*flock.Flock) error) error {
+func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string, invalidate func(*flock.Flock) error) (retErr error) {
 	lock, err := CacheBuildFileLock(analyticsDir)
 	if err != nil {
 		return err
@@ -164,8 +171,10 @@ func InvalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string
 	if _, err := lock.TryLockContext(ctx, BuilderLockPollInterval); err != nil {
 		return fmt.Errorf("acquire cache publication lock: %w", err)
 	}
-	return errors.Join(WrapError(invalidate(lock), "invalidate analytics cache before mutation"),
-		WrapError(lock.Unlock(), "unlock analytics cache"))
+	defer func() {
+		retErr = errors.Join(retErr, WrapError(lock.Unlock(), "unlock analytics cache"))
+	}()
+	return WrapError(invalidate(lock), "invalidate analytics cache before mutation")
 }
 
 func WrapError(err error, message string) error {
@@ -749,6 +758,9 @@ func buildCacheWithOptions(
 // by this lock — they keep querying the committed generation until the
 // publication step briefly takes the reader-coordination lock.
 func AcquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flock, error) {
+	return acquireCacheBuildLock(ctx, analyticsDir, os.Stdout)
+}
+func acquireCacheBuildLock(ctx context.Context, analyticsDir string, out io.Writer) (*flock.Flock, error) {
 	buildLock, err := CacheBuilderFileLock(analyticsDir)
 	if err != nil {
 		return nil, err
@@ -756,7 +768,9 @@ func AcquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 	if locked, err := buildLock.TryLock(); err != nil {
 		return nil, fmt.Errorf("acquire cache build lock: %w", err)
 	} else if !locked {
-		fmt.Println("Waiting for another msgvault process to finish a cache build...")
+		if _, err := fmt.Fprintln(out, "Waiting for another msgvault process to finish a cache build..."); err != nil {
+			return nil, fmt.Errorf("report cache lock wait: %w", err)
+		}
 		if _, err := buildLock.TryLockContext(ctx, BuilderLockPollInterval); err != nil {
 			return nil, fmt.Errorf("acquire cache build lock: %w", err)
 		}
@@ -1118,7 +1132,7 @@ func buildCacheLockedAttempt(
 	if buildCacheBeforeSnapshotHook != nil {
 		buildCacheBeforeSnapshotHook()
 	}
-	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath)
+	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath, staging.root)
 	if err != nil {
 		return nil, err
 	}
@@ -1787,7 +1801,7 @@ func reportRelationshipActivityStats(stats identityindex.ActivityStats) {
 }
 
 func countStagedMessages(db sqlRowQuerier, messagesDir string, requireShard bool) (int64, error) {
-	files, err := filepath.Glob(filepath.Join(messagesDir, "*", "*.parquet"))
+	files, err := duckdbutil.ListParquetFiles(messagesDir, true)
 	if err != nil {
 		return 0, fmt.Errorf("list staged message shards: %w", err)
 	}
@@ -1797,10 +1811,10 @@ func countStagedMessages(db sqlRowQuerier, messagesDir string, requireShard bool
 		}
 		return 0, nil
 	}
-	escaped := strings.ReplaceAll(filepath.Join(messagesDir, "**", "*.parquet"), "'", "''")
+	escaped := strings.ReplaceAll(duckdbutil.ParquetGlob(messagesDir, "**", "*.parquet"), "'", "''")
 	var count int64
 	if err := db.QueryRow(fmt.Sprintf(
-		"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=true)", escaped,
+		"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=false)", escaped,
 	)).Scan(&count); err != nil {
 		return 0, fmt.Errorf("read staged message shards: %w", err)
 	}
@@ -1817,11 +1831,11 @@ func validateStagedReplacementDatasets(
 		if dataset == TableMessages || !plan.Replace[dataset] {
 			continue
 		}
-		pattern := filepath.Join(stagingDir, dataset, "**", "*.parquet")
+		pattern := duckdbutil.ParquetGlob(stagingDir, dataset, "**", "*.parquet")
 		escaped := strings.ReplaceAll(pattern, "'", "''")
 		var ignored int64
 		if err := db.QueryRow(fmt.Sprintf(
-			"SELECT COUNT(*) FROM read_parquet('%s')", escaped,
+			"SELECT COUNT(*) FROM read_parquet('%s', hive_partitioning=false)", escaped,
 		)).Scan(&ignored); err != nil {
 			return fmt.Errorf("validate staged cache dataset %s: %w", dataset, err)
 		}
@@ -1875,7 +1889,7 @@ func identityColumns(columns ...string) map[string]bool {
 	return set
 }
 
-func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string) (*cacheSourceSnapshot, error) {
+func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath, tmpParent string) (*cacheSourceSnapshot, error) {
 	// MSGVAULT_FORCE_CSV_SNAPSHOT lets tests exercise the CSV fallback that
 	// Windows and macOS always use, so drift between the COPY queries and the
 	// CSV views fails on every platform instead of only on Windows CI.
@@ -1909,9 +1923,8 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 		}
 	}
 
-	// Prefer the database's parent directory for temporary CSV files, then
-	// fall back through the configured temporary locations.
-	tmpDir, err := config.MkTempDir(".cache-tmp-*", filepath.Dir(dbPath))
+	// Keep the export in staging so the next build removes it if this builder is killed.
+	tmpDir, err := config.MkTempDir(".cache-tmp-*", tmpParent)
 	if err != nil {
 		return nil, err
 	}
@@ -2292,9 +2305,10 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		if err != nil {
 			return fmt.Errorf("stat CSV snapshot %s: %w", t.name, err)
 		}
-		// DuckDB handles both forward and backslash paths, but normalize to forward.
-		escaped := strings.ReplaceAll(csvPath, "\\", "/")
-		escaped = strings.ReplaceAll(escaped, "'", "''")
+		// Escape glob metacharacters before SQL quoting so read_csv_auto treats
+		// special characters (e.g. '[', '?', '*') in temporary directory paths
+		// literally instead of attempting glob expansion.
+		escaped := strings.ReplaceAll(duckdbutil.EscapeGlobPrefix(csvPath), "'", "''")
 		// Pin quoting to what encoding/csv writes. It only quotes fields that
 		// need it, so the sniffer's 20,480-row sample may see none and settle
 		// on quote=(empty), splitting a later quoted field into extra columns.
@@ -2307,7 +2321,7 @@ func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheS
 		// attribution queries scan these views repeatedly, and a default
 		// 32 MB buffer per scan can exhaust the builder's memory budget.
 		maxLineSize := min(info.Size(), int64(2_000_000))
-		csvOpts += fmt.Sprintf(", max_line_size=%d, buffer_size=%d", maxLineSize, 16*maxLineSize)
+		csvOpts += fmt.Sprintf(", max_line_size=%d, buffer_size=%d, hive_partitioning=false", maxLineSize, 16*maxLineSize)
 		if t.typeOverrides != "" {
 			csvOpts += ", " + strings.TrimSuffix(t.typeOverrides, "}") + ", '__invalid_utf8': 'VARCHAR'}"
 		}

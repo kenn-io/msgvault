@@ -11,8 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -82,10 +85,11 @@ func RetainOperation(mapping mediadelivery.Mapping) mediadelivery.Operation {
 // RetainAudio records a mapping and applies an accepted retention receipt.
 func RetainAudio(t *testing.T, st *store.Store, mapping mediadelivery.Mapping, occurrenceID string) {
 	t.Helper()
-	require.NoError(t, st.ReconcileBeeperMediaMapping(t.Context(), mapping))
-	prepared, err := st.PrepareBeeperMediaOperation(t.Context(), RetainOperation(mapping))
+	repo := docbank.New(st)
+	require.NoError(t, repo.ReconcileBeeperMediaMapping(t.Context(), mapping))
+	prepared, err := repo.PrepareBeeperMediaOperation(t.Context(), RetainOperation(mapping))
 	require.NoError(t, err)
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{
+	applied, err := repo.FinishBeeperMediaOperation(t.Context(), prepared, mediadelivery.Result{
 		VaultUID: "vault", DocbankSourceID: "source-" + mapping.SourceSHA256[:4], SourceVersionID: "version",
 		ContentVersionID: "content", DocbankOccurrenceID: occurrenceID, CoverageState: "unprocessed",
 	})
@@ -96,4 +100,15 @@ func RetainAudio(t *testing.T, st *store.Store, mapping mediadelivery.Mapping, o
 func DigestString(content string) string {
 	digest := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(digest[:])
+}
+
+// MirroredPDF records one delivered PDF and returns the matching Docbank hit.
+func MirroredPDF(t *testing.T, st *store.Store, destination string, messageIDs ...int64) *docbankmedia.SearchReport {
+	t.Helper()
+	hash := strings.Repeat("a", 64)
+	for _, mid := range messageIDs {
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: "report.pdf", StoragePath: "aa/" + hash, State: "stored"}))
+	}
+	require.NoError(t, docbank.New(st).RecordDocbankAttachment(t.Context(), destination, docbank.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, ledger.DocbankAttachmentRef{NodeID: 7, VersionID: "00000000-0000-4000-8000-000000000001"}, ""))
+	return &docbankmedia.SearchReport{RequestedMode: "lexical", ActualMode: "lexical", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Results: []docbankmedia.SearchHit{{VaultUID: "00000000-0000-4000-8000-000000000010", NodeID: 7, ContentVersionID: "00000000-0000-4000-8000-000000000001", Rank: 1, Excerpt: "quartz in the PDF", Evidence: []docbankmedia.SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment"}}}}}
 }

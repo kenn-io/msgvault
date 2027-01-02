@@ -45,10 +45,6 @@ function settingsDoc(overrides: Setting = {}) {
       { id: 'visual', label: 'Visual attachment search', description: 'Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on.' }
     ] }],
     settings: [
-      setting('web.theme', 'browser', 'string', 'system', {
-        label: 'Theme', restart_required: false, options: ['system', 'light', 'dark'] }),
-      setting('web.density', 'browser', 'string', 'compact', {
-        label: 'Density', restart_required: false, options: ['compact', 'comfortable'] }),
       setting('web.default_search_mode', 'browser', 'string', 'full_text', {
         label: 'Default search mode', restart_required: false, options: ['full_text', 'semantic', 'hybrid'] }),
       setting('server.api_port', 'server', 'integer', 0, { label: 'API port', read_only: true, validation: { off: { value: '0', label: 'The daemon reuses the last automatic port if available' } } }),
@@ -172,7 +168,7 @@ it('shows the restart cue before saving only while a restart-required draft is p
   doc.settings.push(setting('log.enabled', 'server', 'boolean', false, { restart_required: true }));
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
-  await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
+  await chooseSelectOption(await screen.findByLabelText('Search opens in'), 'Best match');
   const footer = screen.getByText('1 unsaved change').parentElement!;
   expect(within(footer).queryByText('Restart required after saving.')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
@@ -1174,8 +1170,8 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   const doc = settingsDoc();
   doc.settings.find(item => item.key === 'web.default_search_mode')!.value = typed(stored);
   const { client, operationsController, onStatusChange, seen } = fixture(doc);
-  const onAppearanceSaved = vi.fn();
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onAppearanceSaved });
+  const onSearchModeSaved = vi.fn();
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser', onSearchModeSaved });
   const trigger = await screen.findByRole('combobox', { name: /^Search opens in:/ });
   expect(trigger.textContent).toContain(stored === 'semantic' ? 'Semantic' : 'Exact words');
   expect(screen.queryByText('1 unsaved change')).toBeNull();
@@ -1188,10 +1184,11 @@ it.each(['full_text', 'semantic'])('offers approved search defaults and preserve
   expect(semantic).toBeNull();
   await fireEvent.click(screen.getByRole('option', { name: 'Best match' }));
   await chooseSelectOption(screen.getByLabelText('Theme'), 'Dark');
+  expect(screen.getByText('1 unsaved change')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(screen.queryByText(/^\d+ unsaved changes?/)).toBeNull());
-  expect(seen.find(request => request.method === 'PATCH')?.body).toEqual({ updates: [{ key: 'web.default_search_mode', value: { string: 'hybrid' } }, { key: 'web.theme', value: { string: 'dark' } }] });
-  expect(onAppearanceSaved).toHaveBeenCalledWith({ defaultSearchMode: 'hybrid', theme: 'dark' });
+  expect(seen.find(request => request.method === 'PATCH')?.body).toEqual({ updates: [{ key: 'web.default_search_mode', value: { string: 'hybrid' } }] });
+  expect(onSearchModeSaved).toHaveBeenCalledWith('hybrid');
 });
 
 it('keeps edited People search details visible when switching the feature off', async () => {
@@ -1503,7 +1500,7 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
     return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '', phase, running: phase !== 'idle' }));
   });
   render(SettingsWorkspace, { client, operationsController, category: 'browser' });
-  await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
+  await chooseSelectOption(await screen.findByLabelText('Search opens in'), 'Best match');
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   const turnOn = await screen.findByRole('button', { name: 'Turn on' });
   await fireEvent.click(turnOn);
@@ -2055,6 +2052,30 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   await excludeBookClubAndSave();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
+});
+
+it('shows the reranking upload disclosure beside the toggle before enabling', async () => {
+  const disclosure = "Sends each reranked query and its top candidates' text to the configured provider. Semantic search must also be on.";
+  const doc = settingsDoc();
+  const searchGroup = doc.groups.find(group => group.id === 'search')!;
+  searchGroup.sections = [...(searchGroup.sections ?? []), { id: 'rerank', label: 'Search reranking', description: disclosure }];
+  doc.settings.push(
+    setting('vector.rerank.enabled', 'search', 'boolean', false, { label: 'Search reranking', section: 'rerank' }),
+    setting('vector.rerank.endpoint', 'search', 'string', '', { label: 'Reranker endpoint', section: 'rerank' }),
+    setting('vector.rerank.model', 'search', 'string', '', { label: 'Reranker model', section: 'rerank' }),
+    setting('vector.rerank.api_key', 'search', 'secret', undefined, {
+      label: 'Reranker API key', section: 'rerank', credential_id: 'vector.rerank',
+      secret: { configured: false, source: 'none' },
+    }),
+    setting('vector.rerank.default', 'search', 'boolean', false, { label: 'Rerank by default', section: 'rerank' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+  const toggle = await screen.findByRole('switch', { name: 'Search reranking' });
+  expect((toggle as HTMLInputElement).checked).toBe(false);
+  const hint = screen.getByText(disclosure);
+  expect(hint.id).toBeTruthy();
+  expect(toggle.getAttribute('aria-describedby')).toBe(hint.id);
 });
 
 it('shows duplicate-provider notices on both cards', async () => {

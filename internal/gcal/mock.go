@@ -81,13 +81,22 @@ func (m *MockAPI) ListEvents(_ context.Context, calendarID string, p EventsListP
 		return nil, m.ListEventsErr
 	}
 
+	var page *EventsPage
 	if p.SyncToken != "" {
 		if m.GoneTokens[p.SyncToken] {
 			return nil, &GoneError{Path: "events:" + calendarID}
 		}
-		return pageAt(m.IncEvents[p.SyncToken], pageIdx(p.PageToken), m.IncNextToken[p.SyncToken]), nil
+		page = pageAt(m.IncEvents[p.SyncToken], pageIdx(p.PageToken), m.IncNextToken[p.SyncToken])
+	} else {
+		page = pageAt(m.FullEvents[calendarID], pageIdx(p.PageToken), m.FullSyncToken[calendarID])
 	}
-	return pageAt(m.FullEvents[calendarID], pageIdx(p.PageToken), m.FullSyncToken[calendarID]), nil
+	for _, cal := range m.Calendars {
+		if cal.ID == calendarID {
+			page.AccessRole = cal.AccessRole
+			break
+		}
+	}
+	return page, nil
 }
 
 // GetEvent returns a seeded event by id, or *NotFoundError.

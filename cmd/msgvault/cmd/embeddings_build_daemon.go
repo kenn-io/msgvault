@@ -19,7 +19,16 @@ func (a *storeAPIAdapter) EmbeddingsBuildRunning() bool {
 	return a.embeddingsBuildRunning.Load()
 }
 
-func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(stream, data string) error) error {
+	// HTTP starts before the first policy pass. Persisted tiers can still
+	// admit text excluded by the current configuration until it succeeds.
+	if a.policyReady != nil {
+		select {
+		case <-a.policyReady:
+		default:
+			return errors.New("conversation policy is still initializing, retry the embedding build when ready")
+		}
+	}
 	if !a.embeddingsBuildRunning.CompareAndSwap(false, true) {
 		return errors.New("embeddings build is already running")
 	}
@@ -29,7 +38,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		ctx, finish = a.embeddingsScheduler.EmbeddingContext(ctx)
 		defer finish()
 	}
-	return canceledCause(ctx, runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	err := runManagedCLI(ctx, req.Args, &commandOutput{emit: emit}, func(root *cobra.Command) {
 		newCommand := func(use string, rebuild bool) *cobra.Command {
 			var opts managedEmbedOptions
 			cmd := &cobra.Command{Use: use, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -102,7 +111,8 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 		group := &cobra.Command{Use: "embeddings"}
 		group.AddCommand(newCommand("build", true), newCommand("resume", false))
 		root.AddCommand(group, newCommand("build-embeddings", true))
-	}))
+	})
+	return canceledCause(ctx, errors.Join(err, ctx.Err()))
 }
 
 // canceledCause says why a canceled run failed, such as search being turned off.

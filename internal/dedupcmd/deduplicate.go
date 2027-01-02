@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -150,17 +149,17 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 			// continuing so the user isn't left thinking the undo did
 			// nothing. Errors aggregate across batches so a failure on
 			// one batch ID doesn't skip the rest.
-			fmt.Printf("Restored %d messages from batch %q.\n",
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Restored %d messages from batch %q.\n",
 				restored, batchID)
 			allStillRunning = append(allStillRunning, stillRunning...)
 			if err != nil {
-				fmt.Fprintf(os.Stderr,
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 					"\nError cancelling one or more deletion manifests "+
 						"for batch %q:\n  %v\n", batchID, err)
 				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
 			}
 		}
-		printStillRunningWarning(allStillRunning)
+		printStillRunningWarning(cmd.OutOrStdout(), allStillRunning)
 		return errors.Join(undoErrs...)
 	}
 
@@ -172,7 +171,7 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 		return opts.runChat(cmd, st, dbPath, sourceID)
 	}
 
-	var preferenceWarnings io.Writer = os.Stderr
+	preferenceWarnings := cmd.ErrOrStderr()
 	if opts.planConfirmed {
 		preferenceWarnings = nil
 	}
@@ -210,19 +209,19 @@ func (opts *Options) RunLocal(cmd *cobra.Command, st *store.Store, cfg *config.C
 	}
 
 	if scope.IntroStdout != "" && !opts.planConfirmed {
-		fmt.Print(scope.IntroStdout)
+		_, _ = fmt.Fprint(cmd.OutOrStdout(), scope.IntroStdout)
 	}
 
 	if len(scope.SourceIDs) == 0 {
 		// Per-source path constructs its own scoped engines per
 		// source, so no top-level engine is needed here.
-		return opts.runPerSource(cmd, os.Stdout, st, dbPath, config, logger)
+		return opts.runPerSource(cmd, cmd.OutOrStdout(), st, dbPath, config, logger)
 	}
 
 	// Single-account/single-collection path uses one engine shared
 	// across the whole scope.
 	engine := dedup.NewEngine(st, config, logger)
-	return opts.runOnce(cmd, os.Stdout, st, dbPath, config, engine)
+	return opts.runOnce(cmd, cmd.OutOrStdout(), st, dbPath, config, engine)
 }
 
 // CanUseDaemonRunner reports whether execution needs no interactive plan.
@@ -425,7 +424,7 @@ func resolveDeduplicateScope(ctx context.Context, st *store.Store, req deduplica
 			DisplayName: scope.DisplayName(),
 		}, nil
 	case req.Collection != "":
-		scope, err := cliscope.ResolveCollectionFlag(st, req.Collection)
+		scope, err := cliscope.ResolveCollectionFlag(ctx, st, req.Collection)
 		if err != nil {
 			return deduplicateScope{}, err
 		}
@@ -838,7 +837,7 @@ func (opts *Options) runPerSource(
 			)
 			_, _ = fmt.Fprintf(out, "Backing up database to %s...\n",
 				filepath.Base(backupPath))
-			if err := backupDatabase(st, backupPath); err != nil {
+			if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
 				return fmt.Errorf("backup database: %w", err)
 			}
 		}
@@ -980,7 +979,7 @@ func (opts *Options) runOnce(
 		)
 		_, _ = fmt.Fprintf(out, "Backing up database to %s...\n",
 			filepath.Base(backupPath))
-		if err := backupDatabase(st, backupPath); err != nil {
+		if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
 			return fmt.Errorf("backup database: %w", err)
 		}
 	}
@@ -1070,20 +1069,6 @@ func randomBatchToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-// backupDatabase writes a point-in-time consistent copy of the SQLite
-// database to dst using VACUUM INTO. Unlike a file-system copy of the
-// main/-wal/-shm triple, this is atomic and handles uncheckpointed WAL
-// pages without any external coordination.
-//
-// PostgreSQL has no in-engine VACUUM INTO equivalent — backups go
-// through pg_dump / pg_basebackup / replication, all of which require
-// server-side access and credentials this CLI does not own. Refuse
-// with a pointer to --no-backup so the user can make an informed
-// choice (run pg_dump out-of-band, or skip the safety net).
-func backupDatabase(st *store.Store, dst string) error {
-	return st.BackupDatabase(dst)
-}
-
 // loadPerSourceIdentities builds a per-source identity map for the given
 // source IDs by calling GetIdentitiesForScope once per source. Addresses
 // are normalized via store.NormalizeIdentifierForCompare so the dedup
@@ -1111,7 +1096,7 @@ func loadPerSourceIdentities(ctx context.Context, st *store.Store, sourceIDs []i
 	return out, nil
 }
 
-func printStillRunningWarning(ids []string) {
+func printStillRunningWarning(out io.Writer, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
@@ -1121,12 +1106,12 @@ func printStillRunningWarning(ids []string) {
 	// different class of message from a pending-cancel *failure*
 	// (which surfaces as a returned error from Undo, not via this
 	// warning).
-	fmt.Printf(
-		"\nWarning: the following deletion manifests are currently " +
-			"executing\nand cannot be cancelled (the executor will run " +
+	_, _ = fmt.Fprintf(out,
+		"\nWarning: the following deletion manifests are currently "+
+			"executing\nand cannot be cancelled (the executor will run "+
 			"them to completion):\n",
 	)
 	for _, id := range ids {
-		fmt.Printf("  - %s\n", id)
+		_, _ = fmt.Fprintf(out, "  - %s\n", id)
 	}
 }

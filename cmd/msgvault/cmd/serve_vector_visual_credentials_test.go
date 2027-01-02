@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,9 +38,9 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query/analytics"
-	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -64,7 +65,7 @@ func TestSetupVisualConsentMatchesCurrentGenerationAndManifest(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	fingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{
 		Fingerprint: c.Vector.MultimodalGenerationFingerprint(),
 		Model:       c.Vector.Multimodal.Model, Dimension: c.Vector.Multimodal.Dimension,
@@ -125,7 +126,7 @@ func TestSetupVisualConsentResolvesAccountScope(t *testing.T) {
 	require.NoError(writeVisualCapabilityManifest(c.Vector.Multimodal.CapabilitiesFile, manifest))
 	policyFingerprint, err := policy.Fingerprint(manifest)
 	require.NoError(err)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "visual@example.com")
 	require.NoError(err)
 	// Runtime generations bind source IDs, not the account names in TOML.
@@ -335,11 +336,14 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			images := make([][]byte, 2)
 			for i, shade := range []uint8{50, 200} {
-				width, height := 2, 2
-				if i == 0 {
-					width, height = 4001, 4000
+				images[i] = mediatest.PNG(2, 2, color.RGBA{R: shade, A: 255})
+				if i == 0 && !tc.retryable {
+					// Voyage's limit is 16 million pixels. A Kit server has none.
+					// One bit per pixel keeps such an image small.
+					var large bytes.Buffer
+					require.NoError(t, png.Encode(&large, image.NewPaletted(image.Rect(0, 0, 4001, 4000), color.Palette{color.RGBA{R: shade, A: 255}, color.White})))
+					images[i] = large.Bytes()
 				}
-				images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
 				require.LessOrEqual(t, len(images[i]), 20<<20)
 			}
 			documentRequests := 0
@@ -462,7 +466,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, response.Results, 2)
 
-			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: st, Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
+			srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, OperationHistoryReader: operationlog.New(st), Store: &storeAPIAdapter{store: st}, Logger: testDiscardLogger()})
 			sched := scheduler.New(nil)
 			t.Cleanup(func() {
 				assert.NoError(t, srv.Shutdown(context.WithoutCancel(ctx)))
@@ -844,6 +848,7 @@ esac
 		return nil, errors.New("unexpected download")
 	})
 
+	f := newBuiltinVisualFixture(t)
 	for _, tc := range []struct {
 		name, textExit, photoExit string
 		explicitCache             bool
@@ -865,7 +870,6 @@ esac
 			t.Setenv("PROBES", log)
 			t.Setenv("TEXT_EXIT", tc.textExit)
 			t.Setenv("PHOTO_EXIT", tc.photoExit)
-			f := newBuiltinVisualFixture(t)
 			f.cfg.Vector.Multimodal.Schedule.Cron = "0 0 1 1 *"
 			vf, err := newVisualRuntime(t.Context(), f.cfg.Vector, f.st, f.backend, f.opener, visualRuntimeCredential{HTTPClient: f.server.Client()})
 			require.NoError(t, err)
@@ -972,9 +976,7 @@ func TestBuiltinVisualFirstSearch(t *testing.T) {
 
 func TestBuiltinVisualInvalidFilesFiltersSkipSetup(t *testing.T) {
 	f, vf := builtinWithoutSetup(t)
-	dir, cleanup := parquettest.NewBuilder(t).Build()
-	t.Cleanup(cleanup)
-	engine, err := analytics.Open(t.Context(), dir, "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", f.st.DB())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	router := visualHTTPFixture(t, f.cfg, vf, engine)

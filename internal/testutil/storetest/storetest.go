@@ -5,6 +5,7 @@ package storetest
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +33,13 @@ type Fixture struct {
 // ("test@example.com") and one default conversation.
 func New(t *testing.T) *Fixture {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	return NewOn(t, testutil.NewTestStore(t))
+}
+
+// NewOn is New on an existing store that has neither the source nor its
+// default conversation.
+func NewOn(t *testing.T, st *store.Store) *Fixture {
+	t.Helper()
 	source, err := st.GetOrCreateSource("gmail", OwnerAddress)
 	require.NoError(t, err, "setup: GetOrCreateSource")
 	convID, err := st.EnsureConversation(t.Context(), source.ID, "default-thread", "Default Thread")
@@ -398,4 +405,21 @@ func (f *Fixture) PersistEmail(spec EmailSpec) int64 {
 		require.NoError(f.T, err, "PersistEmail: attachment")
 	}
 	return id
+}
+
+func LiveTableColumns(t *testing.T, st *store.Store, table string) []string {
+	t.Helper()
+	require := require.New(t)
+
+	rows, err := st.DB().QueryContext(
+		t.Context(), "SELECT * FROM "+table+" WHERE 1 = 0",
+	)
+	require.NoError(err, "table %s must exist and be queryable", table)
+	defer func() { _ = rows.Close() }()
+
+	columns, err := rows.Columns()
+	require.NoError(err, "read columns of %s", table)
+	require.NoError(rows.Err(), "iterate columns of %s", table)
+	sort.Strings(columns)
+	return columns
 }

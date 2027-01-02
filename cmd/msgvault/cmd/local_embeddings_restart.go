@@ -41,7 +41,7 @@ func localEmbeddingsDirFor(ctx context.Context, model string) (string, error) {
 	if _, _, ok, _ := findLocalEmbeddingServer(ctx, own); ok {
 		return own, nil
 	}
-	if status, err := inspectLocalEmbeddingInstallation(ctx, embedlocal.Options{DataDir: own, Model: model, SkipOllama: true}); err == nil && status.DownloadBytes == 0 {
+	if status, err := inspectLocalEmbeddingInstallation(ctx, embedlocal.Options{DataDir: own, Model: model, SkipOllama: true}); err == nil && status.Installed {
 		return own, nil
 	}
 	if _, info, ok, _ := findLocalEmbeddingServer(ctx, dir); ok && info.Version != embedlocal.Version {

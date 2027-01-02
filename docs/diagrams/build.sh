@@ -44,19 +44,22 @@ for html in *-concept.html; do
   # Render at 2x on a tall canvas so nothing is clipped. The page paints its
   # own #0a0a0a background; the tall viewport just leaves trimmable margin.
   # shellcheck disable=SC2086 # CHROME_ARGS holds extra flags, such as --no-sandbox in a container.
-  "$CHROME" --headless=new --disable-gpu --hide-scrollbars ${CHROME_ARGS:-} \
+  "$CHROME" --headless=new --disable-gpu --disable-gpu-compositing --disable-partial-raster --num-raster-threads=1 --hide-scrollbars ${CHROME_ARGS:-} \
     --force-device-scale-factor=2 --window-size=1600,2200 \
     --default-background-color=0a0a0aff \
     --screenshot="$tmp" "file://$(pwd)/$html"
 
   # Trim the uniform background, restore the full 1600px (x2 = 3200) width,
   # then pad 82px (x2 = 164) of breathing room above and below so every
-  # diagram ends with the same margin it starts with.
+  # diagram ends with the same margin it starts with. Strip PNG metadata and
+  # date/time chunks so repeated renders are byte-for-byte identical.
   magick "$tmp" \
     -background "#0a0a0a" -fuzz 2% -trim +repage \
     -gravity center -extent 3200x \
     -gravity north -splice 0x164 \
     -gravity south -splice 0x164 \
+    -strip \
+    -define png:exclude-chunk=date,time \
     "$OUT/$name.png"
 
   echo "built $OUT/$name.png"

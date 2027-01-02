@@ -1,7 +1,7 @@
 import { addressFixture } from '../../directory/merge-fixtures.test-support';
 import { mergeResult, person } from '../../directory/entity-fixtures.test-support';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import type { PersonMergeDetail as GeneratedPersonMergeDetail } from '../../api/generated/models';
@@ -9,8 +9,10 @@ import PersonMergeHistory from './PersonMergeHistory.svelte';
 
 type MergeDetail = GeneratedPersonMergeDetail;
 
+beforeEach(() => { vi.setSystemTime(new Date(2026, 11, 15)); });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 

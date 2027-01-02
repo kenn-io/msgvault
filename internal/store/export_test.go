@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	"go.kenn.io/msgvault/internal/personenrichment"
+	"github.com/stretchr/testify/require"
 )
 
 // ParseDBTime is exported for testing unexported timestamp parsing behavior.
@@ -38,9 +37,32 @@ func SetPGTestStoreForTest(f func(*testing.T) *Store) {
 // several times more; keep that for tests of InitSchema and migrations.
 var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
 
+// sqliteTestStore returns testutil's reused SQLite archive. Prefer it to
+// sqliteTestStoreAt unless the test needs the path or changes the schema.
+var sqliteTestStore func(t *testing.T) *Store
+
 // SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
-func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
-	sqliteTestStoreAt = f
+func SetSQLiteTestStoreForTest(at func(t *testing.T, dbPath string) *Store, reused func(t *testing.T) *Store) {
+	sqliteTestStoreAt, sqliteTestStore = at, reused
+}
+
+// EmptyArchiveForTest removes every account, message, person and participant,
+// so table tests whose cases each need an empty archive can share one store.
+// Opening another store costs far more than these deletes. Settings, seeded
+// catalogs and spent row IDs stay, so use a new store for tests of those.
+func EmptyArchiveForTest(t *testing.T, s *Store) {
+	t.Helper()
+	for _, table := range []string{
+		// Merge records name a person or source without a cascade. PostgreSQL
+		// checks that as it deletes each of those, so they must go first.
+		"person_merge_rows", "person_merge_participants", "person_splits", "person_merges",
+		"source_merges", "source_merge_messages", "source_merge_conversations",
+		"source_merge_attachments", "source_settings",
+		"sources", "identity_match_candidates", "persons", "participants",
+	} {
+		_, err := s.db.ExecContext(t.Context(), `DELETE FROM `+table)
+		require.NoErrorf(t, err, "empty %s", table)
+	}
 }
 
 // MessagesTableColumns returns the live column names of the messages table on
@@ -106,13 +128,6 @@ func (s *Store) SetCardDAVConflictResolutionSnapshotHookForTest(fn func()) {
 	s.cardDAVConflictResolveSnapshotHook = fn
 }
 
-// SetCardDAVConflictTombstonePreparationSnapshotHookForTest pauses keep-local
-// tombstone preparation after its unlocked routing snapshot and before the
-// ordered mutation transaction.
-func (s *Store) SetCardDAVConflictTombstonePreparationSnapshotHookForTest(fn func()) {
-	s.cardDAVTombstonePrepareSnapshotHook = fn
-}
-
 // SetBackfillFTSBatchErrHookForTest installs (or, with nil, clears) the
 // test-only hook that forces backfillFTSBatch to fail for a chosen id range.
 // Tests use it to deterministically trigger backfillFTSRowByRow's
@@ -141,21 +156,9 @@ func (s *Store) SetContentChangedBackfillBatchHookForTest(fn func(fromID, toID i
 	return func() { s.contentChangedBackfillBatchHook = nil }
 }
 
-// SetActivityContactLockChunkForTest overrides the per-query person lock chunk
-// size for RecomputeContactStateContext in tests.
-func (s *Store) SetActivityContactLockChunkForTest(size int) {
-	s.activityContactLockChunkOverride = size
-}
-
 // SetLoopChunkConversationsForTest changes how many conversations load together.
 func (s *Store) SetLoopChunkConversationsForTest(size int) {
 	s.loopChunkConversationsOverride = max(0, size)
-}
-
-// SetDocbankAttachmentPageSizeForTest overrides the page size for
-// SendingDocbankAttachments in tests.
-func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
-	s.docbankAttachmentPageSizeOverride = size
 }
 
 // SetDirectoryInitialChunkForTest changes the first batch of raw directory candidates.
@@ -363,17 +366,6 @@ func (s *Store) SetPersonMergeAfterSnapshotHookForTest(fn func()) func() {
 	return func() { s.personMergeAfterSnapshotHook = nil }
 }
 
-// SetPersonEnrichmentBudgetBarrierForTest coordinates real concurrent budget
-// reservations after counter creation and before their fixed-order locks.
-func SetPersonEnrichmentBudgetBarrierForTest(s *Store, barrier func()) {
-	s.personEnrichmentBudgetBarrier = barrier
-}
-
-// SetPersonEnrichmentRunBarrierForTest coordinates run-lock interleavings.
-func SetPersonEnrichmentRunBarrierForTest(s *Store, barrier func(phase string)) {
-	s.personEnrichmentRunBarrier = barrier
-}
-
 // SetEnsureConversationFastPathHookForTest runs hook between the existing
 // conversation fast path's read and its write.
 func SetEnsureConversationFastPathHookForTest(s *Store, hook func()) {
@@ -387,71 +379,12 @@ func SetConversationPolicyBeforeClaimHookForTest(s *Store, hook func()) {
 	s.policyCommitBeforeClaimHook = hook
 }
 
-// SetPersonEnrichmentTxBarrierForTest coordinates person/work/attempt lock order.
-func SetPersonEnrichmentTxBarrierForTest(s *Store, barrier func(phase string)) {
-	s.personEnrichmentTxBarrier = barrier
-}
-
 // setPersonEnrichmentProviderIdentityBarrierForTest pauses one Store after its
 // durable provider-identity key lock and before the ownership read.
 func setPersonEnrichmentProviderIdentityBarrierForTest(
 	s *Store, barrier func(phase string, tx *loggedTx),
 ) {
 	s.personEnrichmentOwnershipBarrier = barrier
-}
-
-// ReservePersonEnrichmentBudgetForTest exercises the exact transaction-local
-// reservation helper used by BeginAttempt without bypassing its counter logic.
-func ReservePersonEnrichmentBudgetForTest(
-	ctx context.Context, s *Store, start personenrichment.AttemptStart,
-) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		policy, err := loadPersonEnrichmentBudgetPolicyTx(ctx, tx, start.ProfileFingerprint)
-		if err != nil {
-			return err
-		}
-		return s.reservePersonEnrichmentBudgetTx(ctx, tx, policy, start, s.personEnrichmentTime())
-	})
-}
-
-func EnsurePersonEnrichmentBudgetCountersForTest(
-	ctx context.Context, s *Store, start personenrichment.AttemptStart,
-) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return ensurePersonEnrichmentBudgetCountersTx(
-			ctx, tx, start, s.personEnrichmentTime().Format("2006-01-02"),
-		)
-	})
-}
-
-type PersonEnrichmentAttemptCompletion = personEnrichmentAttemptCompletion
-
-func CompletePersonEnrichmentAttemptForTest(
-	ctx context.Context,
-	s *Store,
-	token personenrichment.LeaseToken,
-	completion PersonEnrichmentAttemptCompletion,
-) error {
-	return s.completePersonEnrichmentAttemptContext(ctx, token, completion)
-}
-
-func RollbackPersonEnrichmentAttemptCompletionForTest(
-	ctx context.Context,
-	s *Store,
-	token personenrichment.LeaseToken,
-	completion PersonEnrichmentAttemptCompletion,
-) error {
-	errRollback := errors.New("rollback successful person enrichment completion")
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		if _, completeErr := s.completePersonEnrichmentAttemptTx(ctx, tx, token, completion); completeErr != nil {
-			return completeErr
-		}
-		return errRollback
-	})
-	if errors.Is(err, errRollback) {
-		return nil
-	}
-	return err
 }
 
 func (s *Store) SetCardDAVPublicationReviewBeforePersonLockHookForTest(fn func()) {
@@ -511,3 +444,8 @@ func (s *Store) RemoveSource(sourceID int64) error {
 // SetScoringCandidatesPerClaimForTest limits the candidates that one judgment
 // claim examines.
 func (s *Store) SetScoringCandidatesPerClaimForTest(n int) { s.scoringCandidatesPerClaim = n }
+
+// SetPersonEnrichmentTxBarrierForTest coordinates person/work/attempt lock order.
+func SetPersonEnrichmentTxBarrierForTest(s *Store, barrier func(phase string)) {
+	s.enrichmentHooks.Tx = barrier
+}

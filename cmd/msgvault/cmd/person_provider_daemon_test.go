@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type inProcessPersonProviderDaemonStore struct {
@@ -116,7 +115,7 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 	saved.People.Sweep = peopleConfig
 	require.NoError(saved.Save())
 	st := &inProcessPersonProviderDaemonStore{
-		storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t)},
+		storeAPIAdapter: &storeAPIAdapter{store: lendEmptyArchive(t)},
 		config:          peopleConfig, httpClient: provider.Client(),
 	}
 	daemon := api.NewServerWithOptions(api.ServerOptions{
@@ -207,7 +206,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	mutateConfiguredPersonProvider(&peopleConfig, func(config *peoplesweep.ProviderConfig) {
 		config.Endpoint = provider.URL + "/v1"
 	})
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	requestsToDaemon := make(chan api.CLIRunRequest, 4)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
@@ -322,7 +321,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 	peopleConfig.Providers = map[string]peoplesweep.ProviderConfig{"stored": stored}
 	credentialStore := peoplesweep.NewStoredCredentials(t.TempDir())
 	savePeopleCredentialForTest(t, credentialStore, "stored", stored.Endpoint, secretCanary)
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	daemonConfig := &config.Config{People: config.PeopleConfig{Sweep: peopleConfig}}
 	daemonStore := &inProcessPersonProviderDaemonStore{
 		storeAPIAdapter: &storeAPIAdapter{store: st},
@@ -379,7 +378,7 @@ func TestPeopleInferenceSettingsWithDaemonStore(t *testing.T) {
 	configured.HomeDir = t.TempDir()
 	configured.Data.DataDir = configured.HomeDir
 	require.NoError(configured.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	provider := configuredPersonProvider(personProviderTestConfig())
@@ -456,7 +455,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	require.NotEqual(runningProfile.Fingerprint, savedProfile.Fingerprint)
 	saved.People.Sweep.Provider.Name = "default"
 	require.NoError(saved.Save())
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	for _, profile := range []peoplesweep.ProviderProfile{runningProfile, savedProfile} {
 		_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
 		require.NoError(err)
@@ -487,7 +486,7 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 		_, err = executePersonProviderCommand(t, localPersonProviderDeps(saved.People.Sweep, st, nil), argv[2:]...)
 		return err
 	}
-	runner, err := newProductionStructuredRunner(startup, st)
+	runner, err := newProductionStructuredRunner(startup, st, os.LookupEnv)
 	require.NoError(err)
 	request := peoplesweep.StructuredRequest{
 		ProgramID: "removal-test", ProgramVersion: "1", InputText: "synthetic input", SchemaName: "removal_test",

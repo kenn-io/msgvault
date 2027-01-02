@@ -16,7 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/sqltrace"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -40,7 +43,7 @@ const messageImportE2EBody = `{
 
 func newMessageImportE2EServer(t *testing.T) *api.Server {
 	t.Helper()
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	adapter := &storeAPIAdapter{
 		store: st,
 		messageImporter: messageimport.NewImporter(st, messageimport.Hooks{
@@ -112,4 +115,75 @@ func TestMessageImportAPIToStoreArchivesAndUpdatesOneMessage(t *testing.T) {
 	var stale api.SearchResult
 	getJSON(t, srv, "/api/v1/search?"+url.Values{"q": {"widgetsync"}}.Encode(), &stale)
 	assert.Empty(stale.Messages, "the replaced body is no longer searchable")
+}
+
+// openRunPanic panics in the SQL trace once the source has an open sync run.
+type openRunPanic struct {
+	store *store.Store
+	fired bool
+}
+
+func (p *openRunPanic) Write(data []byte) (int, error) {
+	if !p.fired && p.runOpen() {
+		p.fired = true
+		panic("synthetic panic")
+	}
+	return len(data), nil
+}
+
+func (p *openRunPanic) runOpen() bool {
+	sources, err := p.store.ListSources("")
+	if err != nil || len(sources) != 1 {
+		return false
+	}
+	run, err := p.store.GetLatestSync(sources[0].ID)
+	return err == nil && run.Status == store.SyncStatusRunning
+}
+
+func TestImportRoutesCanRunAgainAfterPanic(t *testing.T) {
+	const source = `"source":{"identifier":"example","account_email":"you@example.com"}`
+	for _, tc := range []struct{ route, body string }{
+		{"message", messageImportE2EBody},
+		{"meeting", `{` + source + `,"meeting":{"external_id":"42","started_at":"2026-07-23T18:00:00Z","transcript":"Synthetic transcript"}}`},
+		{"hex", `{"action":"upsert","no_build_cache":true,` + source + `,"meeting":{"manifest":{"schema_version":1,"id":"synthetic","title":"Example","status":"complete","created_at_ms":1790000000123},"entries":[{"source":"system","start_ms":0,"end_ms":1000,"text":"Synthetic transcript"}],"transcript_state":"final"}}`},
+		{"muesli", `{"action":"upsert","no_build_cache":true,` + source + `,"meeting":{"record":{"id":42,"title":"Example","status":"completed","created_at":"2026-09-01 14:00:03","start_time":"2026-09-01T14:00:00Z","raw_transcript":"Synthetic transcript"},"contacts_state":"complete"}}`},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			cfg := sourceTestConfig(t)
+			adapter := &storeAPIAdapter{
+				store: st, config: cfg, logger: slog.New(slog.DiscardHandler),
+				messageImporter: messageimport.NewImporter(st, messageimport.Hooks{}),
+				meetingImporter: meetingimport.NewImporter(st, meetingimport.Hooks{}),
+			}
+			router := api.NewServer(cfg, adapter, nil, adapter.logger).Router()
+			post := func(ctx context.Context, body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/import/"+tc.route, strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				resp := httptest.NewRecorder()
+				router.ServeHTTP(resp, req)
+				return resp
+			}
+			if tc.route == "hex" || tc.route == "muesli" {
+				resp := post(t.Context(), `{"action":"register",`+source+`}`)
+				require.Equal(http.StatusOK, resp.Code, resp.Body.String())
+			}
+
+			trace := &openRunPanic{store: st}
+			logger := slog.New(slog.NewTextHandler(trace, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			resp := post(sqltrace.WithLogger(t.Context(), logger, sqltrace.Options{FullTrace: true}), tc.body)
+			require.True(trace.fired, "no statement ran while the run was open: %s", resp.Body.String())
+			require.Equal(http.StatusInternalServerError, resp.Code)
+			sources, err := st.ListSources("")
+			require.NoError(err)
+			require.Len(sources, 1)
+			run, err := st.GetLatestSync(sources[0].ID)
+			require.NoError(err)
+			require.Equal(store.SyncStatusFailed, run.Status)
+
+			resp = post(t.Context(), tc.body)
+			require.Less(resp.Code, http.StatusMultipleChoices, resp.Body.String())
+		})
+	}
 }

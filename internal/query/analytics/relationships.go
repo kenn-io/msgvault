@@ -179,13 +179,13 @@ func modalitiesFromMask(mask uint8) int {
 
 func (e *Engine) relationshipPeopleFromSQL(join, relationships string) string {
 	people := parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetPeople))
-	return `FROM read_parquet('` + people + `') p
+	return `FROM read_parquet('` + people + `', hive_partitioning=false) p
 ` + join + ` ` + relationships + ` r USING (canonical_id)
 WHERE NOT p.is_owner`
 }
 
 func (e *Engine) relationshipDailySQL() string {
-	return "read_parquet('" + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetRelationshipDaily)) + "')"
+	return "read_parquet('" + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetRelationshipDaily)) + "', hive_partitioning=false)"
 }
 
 func (e *Engine) buildRelationshipRollupSQL(now time.Time) (string, []any) {
@@ -195,14 +195,14 @@ WITH request_clock AS (
 ), indexed_relationships AS (
 	SELECT d.canonical_id,
 	       sum(d.sent_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS sent_decayed,
 	       sum(d.sent_units)::BIGINT AS sent_count,
 	       sum(d.received_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS received_decayed,
 	       sum(d.meeting_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS meetings_decayed,
 	       sum(d.meeting_units)::BIGINT AS meeting_count,
 	       bit_or(d.modality_mask)::UTINYINT AS modality_mask,
@@ -242,11 +242,11 @@ func (e *Engine) buildFilteredRelationshipsSQL(
 	)
 	queryText := logicalSQL + `,
 meeting_owners AS (
-	` + identityindex.MeetingOwnerGroupsSQL("(SELECT entry_num AS message_id FROM logical_people WHERE NOT is_owner AND message_type = 'meeting_transcript')", "relationship_activity_expanded", "read_parquet('"+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+"')") + `
+	` + identityindex.MeetingOwnerGroupsSQL("(SELECT entry_num AS message_id FROM logical_people WHERE NOT is_owner AND message_type = 'meeting_transcript')", "relationship_activity_expanded", "read_parquet('"+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+"', hive_partitioning=false)") + `
 ), relationship_ranked AS (
 	SELECT p.*, ` + identityindex.MeetingCopyRank("p.canonical_id", "p.entry_num", "p.message_type", "p.occurred_at") + ` AS meeting_rank
 	FROM logical_people p
-	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups)) + `', hive_partitioning=false) g ON g.message_id = p.entry_num
 	WHERE NOT p.is_owner AND (p.entry_kind NOT IN ('event','meeting')
 	    OR (p.message_type = 'meeting_transcript'
 	        AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, p.entry_num)))
@@ -280,10 +280,10 @@ meeting_owners AS (
 	WHERE p.entry_kind NOT IN ('event','meeting') OR p.meeting_rank = 1
 ), aggregated AS (
 	SELECT canonical_id,
-	       sum(sent_units * decay)::DOUBLE AS sent_decayed,
+	       sum(sent_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS sent_decayed,
 	       sum(sent_units)::BIGINT AS sent_count,
-	       sum(received_units * decay)::DOUBLE AS received_decayed,
-	       sum(meeting_units * decay)::DOUBLE AS meetings_decayed,
+	       sum(received_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS received_decayed,
+	       sum(meeting_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS meetings_decayed,
 	       sum(meeting_units)::BIGINT AS meeting_count,
 	       bit_or(modality_mask)::UTINYINT AS modality_mask,
 	       max(occurred_at)::TIMESTAMP AS last_at
@@ -301,7 +301,7 @@ SELECT a.canonical_id,
        a.modality_mask,
        a.last_at
 FROM aggregated a
-JOIN read_parquet('` + directory + `') d USING (canonical_id)`
+JOIN read_parquet('` + directory + `', hive_partitioning=false) d USING (canonical_id)`
 	args = append(args,
 		identityindex.RelationshipDecayRate,
 		query.DuckDBDateParam(now),

@@ -5,23 +5,24 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -119,7 +120,7 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 		{
 			name:     "source command error exit code and hint",
 			cmd:      search,
-			err:      &sourceCommandError{err: opserr.NotFound(store.ErrSourceNotFound), code: 4, hint: "register the profile"},
+			err:      opserr.WithExit(opserr.NotFound(store.ErrSourceNotFound), 4, "register the profile"),
 			wantExit: 4,
 			wantCode: "not_found",
 			wantHint: "register the profile",
@@ -159,7 +160,6 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	srv := httptest.NewServer(nil)
 	srv.Close()
-	resetSyncBeeperRoutingGlobals(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Beeper.URL = srv.URL
@@ -170,25 +170,25 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.GetOrCreateSource(sourceTypeBeeper, "telegram")
 	require.NoError(t, err)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cmd := newSyncBeeperCmd()
-	cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs([]string{"--account", "signal", "--account", "telegram"})
-	err = cmd.Execute()
-	require.ErrorContains(t, err, "2 account(s) failed to sync")
-	assert.Contains(t, err.Error(), "\ntelegram:")
-	t.Setenv(daemonCLISubprocessEnv, "")
-	got := classifyCLIError(cmd, err)
-	assert.Equal(t, 7, got.ExitCode)
-	assert.Contains(t, got.Hint, "open Beeper Desktop")
+	adapter := &storeAPIAdapter{store: st, config: cfg, logger: testDiscardLogger()}
+	var stderr bytes.Buffer
+	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"sync-beeper", "--account", "signal", "--account", "telegram"}},
+		func(event api.CLIRunEvent) error {
+			if event.Type == cliStreamStderr {
+				stderr.WriteString(event.Data)
+			}
+			return nil
+		})
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	assert.Contains(t, stderr.String(), "2 account(s) failed to sync")
+	assert.Contains(t, stderr.String(), "\ntelegram:")
+	assert.Contains(t, stderr.String(), "open Beeper Desktop")
+	assert.NotContains(t, stderr.String(), "daemon status")
 }
 
-func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {
+func TestClassifyCLIErrorNetworkHintInBackupScanner(t *testing.T) {
 	assert := assert.New(t)
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	t.Setenv(backupScannerEnv, strconv.Itoa(os.Getppid()))
 
 	got := classifyCLIError(&cobra.Command{Use: "list-folders"},
 		&net.DNSError{Err: "no such host", Name: "mail.example"})
@@ -310,7 +310,7 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
-		case "/api/v1/cli/run":
+		case "/api/v1/cli/draft":
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			_, _ = w.Write([]byte(`{"type":"error","error":"revision_mismatch"}` + "\n"))
 		default:
@@ -446,70 +446,149 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		assert.Equal(6, ExitCode(err))
 		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
 	})
+
+	t.Run("invalid draft flags exit 2 with the draft error code", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"draft", "get", "draft-1", "--json=false"},
+			{"draft", "reply", "42", "--body=test", "--all=false"},
+			{"draft", "delete", "--revision=1", "--", "draft-1"},
+		} {
+			_, err := run(args...)
+			require.Error(err)
+			assert.Equal(2, ExitCode(err))
+			assert.Equal("invalid_args", classifyCLIError(nil, err).Code)
+		}
+	})
 }
 
-func TestInputNotFoundErr(t *testing.T) {
-	tmp := t.TempDir()
-	missing := filepath.Join(tmp, "missing.mbox")
-	_, statErr := os.Stat(missing)
+func TestClassifyCLIErrorMissingFileNotUnavailable(t *testing.T) {
+	missing := fmt.Errorf("open archive: %w", &os.PathError{Op: "lstat", Path: "missing.zip", Err: syscall.ENOENT})
+	got := classifyCLIError(&cobra.Command{Use: "import-tiktok"}, missing)
+	assert.Equal(t, 4, got.ExitCode)
+	assert.Equal(t, "not_found", got.Code)
+	assert.Empty(t, got.Hint)
 
-	t.Run("missing input", func(t *testing.T) {
-		cause := fmt.Errorf("export file: %w", statErr)
-		got := inputNotFoundErr(missing, cause)
-		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
-		require.ErrorIs(t, got, fs.ErrNotExist)
-		classified, ok := errors.AsType[*cliError](got)
-		require.True(t, ok)
-		assert.Equal(t, 4, classified.ExitCode)
-		assert.Equal(t, "file_not_found", classified.Code)
-	})
+	denied := &os.PathError{Op: "open", Path: "secret.zip", Err: syscall.EACCES}
+	gotDenied := classifyCLIError(&cobra.Command{Use: "import-tiktok"}, denied)
+	assert.NotEqual(t, 7, gotDenied.ExitCode)
+	assert.NotEqual(t, "unavailable", gotDenied.Code)
 
-	t.Run("relative input opened by absolute path", func(t *testing.T) {
-		t.Chdir(tmp)
-		abs, err := filepath.Abs("gone.pst")
-		require.NoError(t, err)
-		_, openErr := os.Open(abs)
-		got := inputNotFoundErr("gone.pst", fmt.Errorf("fingerprint pst: %w", openErr))
-		assert.True(t, strings.HasPrefix(got.Error(), `file not found: "gone.pst": fingerprint pst: open `), got.Error())
-	})
+	personNotFound := &daemonclient.APIError{Status: http.StatusNotFound, Code: "person_not_found", Message: "Person profile not found"}
+	assert.Equal(t, 4, ExitCode(personNotFound))
+}
 
-	t.Run("path through a regular file", func(t *testing.T) {
-		file := filepath.Join(tmp, "plain")
-		require.NoError(t, os.WriteFile(file, nil, 0o600))
-		under := filepath.Join(file, "x.mbox")
-		_, err := os.Stat(under)
-		assert.True(t, strings.HasPrefix(inputNotFoundErr(under, err).Error(), `file not found: "x.mbox": `))
-	})
+func TestProxiedChildPreservesExitCode(t *testing.T) {
+	t.Run("exit_code stream event", func(t *testing.T) {
+		server, _ := newDaemonCLIRunnerTestServer(t, nil,
+			`{"type":"stderr","data":"{\"error\":{\"code\":\"not_found\",\"message\":\"open archive: lstat missing.zip: no such file or directory\",\"exit_code\":4}}\n"}`,
+			`{"type":"exit_code","data":"4"}`,
+			`{"type":"error","error":"`+cliSubprocessExitSentinel+`"}`,
+		)
+		dataDir := t.TempDir()
+		writeStatsHTTPDaemonRuntime(t, dataDir, server)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
 
-	t.Run("other failures pass through", func(t *testing.T) {
-		assert := assert.New(t)
-		_, otherErr := os.Stat(filepath.Join(tmp, "imports", "x"))
-		for name, err := range map[string]error{
-			"different path":    fmt.Errorf("create extracted file: %w", otherErr),
-			"permission denied": &fs.PathError{Op: "open", Path: missing, Err: fs.ErrPermission},
-			"no path error":     fmt.Errorf("wrapped: %w", fs.ErrNotExist),
-		} {
-			assert.Same(err, inputNotFoundErr(missing, err), name)
+		var stderr bytes.Buffer
+		cmd := newImportTikTokCmd(forwardImport)
+		cmd.SetContext(ctx)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"someone", "missing.zip", "--json"})
+		err := cmd.Execute()
+		require.ErrorIs(t, err, errCLISubprocessProxied)
+		assert.Equal(t, 4, ExitCode(err))
+		var payload struct {
+			Error cliErrorRecord `json:"error"`
 		}
+		require.NoError(t, json.Unmarshal(stderr.Bytes(), &payload))
+		assert.Equal(t, payload.Error.ExitCode, ExitCode(err))
 	})
 
-	t.Run("unix file names", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("backslash, newline, and quotes are not valid in Windows file names")
-		}
-		for path, name := range map[string]string{
-			filepath.Join(tmp, `2026\backup.mbox`): `2026\backup.mbox`,
-			filepath.Join(tmp, "a\nb.mbox"):        "a\nb.mbox",
-			`"mail.mbox"`:                          `"mail.mbox"`,
-		} {
-			_, err := os.Stat(path)
-			first, _, _ := strings.Cut(inputNotFoundErr(path, err).Error(), ": stat ")
-			quoted, ok := strings.CutPrefix(first, "file not found: ")
-			require.True(t, ok, first)
-			require.NotContains(t, quoted, "\n")
-			var decoded string
-			require.NoError(t, json.Unmarshal([]byte(quoted), &decoded))
-			assert.Equal(t, name, decoded)
-		}
+	t.Run("fallback to json stderr from older daemon", func(t *testing.T) {
+		server, _ := newDaemonCLIRunnerTestServer(t, nil,
+			`{"type":"stderr","data":"{\"error\":{\"code\":\"validation\",\"message\":\"bad flag\",\"exit_code\":3}}\n"}`,
+			`{"type":"error","error":"`+cliSubprocessExitSentinel+`"}`,
+		)
+		dataDir := t.TempDir()
+		writeStatsHTTPDaemonRuntime(t, dataDir, server)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+		var stderr bytes.Buffer
+		cmd := newImportTikTokCmd(forwardImport)
+		cmd.SetContext(ctx)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"someone", "missing.zip", "--json"})
+		err := cmd.Execute()
+		require.ErrorIs(t, err, errCLISubprocessProxied)
+		assert.Equal(t, 3, ExitCode(err))
 	})
+}
+
+func TestClassifyUnixSocketNotExistAsUnavailable(t *testing.T) {
+	t.Parallel()
+	sockErr := &net.OpError{
+		Op:  "dial",
+		Net: "unix",
+		Err: &os.SyscallError{Syscall: "connect", Err: syscall.ENOENT},
+	}
+	got := classifyCLIError(nil, sockErr)
+	assert.Equal(t, 7, got.ExitCode)
+	assert.Equal(t, "unavailable", got.Code)
+}
+
+func TestSyncHTTPPreservesDaemonExitCodeWithoutDuplicateError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		full bool
+		path string
+	}{
+		{name: "sync", full: false, path: "/api/v1/cli/sync"},
+		{name: "sync-full", full: true, path: "/api/v1/cli/sync-full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+				Service: daemonService,
+				Version: Version,
+			}))
+			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.4.0"}`))
+			})
+			mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"accounts":[]}`))
+			})
+			mux.HandleFunc(tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprintln(w, `{"type":"stderr","data":"Error: source 999999 not found\n"}`)
+				_, _ = fmt.Fprintln(w, `{"type":"exit_code","data":"4"}`)
+				_, _ = fmt.Fprintf(w, "{\"type\":\"error\",\"error\":%q}\n", cliSubprocessExitSentinel)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			dataDir := t.TempDir()
+			writeStatsHTTPDaemonRuntime(t, dataDir, server)
+			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+			var stderr bytes.Buffer
+			cmd := &cobra.Command{Use: tc.name}
+			cmd.SetContext(ctx)
+			cmd.SetErr(&stderr)
+
+			err := runSyncHTTP(cmd, daemonclient.CLISyncRequest{
+				Full:        tc.full,
+				SourceID:    999999,
+				SourceIDSet: true,
+			})
+			require.ErrorIs(t, err, errCLISubprocessProxied)
+			assert.Equal(t, 4, ExitCode(err))
+			assert.True(t, cmd.SilenceErrors, "proxied sync error must silence duplicate cobra error output")
+			assert.Contains(t, stderr.String(), "source 999999 not found")
+			assert.NotContains(t, stderr.String(), cliSubprocessExitSentinel)
+		})
+	}
 }

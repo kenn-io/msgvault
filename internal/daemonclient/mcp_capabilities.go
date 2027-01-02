@@ -22,6 +22,9 @@ func (c *Client) MCPCapabilities(ctx context.Context) (*apiprotocol.MCPCapabilit
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized {
+			return nil, handleRawErrorResponse(response, handleErrorBody)
+		}
 		return nil, errors.New("MCP capability discovery unavailable")
 	}
 	const wireLimit = 1 << 20

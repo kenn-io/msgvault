@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 )
 
 func TestDirectoryPeopleAddressLookupBoundsInput(t *testing.T) {
@@ -89,7 +90,7 @@ func BenchmarkDecodeDirectoryPeopleCursorOversized(b *testing.B) {
 // row, even when the durable directory has substantially more people.
 func TestSelectDirectoryPeopleTxBoundsLargeSyntheticDirectory(t *testing.T) {
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 
 	ctx := t.Context()
@@ -122,7 +123,7 @@ func TestSelectDirectoryPeopleTxBoundsLargeSyntheticDirectory(t *testing.T) {
 func TestInitSchemaBackfillsDirectoryProjectionOnce(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory-backfill.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assert.NoError(st.Close()) })
 	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-backfill', 'Backfill Person')`)
 	require.NoError(err)
@@ -210,7 +211,7 @@ func TestOpenExistingDirectoryProjectionRefreshesDirtyRows(t *testing.T) {
 // queue must not turn a valid contact-state insertion into a duplicate error.
 func TestDirectoryDirtyContactStateTriggerIgnoresPreexistingDirtyRowDuringUpsertSQLite(t *testing.T) {
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory-contact-upsert.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 	result, err := st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-contact-upsert', 'Contact Person')`)
 	require.NoError(err)
@@ -232,11 +233,11 @@ func TestDirectoryDirtyContactStateTriggerIgnoresPreexistingDirtyRowDuringUpsert
 
 func applyDirectoryContactAddition(ctx context.Context, st *Store, personID, messageID int64) error {
 	return st.withTxContext(ctx, func(tx *loggedTx) error {
-		return st.applyContactAdditionTx(ctx, tx, personID, ActivityEvent{
-			MessageID: messageID, Channel: ChannelEmail,
+		return activityrecord.ApplyContactAddition(ctx, st.coreTx(tx), personID, activityrecord.Event{
+			MessageID: messageID, Channel: activityrecord.ChannelEmail,
 			OccurredAt: time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC),
-			Direction:  DirectionInbound,
-		}, ContactRevisions{}, true)
+			Direction:  activityrecord.DirectionInbound,
+		}, activityrecord.Revisions{}, true)
 	})
 }
 
@@ -245,7 +246,7 @@ func applyDirectoryContactAddition(ctx context.Context, st *Store, personID, mes
 func TestDirectoryProjectionTokenLookupUsesIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory-plan.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assert.NoError(st.Close()) })
 	for index := range 128 {
 		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`, fmt.Sprintf("plan-%03d", index), fmt.Sprintf("Plan Person %03d", index))
@@ -570,7 +571,7 @@ func waitDirectorySnapshotResult[T any](t *testing.T, results <-chan T) T {
 
 func TestDaemonUpgradeSearchesDirectoryBeforeDeferredWork(t *testing.T) {
 	ctx := t.Context()
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory-upgrade.db"))
+	st := sqliteTestStore(t)
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 	_, err := st.DB().ExecContext(ctx, "INSERT INTO persons (vcard_uid, display_name) VALUES ('zoe', 'Zoë')")
 	require.NoError(t, err)

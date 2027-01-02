@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -26,8 +28,8 @@ var secureReplaceCredentials = fileutil.SecureReplaceFile
 
 // WithCredentialLifecycleLock serializes Matrix device creation and removal
 // across processes. The callback must re-check both credential and source
-// state after acquiring the lock.
-func WithCredentialLifecycleLock(tokensDir string, fn func() error) (retErr error) {
+// state after acquiring the lock. Canceling ctx stops the wait for the lock.
+func WithCredentialLifecycleLock(ctx context.Context, tokensDir string, fn func() error) (retErr error) {
 	if fn == nil {
 		return errors.New("matrix credential lifecycle operation is missing")
 	}
@@ -35,8 +37,12 @@ func WithCredentialLifecycleLock(tokensDir string, fn func() error) (retErr erro
 		return fmt.Errorf("create tokens dir: %w", err)
 	}
 	lifecycleLock := flock.New(filepath.Join(tokensDir, ".matrix-lifecycle.lock"), flock.SetPermissions(0o600))
-	if err := lifecycleLock.Lock(); err != nil {
+	locked, err := lifecycleLock.TryLockContext(ctx, 50*time.Millisecond)
+	if err != nil {
 		return fmt.Errorf("lock Matrix credential lifecycle: %w", err)
+	}
+	if !locked {
+		return fmt.Errorf("lock Matrix credential lifecycle: %w", ctx.Err())
 	}
 	defer func() {
 		if err := lifecycleLock.Unlock(); err != nil && retErr == nil {

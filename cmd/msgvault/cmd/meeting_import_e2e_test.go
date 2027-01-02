@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/meetingimport"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 const meetingImportE2EBody = `{
@@ -62,7 +61,7 @@ func TestMeetingImportAPIToStoreUpdatesCanonicalMessage(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	adapter := &storeAPIAdapter{
 		store: st,
 		meetingImporter: meetingimport.NewImporter(st, meetingimport.Hooks{
@@ -130,7 +129,7 @@ func TestMeetingImportReturnsSuccessWhenCacheRefreshFails(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	cacheErr := errors.New("synthetic cache refresh failure")
 	adapter := &storeAPIAdapter{
 		store: st,

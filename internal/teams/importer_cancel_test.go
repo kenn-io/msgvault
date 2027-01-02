@@ -3,6 +3,7 @@ package teams
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -199,4 +201,57 @@ func TestImportCancelAfterInlineImageCommitRefreshesFlags(t *testing.T) {
 	hasAttachments, attachmentCount := messageAttachmentFlags(t, st, msgID)
 	assert.True(hasAttachments, "has_attachments must match the stored inline image")
 	assert.Equal(rows, attachmentCount, "attachment_count must match the stored inline image")
+}
+
+// Canceling a backfill while it still looks for messages must stop the scan.
+// Otherwise a large archive keeps the daemon busy long after the request ended.
+func TestBackfillInlineMediaCancelStopsScan(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		t.Skip("counts scanned bodies with a SQLite function")
+	}
+	src, err := st.GetOrCreateSource(sourceTypeTeams, "me@example.com")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithType(src.ID, "19:x@thread.v2", "oneOnOne", "DM")
+	require.NoError(err)
+	const messages = 50
+	for i := range messages {
+		id, err := st.UpsertMessage(&store.Message{
+			ConversationID: convID, SourceID: src.ID, SourceMessageID: fmt.Sprintf("m%d", i), MessageType: "teams",
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(id, sql.NullString{},
+			sql.NullString{String: `<img src="https://graph.microsoft.com/v1.0/chats/x/messages/m/hostedContents/1/$value">`, Valid: true}))
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// SQLite calls like() for each body the scan reads.
+	scanned := 0
+	st.DB().SetMaxOpenConns(1)
+	conn, err := st.DB().Conn(t.Context())
+	require.NoError(err)
+	require.NoError(conn.Raw(func(raw any) error {
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
+		require.True(ok)
+		return sqliteConn.RegisterFunc("like", func(pattern, text string) bool {
+			if pattern == "%hostedContents%" {
+				if scanned++; scanned == 3 {
+					cancel()
+				}
+			}
+			return strings.Contains(text, strings.Trim(pattern, "%"))
+		}, false)
+	}))
+	require.NoError(conn.Close())
+
+	client := NewClient("http://127.0.0.1:0", func(context.Context) (string, error) { return "t", nil }, unlimited)
+	sum, err := NewImporter(st, client).BackfillInlineMedia(ctx, ImportOptions{
+		Email: "me@example.com", AttachmentsDir: t.TempDir(),
+	})
+	require.ErrorIs(err, context.Canceled)
+	assert.Zero(t, sum.MessagesProcessed)
+	assert.GreaterOrEqual(t, scanned, 3, "the cancel must land during the scan")
+	assert.Less(t, scanned, messages, "a canceled scan must not read every body")
 }

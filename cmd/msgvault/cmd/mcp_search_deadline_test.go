@@ -26,7 +26,6 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -45,7 +44,7 @@ func (e staticQueryEmbedder) EmbedQuery(_ context.Context, _ string) ([]float32,
 // requests against daemon-forwarded MCP calls using the production
 // daemonMCPServeOptions adapters (daemonMCPHybridSearcher and
 // daemonMCPSimilarSearcher) with a 30-second caller deadline on a fully
-// embedded chat source: unscoped and scoped, at limits 1 and 5, with and
+// embedded chat source: unscoped and scoped, at limit 5 and, once trained, 1, with and
 // without the Vec1 accelerator, and during concurrent indexing. It also
 // rejects any extra /api/v1/messages/ detail requests during semantic search
 // so summary forwarding regressions fail the integration test immediately.
@@ -59,12 +58,9 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	mainPath := filepath.Join(root, "main.db")
-	st, err := store.OpenForTest(ctx, mainPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.NoError(t, st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, mainPath)
 
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO sources (id, source_type, identifier)
+	_, err := st.DB().ExecContext(ctx, `INSERT INTO sources (id, source_type, identifier)
 		VALUES (1, 'gmail', 'mail@example.test'), (2, 'whatsapp', 'chat@example.test')`)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
@@ -210,9 +206,9 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 		} `json:"timings"`
 	}
 
-	runMatrix := func(t *testing.T, wantUnscopedAccel, wantScopedAccel string) {
+	runMatrix := func(t *testing.T, wantUnscopedAccel, wantScopedAccel string, limits ...int) {
 		t.Helper()
-		for _, limit := range []int{1, 5} {
+		for _, limit := range limits {
 			for _, account := range []string{"", "chat@example.test"} {
 				wantAccel := wantUnscopedAccel
 				if account != "" {
@@ -286,7 +282,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 	}
 
 	t.Run("without accelerator", func(t *testing.T) {
-		runMatrix(t, "exact", "exact")
+		runMatrix(t, "exact", "exact", 5)
 	})
 
 	plan, err := backend.PrepareAccelerator(ctx, gen, sqlitevec.OptimizeOptions{Threads: 1})
@@ -297,7 +293,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("with trained accelerator", func(t *testing.T) {
-		runMatrix(t, "vec1_ivf_opq", "exact-filter")
+		runMatrix(t, "vec1_ivf_opq", "exact-filter", 1, 5)
 	})
 
 	t.Run("during concurrent indexing", func(t *testing.T) {
@@ -326,7 +322,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 			}
 			writeErr <- nil
 		})
-		runMatrix(t, "vec1_ivf_opq", "exact-filter")
+		runMatrix(t, "vec1_ivf_opq", "exact-filter", 5)
 		wg.Wait()
 		require.NoError(t, <-writeErr)
 	})

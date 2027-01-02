@@ -1,11 +1,11 @@
 package granola
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/calrecur"
-	"go.kenn.io/msgvault/internal/meetingarchive"
 )
 
 // buildBody renders the single body_text shared by FTS and embeddings:
@@ -45,9 +45,10 @@ func buildBody(n *Note, loc *time.Location) string {
 	if len(n.Transcript) > 0 {
 		b.WriteString("\nTranscript:\n")
 		base := transcriptStartTime(n)
+		micIsLocal := transcriptMicrophoneIsLocal(n.Transcript)
 		for _, seg := range n.Transcript {
-			offset, speaker := seg.StartTime.Sub(base), speakerLabel(seg.Speaker)
-			writeLine(meetingarchive.FormatTranscriptLine(offset, speaker, seg.Text))
+			speaker := speakerLabel(seg.Speaker, micIsLocal)
+			writeLine(formatTranscriptLine(seg, base, speaker))
 		}
 	}
 	return strings.TrimSpace(b.String())
@@ -116,18 +117,64 @@ func noteStartIn(n *Note, loc *time.Location) time.Time {
 	return t
 }
 
+func formatTranscriptLine(seg TranscriptSegment, base time.Time, speaker string) string {
+	text := seg.Text
+	if speaker != "" {
+		text = speaker + ": " + text
+	}
+	if seg.StartTime.IsZero() {
+		return text
+	}
+	offset := max(seg.StartTime.Sub(base), 0)
+	total := int(offset.Seconds())
+	h, m, s := total/3600, (total%3600)/60, total%60
+	stamp := fmt.Sprintf("[%02d:%02d]", m, s)
+	if h > 0 {
+		stamp = fmt.Sprintf("[%d:%02d:%02d]", h, m, s)
+	}
+	return stamp + " " + text
+}
+
+// transcriptMicrophoneIsLocal reports whether source="microphone" unambiguously
+// identifies the local user. Dual-channel desktop recordings separate local
+// microphone audio from remote "speaker" audio and omit per-segment
+// attribution; single-microphone phone/watch/in-person recordings capture all
+// voices on "microphone", so unattributed segments stay unlabeled.
+func transcriptMicrophoneIsLocal(segments []TranscriptSegment) bool {
+	hasSpeakerSource := false
+	for _, seg := range segments {
+		if strings.TrimSpace(seg.Speaker.Attribution) != "" || seg.Speaker.hasAttributionKey {
+			return false
+		}
+		if seg.Speaker.Source == "speaker" {
+			hasSpeakerSource = true
+		}
+	}
+	return hasSpeakerSource
+}
+
 // speakerLabel resolves a display label for a transcript segment: the
-// identified name, then the anonymous diarization bucket, then a Me/Them
-// fallback derived from the audio source.
-func speakerLabel(sp Speaker) string {
-	if sp.Name != "" {
-		return sp.Name
+// identified name, then the anonymous diarization bucket, then Granola's
+// speaker attribution ("me"/"them"), then the dual-channel desktop audio-source
+// fallback.
+func speakerLabel(sp Speaker, micIsLocal bool) string {
+	if name := strings.TrimSpace(sp.Name); name != "" {
+		return name
 	}
-	if sp.DiarizationLabel != "" {
-		return sp.DiarizationLabel
+	if label := strings.TrimSpace(sp.DiarizationLabel); label != "" {
+		return label
 	}
-	if sp.Source == "microphone" {
+	switch strings.ToLower(strings.TrimSpace(sp.Attribution)) {
+	case "me":
+		return "Me"
+	case "them":
+		return "Them"
+	}
+	if sp.Source == "speaker" {
+		return "Them"
+	}
+	if sp.Source == "microphone" && micIsLocal {
 		return "Me"
 	}
-	return "Them"
+	return ""
 }

@@ -151,12 +151,12 @@ func ImportMbox(
 		}
 	}
 	// Ensure / get the source.
-	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+	ownershipCtx := context.WithoutCancel(ctx)
+	src, err := st.GetOrCreateSourceContext(ownershipCtx, opts.SourceType, opts.Identifier)
 	if err != nil {
 		return nil, fmt.Errorf("get/create source: %w", err)
 	}
 	summary.SourceID = src.ID
-	ownershipCtx := context.WithoutCancel(ctx)
 	execution, err := st.AcquireSyncExecutionContext(ownershipCtx, src.ID)
 	if err != nil {
 		return nil, fmt.Errorf("acquire sync execution: %w", err)
@@ -167,7 +167,7 @@ func ImportMbox(
 	if err := execution.RejectConflictingOperation(ownershipCtx); err != nil {
 		return nil, fmt.Errorf("check sync operation: %w", err)
 	}
-	rederive.Heal(ctx, slog.Default(), st, src)
+	rederive.Heal(ctx, log, st, src)
 
 	// Resume from a recovered checkpoint, then create a new run under the
 	// source ownership held for this import.
@@ -203,6 +203,7 @@ func ImportMbox(
 	}
 
 	initialCheckpoint := cp
+	validated := false
 	startRun := func() error {
 		if syncID != 0 {
 			return nil
@@ -213,7 +214,11 @@ func ImportMbox(
 			return fmt.Errorf("start sync: %w", err)
 		}
 		st = st.ScopedToSync(src.ID, syncID)
-		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &initialCheckpoint); err != nil {
+		// Record setup failures without superseding an unfinished import.
+		if !validated {
+			return nil
+		}
+		if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &initialCheckpoint); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save initial checkpoint", "error", err)
@@ -225,15 +230,10 @@ func ImportMbox(
 		if err == nil && ctx.Err() != nil {
 			err = st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp)
 		} else if err == nil {
-			err = st.FailSync(syncID, msg)
+			err = st.FailSyncContext(context.WithoutCancel(ctx), syncID, msg)
 		}
 		if err != nil {
 			log.Warn("failed to record sync end", "error", err)
-		}
-	}
-	if active != nil {
-		if err := startRun(); err != nil {
-			return nil, err
 		}
 	}
 	// Failures are named by their place in the file, so Sources can show
@@ -323,6 +323,12 @@ func ImportMbox(
 		return nil, fmt.Errorf("seek mbox: %w", err)
 	}
 
+	validated = true
+	if active != nil {
+		if err := startRun(); err != nil {
+			return nil, err
+		}
+	}
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
 	var lastCheckpointOffset int64
@@ -490,7 +496,7 @@ func ImportMbox(
 					for _, data := range batch {
 						summary.BytesProcessed += int64(len(data.RawMIME))
 					}
-					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+					if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &cp); err != nil {
 						cp.ErrorsCount++
 						summary.Errors++
 						log.Warn("failed to save checkpoint", "error", err)
@@ -605,7 +611,7 @@ func ImportMbox(
 					lastCheckpointOffset = p.NextOffset
 				}
 				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+					if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &cp); err != nil {
 						cp.ErrorsCount++
 						summary.Errors++
 						log.Warn("failed to save checkpoint", "error", err)
@@ -715,7 +721,7 @@ func ImportMbox(
 			}
 
 			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+				if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &cp); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("failed to save checkpoint", "error", err)
@@ -883,14 +889,14 @@ func ImportMbox(
 	}
 
 	// Final checkpoint and mark sync complete.
-	if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+	if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &cp); err != nil {
 		cp.ErrorsCount++
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
 	}
 
 	if hardErrors {
-		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
+		if err := st.FailSyncContext(context.WithoutCancel(ctx), syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
 			return summary, fmt.Errorf("fail sync: %w", err)
 		}
 		return summary, nil
@@ -906,7 +912,7 @@ func ImportMbox(
 	if cp.ErrorsCount > 0 {
 		finalMsg = fmt.Sprintf("offset:%d errors:%d", r.Offset(), cp.ErrorsCount)
 	}
-	if err := st.CompleteSync(syncID, finalMsg); err != nil {
+	if err := st.CompleteSyncContext(context.WithoutCancel(ctx), syncID, finalMsg); err != nil {
 		return summary, fmt.Errorf("complete sync: %w", err)
 	}
 
@@ -943,7 +949,7 @@ func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
 	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
 }
 
-func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *store.Checkpoint) error {
+func saveMboxCheckpoint(ctx context.Context, st *store.Store, syncID int64, file, export string, cp *store.Checkpoint) error {
 	if syncID == 0 {
 		return nil
 	}
@@ -952,7 +958,7 @@ func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *
 		return err
 	}
 	cp.PageToken = token
-	return st.UpdateSyncCheckpoint(syncID, cp)
+	return st.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
 }
 
 func mboxCheckpointToken(file, export string) (string, error) {
@@ -989,7 +995,7 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{},
+			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{}, false,
 		)
 	}
 }

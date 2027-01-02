@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/rawmessage"
 )
 
@@ -28,7 +29,8 @@ type IMAPMembershipObservation struct {
 	RawSize                  int64
 	Flags                    []string
 	// ArchivedMessageID is the internal ID of the message a flag-only
-	// observation's stored membership points at. It takes precedence over
+	// observation's stored membership points at, or that sync matched a copy
+	// with. It takes precedence over
 	// CanonicalSourceMessageID, which relocation can move to another copy
 	// within the same run. Zero means unknown.
 	ArchivedMessageID int64
@@ -52,8 +54,8 @@ type normalizedIMAPMailboxDelta struct {
 }
 
 // GetIMAPKnownUIDs returns the saved UIDs for each mailbox in a source.
-func (s *Store) GetIMAPKnownUIDs(sourceID int64) (map[string][]uint32, error) {
-	rows, err := s.db.Query(`
+func (s *Store) GetIMAPKnownUIDs(ctx context.Context, sourceID int64) (map[string][]uint32, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT state.mailbox, membership.uid
 		FROM imap_folder_state state
 		LEFT JOIN imap_message_memberships membership
@@ -97,13 +99,11 @@ const aliasUIDChunkSize = 900
 // for the UIDs one run actually fetches: resolving the whole source instead
 // reads every stored membership to use a handful of them.
 func (s *Store) GetIMAPSourceMessageAliases(
-	sourceID int64,
-	mailbox string,
-	uids []uint32,
+	ctx context.Context, sourceID int64, mailbox string, uids []uint32,
 ) (map[string]string, error) {
 	aliases := make(map[string]string, len(uids))
 	for chunk := range slices.Chunk(uids, aliasUIDChunkSize) {
-		if err := s.readIMAPMessageAliases(sourceID, mailbox, chunk, aliases); err != nil {
+		if err := s.readIMAPMessageAliases(ctx, sourceID, mailbox, chunk, aliases); err != nil {
 			return nil, err
 		}
 	}
@@ -113,6 +113,7 @@ func (s *Store) GetIMAPSourceMessageAliases(
 // readIMAPMessageAliases adds one chunk of UIDs to aliases. It is a separate
 // function so each chunk closes its rows before the next query runs.
 func (s *Store) readIMAPMessageAliases(
+	ctx context.Context,
 	sourceID int64,
 	mailbox string,
 	uids []uint32,
@@ -126,7 +127,7 @@ func (s *Store) readIMAPMessageAliases(
 	for _, uid := range uids {
 		args = append(args, uid)
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT membership.uid, messages.source_message_id
 		FROM imap_message_memberships membership
 		JOIN imap_folder_state state
@@ -800,7 +801,7 @@ func (s *Store) captureUntrackedIMAPMessageIDs(
 	if sqlite {
 		boundSQL, redactedSQL = s.dialect.ContentChangedNow(), "0"
 	}
-	var bound requiredTimestamp
+	var bound sqliteutil.RequiredTimestamp
 	var redacted int
 	if err := tx.QueryRowContext(ctx, "SELECT "+boundSQL+", "+redactedSQL).Scan(&bound, &redacted); err != nil {
 		return fmt.Errorf("read IMAP capture bound: %w", err)

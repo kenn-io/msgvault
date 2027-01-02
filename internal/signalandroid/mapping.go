@@ -297,6 +297,27 @@ func contactCardText(contacts string) string {
 	return textutil.ReplaceNUL(strings.Join(texts, "\n\n"))
 }
 
+// formatPollText appends a Signal poll's options below its question text.
+func formatPollText(body string, poll *sigPoll) string {
+	if poll == nil {
+		return body
+	}
+	if body == "" && poll.Question != "" {
+		body = "Poll: " + poll.Question
+	}
+	if len(poll.Options) == 0 {
+		return body
+	}
+	parts := make([]string, 0, len(poll.Options)+1)
+	if body != "" {
+		parts = append(parts, body)
+	}
+	for _, option := range poll.Options {
+		parts = append(parts, "- "+option)
+	}
+	return textutil.ReplaceNUL(strings.Join(parts, "\n"))
+}
+
 // attachmentMediaType classifies an attachment for msgvault's media views.
 func attachmentMediaType(a sigAttachment) string {
 	switch {

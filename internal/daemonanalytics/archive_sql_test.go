@@ -20,10 +20,8 @@ import (
 func TestDaemonArchiveSQLUsesRestrictedEngine(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	c, s := cachetest.SingleMessageStore(t)
+	c, s := publishedStore(t)
 	c.Analytics.AutoBuildCache = false
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
 	ownerEngine, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(ownerEngine.Close()) })
@@ -59,11 +57,9 @@ func TestDaemonRequestSQLEngineMemoryLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			c, s := cachetest.OpenAnalyticsStore(t)
+			c, s := publishedStore(t)
 			c.Analytics.AutoBuildCache = false
 			c.Analytics.QueryMemoryLimit = tc.configured
-			_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			requirements.NoError(err)
 			jobs := NewJobs(t.Context(), nil, nil, func(context.Context, RefreshMode) error { return nil })
 
 			// A nil owner engine makes both routes open a per-request engine.

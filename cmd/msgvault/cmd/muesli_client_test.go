@@ -25,13 +25,12 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/muesli"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestMuesliCommandsReadRecorderConfiguration(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	serverCfg := config.NewDefaultConfig()
 	serverCfg.HomeDir = t.TempDir()
 	serverCfg.Data.DataDir = serverCfg.HomeDir
@@ -52,7 +51,7 @@ func TestMuesliCommandsReadRecorderConfiguration(t *testing.T) {
 	clientCfg.Data.DataDir = clientCfg.HomeDir
 	clientCfg.Remote = config.RemoteConfig{URL: server.URL, APIKey: serverCfg.Server.APIKey, AllowInsecure: true}
 	clientCfg.Muesli = []config.MuesliSource{{Identifier: "recorder", AccountEmail: "user@example.com", DBPath: path, Contacts: &enabledContacts}}
-	for _, command := range []*cobra.Command{addMuesliCmd, syncMuesliCmd} {
+	for _, command := range []*cobra.Command{newAddMuesliCmd(), newSyncMuesliCmd()} {
 		invocationCmd := &cobra.Command{Use: command.Use}
 		invocationCmd.SetContext(testInvocationContext(t.Context(), clientCfg, invocationOptions{}))
 		invocationCmd.SetOut(io.Discard)
@@ -74,13 +73,11 @@ func TestMuesliCommandsReadRecorderConfiguration(t *testing.T) {
 	body, err := st.GetMessageBodyText(t.Context(), messageID)
 	require.NoError(err)
 	assert.Contains(body, "Synthetic hook edit")
-	previousID := syncMuesliMeetingID
-	t.Cleanup(func() { syncMuesliMeetingID = previousID })
-	syncMuesliMeetingID = 42
-	command := &cobra.Command{Use: "sync-muesli"}
+	command := newSyncMuesliCmd()
+	require.NoError(command.Flags().Set("meeting-id", "42"))
 	command.SetContext(testInvocationContext(t.Context(), clientCfg, invocationOptions{}))
 	command.SetOut(io.Discard)
-	require.NoError(syncMuesliCmd.RunE(command, []string{"recorder"}))
+	require.NoError(newSyncMuesliCmd().RunE(command, []string{"recorder"}))
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM messages`).Scan(&count))
 	assert.Equal(1, count, "remote meeting selector must not scan the whole database")
 }
@@ -116,7 +113,7 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			serverCfg := config.NewDefaultConfig()
 			serverCfg.HomeDir = t.TempDir()
 			serverCfg.Data.DataDir = serverCfg.HomeDir
@@ -165,13 +162,13 @@ func TestMuesliBuildCacheRefreshesThroughRegisteredSource(t *testing.T) {
 			register := &cobra.Command{Use: "add-muesli"}
 			register.SetContext(testInvocationContext(t.Context(), clientCfg, invocationOptions{}))
 			register.SetOut(io.Discard)
-			require.NoError(addMuesliCmd.RunE(register, []string{"recorder"}))
+			require.NoError(newAddMuesliCmd().RunE(register, []string{"recorder"}))
 
 			command := addManualSyncCacheFlags(&cobra.Command{Use: "sync-muesli"})
 			require.NoError(command.Flags().Set("build-cache", "true"))
 			command.SetContext(testInvocationContext(t.Context(), clientCfg, invocationOptions{}))
 			command.SetOut(io.Discard)
-			err := syncMuesliCmd.RunE(command, nil)
+			err := newSyncMuesliCmd().RunE(command, nil)
 			if tc.wantErrCode == "" {
 				require.NoError(err)
 			} else {
@@ -232,7 +229,7 @@ func TestMuesliWatchRetriesTransientDaemonFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			st := testutil.NewTestStore(t)
+			st := lendTestArchive(t)
 			serverCfg := config.NewDefaultConfig()
 			serverCfg.HomeDir = t.TempDir()
 			serverCfg.Data.DataDir = serverCfg.HomeDir

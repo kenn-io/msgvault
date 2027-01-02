@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 // FileMetadata is the transactional authority for one attachment row and its
@@ -29,7 +31,7 @@ type FileMetadata struct {
 	AttachmentRole   AttachmentRole
 	RoleSource       AttachmentRoleSource
 	SourcePartKey    string
-	Docbank          []DocbankAttachmentRef
+	Docbank          []ledger.DocbankAttachmentRef
 	ContentID        string
 	receiptHash      string
 }
@@ -43,7 +45,7 @@ func (s *Store) GetFileMetadata(ctx context.Context, id int64) (*FileMetadata, e
 	if !ok {
 		return nil, nil //nolint:nilnil // not-found is a normal metadata lookup result
 	}
-	refs, err := LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", []string{file.receiptHash})
+	refs, err := ledger.LoadDocbankAttachmentRefs(ctx, ReadDBContext(ctx, s.db.DB), s.Rebind, "", []string{file.receiptHash})
 	if err != nil {
 		return nil, err
 	}
@@ -118,8 +120,8 @@ func (s *Store) GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int6
 }
 
 func normalizeFileMetadataStorage(file *FileMetadata, sourceAttachmentID string) {
-	file.ContentHash, file.receiptHash = AttachmentReadHashes(file.ContentHash, file.StoragePath, sourceAttachmentID)
-	if IsURLStoragePath(file.StoragePath) {
+	file.ContentHash, file.receiptHash = ledger.AttachmentReadHashes(file.ContentHash, file.StoragePath, sourceAttachmentID)
+	if ledger.IsURLStoragePath(file.StoragePath) {
 		file.URL = file.StoragePath
 		file.StoragePath = ""
 		file.ContentHash = ""

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,7 +8,7 @@ import (
 
 func TestCheckRelationshipTypeDeleteCASResultRejectsZeroAffectedRows(t *testing.T) {
 	require := require.New(t)
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "relationship-types.db"))
+	st := sqliteTestStore(t)
 
 	created, err := st.CreateRelationshipTypeContext(t.Context(), RelationshipTypeInput{
 		Slug: "mentor", ForwardLabel: "mentor", ReverseLabel: "mentee",

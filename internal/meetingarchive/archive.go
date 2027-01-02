@@ -20,6 +20,12 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+// CheckpointContext gives an interrupted import time to save its last checkpoint
+// and release the source lock, retaining the caller's SQL diagnostics.
+func CheckpointContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
 const (
 	ConversationType = "meeting"
 	MessageType      = "meeting_transcript"

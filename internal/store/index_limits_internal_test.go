@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,10 +12,7 @@ import (
 func TestDirectoryIndexLimitsLongNames(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "directory.db"))
-	requirements.NoError(err)
-	t.Cleanup(func() { assert.NoError(t, st.Close()) })
-	requirements.NoError(st.InitSchema())
+	st := sqliteTestStore(t)
 	count := func(table string, personID int64) (rows int) {
 		requirements.NoError(st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table+` WHERE person_id = ?`, personID).Scan(&rows))
 		return rows

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ func TestProbeMuesliDatabaseRejectsForeignFiles(t *testing.T) {
 }
 
 func TestRunConfiguredMuesliSyncRefusesUnregisteredSource(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 
 	err := runConfiguredMuesliSync(t.Context(), st, config.MuesliSource{
 		Identifier: "removed", AccountEmail: "you@example.com",
@@ -141,16 +140,12 @@ func TestWriteMuesliSummaryReportsContactsState(t *testing.T) {
 }
 
 func TestMuesliCommandsUseInvocationConfiguration(t *testing.T) {
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
-	cfg := &config.Config{Muesli: []config.MuesliSource{{Identifier: "mac"}}}
-	for _, command := range []*cobra.Command{addMuesliCmd, syncMuesliCmd} {
-		t.Run(command.Name(), func(t *testing.T) {
-			cmd := &cobra.Command{}
-			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-
-			err := command.RunE(cmd, []string{"missing"})
-
-			assert.ErrorContains(t, err, `no [[muesli]] entry with identifier "missing" (configured: mac)`)
-		})
+	cfg := callSyncConfig(t)
+	cfg.Muesli = []config.MuesliSource{{Identifier: "mac", AccountEmail: "user@example.com"}}
+	a := &storeAPIAdapter{store: testutil.NewTestStore(t), config: cfg}
+	for _, name := range []string{"add-muesli", "sync-muesli"} {
+		_, stderr, err := runMeetingCLI(t, a, name, "missing")
+		require.EqualError(t, err, cliSubprocessExitSentinel)
+		assert.Contains(t, stderr, "no [[muesli]] entry with identifier \"missing\" (configured: mac)")
 	}
 }

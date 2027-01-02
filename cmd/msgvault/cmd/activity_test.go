@@ -29,10 +29,10 @@ func TestRunActivityBuildLocalUsesConfigAndBackstop(t *testing.T) {
 
 	assert := assert.New(t)
 	require := require.New(t)
-	markDaemonCLISubprocessForTest(t)
+
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
-	cfg = config.NewDefaultConfig()
+	cfg = sourceTestConfig(t)
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 	cfg.Data.DataDir = filepath.Join(t.TempDir(), "data")
@@ -92,19 +92,17 @@ func TestRunActivityBuildLocalUsesConfigAndBackstop(t *testing.T) {
 		},
 	})
 	require.NoError(err)
-	require.NoError(st.Close())
 
 	var output bytes.Buffer
-	command := newActivityCommand()
-	command.SetContext(testCtx)
-	command.SetContext(testCtx)
-	command.SetOut(&output)
-	command.SetArgs([]string{"build"})
-	require.NoError(command.Execute())
+	a := &storeAPIAdapter{store: st, config: cfg}
+	run := func(args ...string) {
+		stdout, stderr, err := runDaemonSource(testCtx, t, a, append([]string{"activity"}, args...)...)
+		require.NoError(err, stderr)
+		output.WriteString(stdout)
+	}
+	run("build")
 	assert.Contains(output.String(), "Projected 2 event(s) in 2 batch(es)")
 
-	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
 	var timezone, localDate string
 	require.NoError(st.DB().QueryRowContext(testCtx, st.Rebind(`
 		SELECT timezone, local_date
@@ -136,35 +134,20 @@ func TestRunActivityBuildLocalUsesConfigAndBackstop(t *testing.T) {
 	_, err = st.DB().ExecContext(testCtx, st.Rebind(
 		`DELETE FROM activity_events WHERE message_id = ?`), messageID)
 	require.NoError(err)
-	require.NoError(st.Close())
 
 	output.Reset()
-	command = newActivityCommand()
-	command.SetContext(testCtx)
-	command.SetContext(testCtx)
-	command.SetOut(&output)
-	command.SetArgs([]string{"build"})
-	require.NoError(command.Execute())
-	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
+	run("build")
+
 	var count int
 	require.NoError(st.DB().QueryRowContext(testCtx, st.Rebind(
 		`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`),
 		messageID).Scan(&count))
 	assert.Zero(count, "ordinary build must not force-scan below the watermark")
-	require.NoError(st.Close())
 
 	output.Reset()
-	command = newActivityCommand()
-	command.SetContext(testCtx)
-	command.SetContext(testCtx)
-	command.SetOut(&output)
-	command.SetArgs([]string{"build", "--backstop"})
-	require.NoError(command.Execute())
+	run("build", "--backstop")
 	assert.Contains(output.String(), "Projected 1 event(s)")
-	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
+
 	require.NoError(st.DB().QueryRowContext(testCtx, st.Rebind(
 		`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`),
 		messageID).Scan(&count))
@@ -363,7 +346,7 @@ func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
 	for _, tc := range []struct {
 		command string
 		want    int
-	}{{"logs", 0}, {importMboxCommand, 1}} {
+	}{{"logs", 0}, {"archive-remote-images", 1}} {
 		t.Run(tc.command, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				sched := scheduler.New(nil)
@@ -373,11 +356,15 @@ func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
 					runs++
 					return nil
 				}}))
-				adapter := &storeAPIAdapter{embeddingsScheduler: sched}
-				require.NoError(t, adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{tc.command}}, nil,
-					func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-						return nil
-					}))
+				adapter := &storeAPIAdapter{embeddingsScheduler: sched, config: sourceTestConfig(t), store: testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))}
+				args := []string{tc.command}
+				if tc.command == "archive-remote-images" {
+					args = append(args, "--allow-tracking")
+					previous := buildCacheSubprocessForRun
+					t.Cleanup(func() { buildCacheSubprocessForRun = previous })
+					buildCacheSubprocessForRun = func(context.Context, bool) error { return nil }
+				}
+				require.NoError(t, adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: args}, nil))
 				synctest.Wait()
 				assert.Equal(t, tc.want, runs)
 			})

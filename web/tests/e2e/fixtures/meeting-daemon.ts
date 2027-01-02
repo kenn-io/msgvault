@@ -66,6 +66,7 @@ export const test = base.extend<{ daemon: MeetingDaemon }>({
           TMPDIR: scratch,
           TZ: "UTC",
           MSGVAULT_TELEMETRY_ENABLED: "0",
+          KENN_NO_PROMO: "1",
         };
         // Match the parent build flags as well as its caches. Dropping -trimpath
         // forces Go to rebuild dependencies within the fixture setup timeout.

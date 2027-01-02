@@ -269,6 +269,9 @@ type ListCLIIdentitiesQuery struct {
 type GetCLIMessageQuery struct {
 	// ID Message numeric ID or source message ID
 	ID string `json:"id" validate:"required"`
+
+	// IncludeSenderClass Include sender authentication and sender class metadata (default true)
+	IncludeSenderClass *bool `json:"include_sender_class,omitempty"`
 }
 
 func (g GetCLIMessageQuery) Validate() error {
@@ -649,7 +652,10 @@ type ListLoopsQuery struct {
 	// PersonID Only loops with this person
 	PersonID *int64 `json:"person_id,omitempty"`
 
-	// Limit Maximum loops to return
+	// Cursor Continue from the next_cursor on the previous page
+	Cursor *string `json:"cursor,omitempty"`
+
+	// Limit Maximum loops and commitments to return per collection
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=1,lte=200"`
 }
 
@@ -1110,6 +1116,27 @@ func (g GetPersonMessagingRoutesQuery) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(g))
 }
 
+type FindPeopleWhoKnowQuery struct {
+	// Topic Plain words; search operators are refused
+	Topic string `json:"topic" validate:"required"`
+
+	// Limit Saved people to return, 1-50; default 10
+	Limit *int64 `json:"limit,omitempty"`
+
+	// Evidence Citations per person, 1-10; default 3
+	Evidence *int64 `json:"evidence,omitempty"`
+
+	// After Messages at or after this time (RFC3339 or YYYY-MM-DD)
+	After *string `json:"after,omitempty"`
+
+	// Before Messages before this time (RFC3339 or YYYY-MM-DD)
+	Before *string `json:"before,omitempty"`
+}
+
+func (f FindPeopleWhoKnowQuery) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(f))
+}
+
 type ListPersonAttributesQuery struct {
 	// History Include superseded values
 	History *bool `json:"history,omitempty"`
@@ -1411,6 +1438,9 @@ type SearchMessagesQuery struct {
 
 	// MinScore Minimum chunk score for included excerpts; does not filter ranked messages
 	MinScore *float32 `json:"min_score,omitempty"`
+
+	// Rerank Rescore top vector or hybrid hits with [vector.rerank]. Omitted follows [vector.rerank].default; true returns 503 rerank_unavailable when reranking is not configured
+	Rerank *bool `json:"rerank,omitempty"`
 
 	// MessageType Message type filter; repeat or comma-separate for multiple values
 	MessageType *string `json:"message_type,omitempty"`

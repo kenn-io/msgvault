@@ -109,22 +109,28 @@ msgvault person create --name "Alex Example" --email alex@example.test --if-exis
 Name-only calls create a new person each time. Direct HTTP requests to older
 daemons reject the unknown `if_exists` field.
 
-When all matching contacts identify one saved person, the command returns that
-person without changing its saved profile. Supplied `name`, `org`, `title`,
-`note`, and `address` are ignored on a match. The JSON `ensure` field reports
-`status: matched_existing`; `unapplied_contacts` lists only supplied contacts
-that did not match and were not added, not other ignored fields. A new person
-reports `status: created`. With `--publish`, only a newly created person is
+With `--if-exists return`, if all matching contacts identify one saved person,
+msgvault returns that person without changing their saved profile and ignores
+any supplied `name`, `org`, `title`, `note`, and `address`. In JSON output, the
+`ensure` field reports `status: matched_existing`, and `unapplied_contacts`
+lists only supplied contacts that did not match and were not added, not other
+ignored fields. When msgvault creates a new person instead, `ensure` reports
+`status: created`. If you also pass `--publish`, only a newly created person is
 published.
-Current curated contacts take precedence over unbound observations of that
-same value. A match bound to another saved person or an unbound cluster on an
-uncurated contact still counts toward ambiguity.
 
-An unbound participant cluster returns `person_matches_participant` with a
-CLI argv array and an MCP tool-and-arguments call in `details.next`. Multiple
-saved people or separate clusters return `person_ambiguous` with `details.candidates`; resolve them explicitly.
-Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
-`--json` includes candidate IDs and other structured resolution details. See
+Current curated contacts take precedence over unbound observations of that same
+value. A match bound to another saved person, or an unbound cluster on an
+uncurated contact, still counts toward ambiguity.
+
+Two conflict cases exit with an error:
+
+- **`person_matches_participant`.** Returned for an unbound participant cluster,
+  with a CLI argv array and an MCP tool-and-arguments call in `details.next`.
+- **`person_ambiguous`.** Returned for multiple saved people or separate
+  clusters, with `details.candidates`; resolve them explicitly.
+
+Text-mode ambiguity errors print a summary, while `--json` includes candidate
+IDs and other structured resolution details. See
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
@@ -495,28 +501,30 @@ msgvault person directory --organization-id 3 --category colleague --json
 msgvault person directory --organization-id 3 --query "Alex Example" --json
 ```
 
-The organization list matches canonical names and current saved names (aliases,
-former names, legal names, and abbreviations) by prefix, including searches in
-the browser. Multiple organizations can share a saved name; select the intended ID
-rather than the first result. `--organization-id` selects only saved people
-with current curated employment at that active organization. An unknown,
-retired, or merged organization ID returns no members. Ended employment is
-excluded. Resolve the active organization again after an organization merge.
+Both `organization list` and searches in the browser match canonical names and
+current saved names (aliases, former names, legal names, and abbreviations) by
+prefix. Multiple organizations can share a saved name; choose the intended ID
+rather than the first result. Passing `--organization-id` selects only saved
+people with current curated employment at that active organization, excluding
+ended employment. An unknown, retired, or merged organization ID returns no
+members; after an organization merge, resolve the active organization again.
 
-`--organization` matches the current canonical organization name instead of its
-ID. `--category`, `--contact-state active|inactive`, and the other directory
-filters intersect. Contact state describes archived contact activity, not
-employment status. Use `--limit` to set the page size, up to 100. Follow every `next_cursor` with the
-same filters to enumerate matching saved people. This is not a census of all
-employees: unpromoted identities and missing employment records are outside
-this directory. People with the same name keep separate IDs and vCard UIDs.
+To match by current canonical organization name instead of ID, use
+`--organization`. `--category`, `--contact-state active|inactive`, and the
+other directory filters intersect, and contact state describes archived contact
+activity rather than employment status. Set the page size with `--limit` (up to
+100), and follow every `next_cursor` with the same filters to enumerate matching
+saved people. This directory is not a census of all employees: unpromoted
+identities and missing employment records stay outside it, and people who share
+a name keep separate IDs and vCard UIDs.
 
-In MCP, call `list_organizations` with `query`, then `list_directory_people`
-with the chosen `organization_id`. Follow organization `has_more`/`offset`
-and directory `next_cursor`; pages reflect live data between requests. Read a
-selected person's current fields with `get_person_profile`. Attribute values
-retain their `source` and `active_from` provenance. Private Notes remain in the
-separate `get_person_notes` tool.
+In MCP, call `list_organizations` with `query`, then pass the chosen
+`organization_id` to `list_directory_people`. Page through organizations using
+`has_more` and `offset`, and through the directory using `next_cursor`; pages
+reflect live data between requests. To read a selected person's current fields,
+call `get_person_profile`, where attribute values retain their `source` and
+`active_from` provenance. Private Notes remain in the separate
+`get_person_notes` tool.
 
 ## Keep private notes
 
@@ -613,6 +621,47 @@ current profile document. It excludes observations, private Notes, sensitive
 attributes, historical values, and unsupported attribute types. Use the exact
 directory for membership enumeration and `get_person_profile` for current
 values and provenance.
+
+## Find who knows about a topic
+
+On unreleased `main`, find the people who wrote about a topic:
+
+```bash
+msgvault person who-knows "kubernetes networking"
+msgvault person who-knows "certificate rotation" --after 2026-01-01 --json
+```
+
+The command lists up to 10 saved people, then up to 5 unsaved contacts. Each
+entry shows a score split into its message part and its declared part, the
+number of matching messages the person wrote, and dated citations labeled
+`(message <id>)`, which you can open with `msgvault show-message <id>`. Unsaved
+contacts are senders bound to no saved person and show `(participant <id>)`;
+promote one with `msgvault person promote <participant-id>`. The topic is plain
+words; search operators such as `from:` are refused.
+
+The search uses the 200 best active matches that count, found via full-text
+search (falling back to subjects and snippets if FTS is unavailable). It looks
+through at most 2,000 matches to find them. Each counted message weighs its recency, which halves every 180 days and stops at
+0.1, measured from today or from `--before` when that date is in the past. In
+each conversation, the best message contributes full weight and each additional
+message contributes one tenth, rewarding evidence across threads. The message
+part of the score is `log(1 + total weight)`. List mail and email from a sender
+you never wrote to earn the weight of their best single message only,
+and each such sender uses one of the 200 places however often they write.
+
+A matching user- or address-book-declared `ask_me_about` value adds 0.25 and
+prints as `declared: ...`. For someone who wrote about the topic, a value
+matches when one side's words all appear in the other; a saved person with no
+matching messages is listed as `declared, no messages` only when a value holds
+every word of the topic. Only email and chat messages count, so GitHub threads,
+feeds, deliveries, calls, meeting transcripts, and calendar entries do not. You
+(across linked addresses) and automated senders (`noreply@`, bots, webhooks) are
+excluded. A citation's
+`sender_authenticated` is true only when the source sets the sender; email
+citations print `unverified sender`.
+
+The owner-only [HTTP endpoint](/docs/api-server/#find-who-knows-about-a-topic)
+provides the same result. See the [CLI options](/docs/cli-reference/#person-who-knows).
 
 ## Find files related to a person
 

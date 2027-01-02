@@ -216,6 +216,7 @@ type CLIHybridSearchRequest struct {
 	Offset         int
 	IncludeMatches bool
 	MinScore       float64
+	Rerank         *bool
 }
 
 type CLIHybridSearch struct {
@@ -231,12 +232,22 @@ type CLIHybridSearch struct {
 	HasMore               bool
 	RankingLimitReached   int
 	CandidateLimitReached int
+	Rerank                *CLIHybridRerank
 }
 
 type CLIHybridSearchTimings struct {
 	QueryEmbeddingMS int64 `json:"query_embedding_ms"`
 	RetrievalMS      int64 `json:"retrieval_ms"`
 	HydrationMS      int64 `json:"hydration_ms"`
+	RerankMS         int64 `json:"rerank_ms,omitzero"`
+}
+
+// CLIHybridRerank reports the daemon's rerank stage.
+type CLIHybridRerank struct {
+	Applied    bool   `json:"applied"`
+	Model      string `json:"model"`
+	Candidates int    `json:"candidates"`
+	Fallback   string `json:"fallback,omitempty"`
 }
 
 type CLIHybridGeneration struct {
@@ -257,6 +268,7 @@ type CLIHybridSearchResult struct {
 	RRFScore         *float64
 	BM25Score        *float64
 	VectorScore      *float64
+	RerankScore      *float64
 	SubjectBoosted   bool
 	Matches          []CLIHybridSearchMatch
 	MatchesTruncated bool
@@ -635,6 +647,19 @@ func (c *Client) RunCLIRepairMessageWithPreflight(
 	)
 }
 
+func (c *Client) RunDraft(ctx context.Context, req apiprotocol.DraftRequest, output func(stream, data string) error) error {
+	body := generated.RunDraftBody{
+		Operation: generated.DraftRequestOperation(req.Operation), DraftID: optionalString(req.DraftID),
+		Account: req.Account, SourceID: req.SourceID, From: req.From, To: req.To, Cc: req.Cc, Bcc: req.Bcc,
+		Subject: req.Subject, Body: req.Body, Conversation: req.Conversation, ReplyTo: req.ReplyTo, Revision: req.Revision,
+		All: optionalBool(req.All), Strict: optionalBool(req.Strict), ValidateOnly: optionalBool(req.ValidateOnly), JSON: optionalBool(req.JSON),
+	}
+	if req.MessageID != 0 {
+		body.MessageID = &req.MessageID
+	}
+	return c.runCLIStream(ctx, "/api/v1/cli/draft", "run", &generated.RunDraftRequestOptions{Body: &body}, output)
+}
+
 func (c *Client) RunCLICommand(
 	ctx context.Context,
 	req CLIRunRequest,
@@ -902,7 +927,7 @@ func (c *Client) runCLIStream(
 
 	return decodeCLIStream(resp.Body, operation, func(event cliStreamEvent) (bool, error) {
 		switch event.Type {
-		case "stdout", "stderr", "outcome":
+		case "stdout", "stderr", "outcome", "exit_code":
 			if output != nil && event.Data != "" {
 				if err := output(event.Type, event.Data); err != nil {
 					return false, err
@@ -1012,6 +1037,7 @@ func (c *Client) GetCLIHybridSearch(
 				Offset:          optionalPositiveInt64(req.Offset),
 				IncludeMatches:  optionalBool(req.IncludeMatches),
 				MinScore:        optionalFloat32(req.MinScore),
+				Rerank:          req.Rerank,
 				Sender:          optionalString(req.Filter.Sender),
 				Recipient:       optionalString(req.Filter.Recipient),
 				Domain:          optionalString(req.Filter.Domain),
@@ -1496,11 +1522,19 @@ func (c *Client) RebuildCLIFTS(
 }
 
 func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDetail, error) {
+	return c.GetCLIMessageWithOptions(ctx, id, true)
+}
+
+func (c *Client) GetCLIMessageWithOptions(ctx context.Context, id string, includeSenderClass bool) (*query.MessageDetail, error) {
+	q := &generated.GetCLIMessageQuery{ID: id}
+	if !includeSenderClass {
+		q.IncludeSenderClass = &includeSenderClass
+	}
 	resp, err := APIResponseWithNotFound(
 		c,
 		func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
 			return client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
-				Query: &generated.GetCLIMessageQuery{ID: id},
+				Query: q,
 			})
 		},
 		func(resp *generated.GetCLIMessageResp) error {

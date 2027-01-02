@@ -24,7 +24,8 @@ import (
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -33,11 +34,11 @@ type optOutSyncRemote struct{ puts int }
 func (*optOutSyncRemote) Discover(context.Context, string) (carddav.Discovery, error) {
 	return carddav.Discovery{}, nil
 }
-func (*optOutSyncRemote) Pull(context.Context, store.CardDAVAddressBook, string, *carddav.Budget) (store.CardDAVSyncPlan, error) {
-	return store.CardDAVSyncPlan{ReplaceAll: true}, nil
+func (*optOutSyncRemote) Pull(context.Context, carddavrecord.AddressBook, string, *carddav.Budget) (carddavrecord.SyncPlan, error) {
+	return carddavrecord.SyncPlan{ReplaceAll: true}, nil
 }
-func (*optOutSyncRemote) Get(_ context.Context, href string) (store.CardDAVRemoteResource, bool, error) {
-	return store.CardDAVRemoteResource{Href: href}, true, nil
+func (*optOutSyncRemote) Get(_ context.Context, href string) (carddavrecord.RemoteResource, bool, error) {
+	return carddavrecord.RemoteResource{Href: href}, true, nil
 }
 func (r *optOutSyncRemote) Put(context.Context, string, []byte, string, bool) error {
 	r.puts++
@@ -53,7 +54,7 @@ func TestCardDAVMCPOptOutBeforeFirstPublication(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example/dav", Username: "synthetic@example.com"}
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
 		BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username,
 		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
@@ -96,8 +97,8 @@ func TestCardDAVMCPOptOutBeforeFirstPublication(t *testing.T) {
 	_, err = svc.Sync(ctx, carddav.SyncOptions{})
 	require.NoError(t, err)
 	assert.Zero(t, remote.puts)
-	_, err = st.GetCardDAVPublicationContext(ctx, person.ID)
-	assert.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+	_, err = carddavrepo.New(st.Core()).GetPublication(ctx, person.ID)
+	assert.ErrorIs(t, err, carddavrecord.ErrPublicationNotFound)
 }
 
 func cardDAVOperationFixture(t *testing.T, observe ...func(*http.Request, []byte)) (*daemonMCPOperations, int64, *store.Store) {
@@ -107,15 +108,15 @@ func cardDAVOperationFixture(t *testing.T, observe ...func(*http.Request, []byte
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.CardDAV = config.CardDAVConfig{BaseURL: "https://contacts.example/default", Username: "default@example.com"}
 	cfg.CardDAVConnections = map[string]config.CardDAVConfig{"work": {BaseURL: "https://contacts.example/dav", Username: "work@example.com", OAuthApp: "private-app"}}
-	st := testutil.NewSQLiteTestStore(t)
+	st := lendEmptyArchive(t)
 	_, _, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "default", BaseURL: "https://contacts.example/default", Username: "default@example.com", PrincipalURL: "https://contacts.example/default/principal/", HomeURL: "https://contacts.example/default/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/default/books/one/", DisplayName: "Default", CanCreate: new(true)}}})
 	require.NoError(t, err)
 	account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{ConnectionName: "work", BaseURL: "https://contacts.example/dav", Username: "work@example.com", PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/one/", DisplayName: "Example", CanCreate: new(true)}}})
 	require.NoError(t, err)
 	require.Len(t, books, 1)
-	run, err := st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{AccountID: account.ID, Trigger: store.CardDAVSyncTriggerManual})
+	run, err := carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{AccountID: account.ID, Trigger: carddavrepo.SyncTriggerManual})
 	require.NoError(t, err)
-	_, err = st.FinishCardDAVSyncRunContext(t.Context(), run.ID, store.CardDAVSyncRunFinish{State: store.CardDAVSyncRunFailed, ErrorCode: "synthetic", ErrorMessage: "private diagnostic"})
+	_, err = carddavrepo.New(st.Core()).FinishSyncRun(t.Context(), run.ID, carddavrepo.SyncRunFinish{State: carddavrepo.SyncRunFailed, ErrorCode: "synthetic", ErrorMessage: "private diagnostic"})
 	require.NoError(t, err)
 	controller, err := api.NewCardDAVController(cfg, st, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
@@ -234,8 +235,8 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	backend, workBook, st := cardDAVOperationFixture(t)
-	book := func(id int64) store.CardDAVAddressBook {
-		books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	book := func(id int64) carddavrecord.AddressBook {
+		books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 		require.NoError(err)
 		for _, b := range books {
 			if b.ID == id {
@@ -243,9 +244,9 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 			}
 		}
 		require.FailNow("book not found")
-		return store.CardDAVAddressBook{}
+		return carddavrecord.AddressBook{}
 	}
-	all, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	all, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), carddavrecord.AllAccounts)
 	require.NoError(err)
 	require.Len(all, 2)
 	defaultBook := all[0].ID
@@ -502,19 +503,19 @@ func TestCardDAVConflictReadsKeepDurableIdentity(t *testing.T) {
 	require := require.New(t)
 	backend, bookID, st := cardDAVOperationFixture(t)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), bookID, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
-	account, err := st.GetCardDAVAccountByNameContext(t.Context(), "work")
+	account, err := carddavrepo.New(st.Core()).GetAccountByName(t.Context(), "work")
 	require.NoError(err)
 	require.NotNil(account)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	books, err := carddavrepo.New(st.Core()).ListAddressBooks(t.Context(), account.ID)
 	require.NoError(err)
 	require.Len(books, 1)
 	base := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic\r\nFN:Base Example\r\nEND:VCARD\r\n")
 	href := "https://contacts.example/books/one/synthetic.vcf"
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: bookID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, NextSyncToken: "synthetic-token", Upserts: []store.CardDAVRemoteResource{{Href: href, RemoteUID: "synthetic", RemoteETag: `"one"`, RemoteBody: base, SemanticHash: "synthetic-hash", DisplayName: "Base Example"}}})
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), carddavrecord.SyncPlan{AddressBookID: bookID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: books[0].SyncRevision, NextSyncToken: "synthetic-token", Upserts: []carddavrecord.RemoteResource{{Href: href, RemoteUID: "synthetic", RemoteETag: `"one"`, RemoteBody: base, SemanticHash: "synthetic-hash", DisplayName: "Base Example"}}})
 	require.NoError(err)
-	mapping, err := st.GetCardDAVResourceContext(t.Context(), bookID, href)
+	mapping, err := carddavrepo.New(st.Core()).GetResource(t.Context(), bookID, href)
 	require.NoError(err)
-	conflict, err := st.RecordCardDAVConflictContext(t.Context(), store.CardDAVConflictCapture{AddressBookID: bookID, Href: href, ExpectedMappingRevision: mapping.MappingRevision, BaseLocalHash: mapping.LocalHash, LocalHash: mapping.LocalHash, BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag, RemoteETag: `"two"`, LocalBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic\r\nFN:Local Example\r\nEND:VCARD\r\n"), RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic\r\nFN:Remote Example\r\nEND:VCARD\r\n")})
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), carddavrecord.ConflictCapture{AddressBookID: bookID, Href: href, ExpectedMappingRevision: mapping.MappingRevision, BaseLocalHash: mapping.LocalHash, LocalHash: mapping.LocalHash, BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag, RemoteETag: `"two"`, LocalBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic\r\nFN:Local Example\r\nEND:VCARD\r\n"), RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:synthetic\r\nFN:Remote Example\r\nEND:VCARD\r\n")})
 	require.NoError(err)
 	listed, err := backend.ExecuteOperation(t.Context(), "list_carddav_conflicts", nil)
 	require.NoError(err)

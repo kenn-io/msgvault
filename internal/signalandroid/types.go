@@ -9,6 +9,7 @@ package signalandroid
 
 import (
 	"database/sql"
+	"log/slog"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -67,6 +68,9 @@ type ImportOptions struct {
 
 	// BatchSize is the number of messages read per query.
 	BatchSize int
+
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // DefaultOptions returns ImportOptions with the default limits.
@@ -140,6 +144,13 @@ type sigMessage struct {
 	RemoteDeleted    int64          `json:"remote_deleted,omitzero"`
 	ScheduledDate    int64          `json:"scheduled_date,omitzero"`
 	SharedContacts   string         `json:"shared_contacts,omitzero"` // Signal's own JSON, unparsed
+	Poll             *sigPoll       `json:"poll,omitzero"`
+}
+
+// sigPoll holds the question and options of a Signal poll message.
+type sigPoll struct {
+	Question string   `json:"question,omitzero"`
+	Options  []string `json:"options,omitzero"`
 }
 
 // sigAttachment is one attachment row.

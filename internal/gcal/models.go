@@ -54,6 +54,7 @@ type EventsPage struct {
 	NextPageToken string  `json:"nextPageToken,omitempty"`
 	NextSyncToken string  `json:"nextSyncToken,omitempty"`
 	TimeZone      string  `json:"timeZone,omitempty"`
+	AccessRole    string  `json:"accessRole,omitempty"`
 }
 
 // CalendarListPage is one page of calendarList.list.

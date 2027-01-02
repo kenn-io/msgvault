@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -173,7 +174,7 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 		INSERT INTO message VALUES
 			(100, 10, 1, 'document-message', NULL, 1000, 9, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
-			(103, 10, 1, 'missing-media', NULL, 4000, 90, 'Receipt', 0, 0);
+			(103, 10, 1, 'missing-media', NULL, 4000, 0, 'Receipt', 0, 0);
 		INSERT INTO message_media VALUES
 			(100, 'application/pdf', 0, 'Media/WhatsApp Documents/report.pdf', NULL, NULL, NULL, 'Signed lease'),
 			(101, 'image/webp', 999, 'sticker.webp', 64, 48, NULL, NULL);
@@ -403,7 +404,7 @@ func TestImportNewMessagesWithoutFiles(t *testing.T) {
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(driverConn any) error {
-		sqlite, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqlite, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(t, ok, "expected SQLite connection, got %T", driverConn)
 		afterRaw := false
 		sqlite.RegisterUpdateHook(func(_ int, _, table string, _ int64) {
@@ -458,7 +459,7 @@ func TestImportMediaSearchAfterReimport(t *testing.T) {
 		for _, result := range results {
 			ids = append(ids, result.SourceMessageID)
 		}
-		assert.ElementsMatch(t, []string{"location", "document-message", "sticker-message"}, ids)
+		assert.ElementsMatch(t, []string{"location", "document-message", "sticker-message", "missing-document"}, ids)
 	}
 	check()
 	_, err = st.DB().ExecContext(ctx, `

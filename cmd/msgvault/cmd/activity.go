@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 )
 
 const (
@@ -38,7 +40,7 @@ func newActivityCommand() *cobra.Command {
 		Short: "Project archived messages into dated activity",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			return runActivityBuildLocal(cmd, backstop)
@@ -61,12 +63,12 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	st, cleanup, err := requestStore(cmd.Context())
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	projector, err := activitypkg.NewProjector(st, activitypkg.Options{
+	projector, err := activitypkg.NewProjector(activityrepo.New(st), activitypkg.Options{
 		Timezone:              cfg.Activity.Timezone,
 		MaxDirectCounterparts: cfg.Activity.MaxDirectCounterparts,
 		BatchSize:             cfg.Activity.BatchSize,
@@ -136,7 +138,7 @@ func registerActivityProjectionJob(
 	if log == nil {
 		log = slog.Default()
 	}
-	projector, err := activitypkg.NewProjector(st, activitypkg.Options{
+	projector, err := activitypkg.NewProjector(activityrepo.New(st), activitypkg.Options{
 		Timezone:              activityConfig.Timezone,
 		MaxDirectCounterparts: activityConfig.MaxDirectCounterparts,
 		BatchSize:             activityConfig.BatchSize,
@@ -151,7 +153,7 @@ func registerActivityProjectionJob(
 		Preemptible: true,
 		MaxRuntime:  activityProjectionMaxRuntime,
 		Schedule:    activityConfig.Schedule,
-		Run:         activityProjectionRun(projector.RunOnce, st.ContactRevisionsContext, log),
+		Run:         activityProjectionRun(projector.RunOnce, activityrepo.New(st).ContactRevisionsContext, log),
 	})
 }
 
@@ -159,10 +161,10 @@ func registerActivityProjectionJob(
 // continuation chain, including passes resumed after scheduler interruptions.
 func activityProjectionRun(
 	runOnce func(context.Context) (activitypkg.RunResult, error),
-	revisions func(context.Context) (store.ContactRevisions, error),
+	revisions func(context.Context) (activityrecord.Revisions, error),
 	log *slog.Logger,
 ) func(context.Context) error {
-	var baseline *store.ContactRevisions
+	var baseline *activityrecord.Revisions
 	return func(ctx context.Context) (err error) {
 		budgetExpired := func() bool { return errors.Is(context.Cause(ctx), jobctx.ErrRunBudgetExceeded) }
 		yielded := func() bool { return budgetExpired() || jobctx.YieldedToWaiter(ctx) || jobctx.PreemptionRequested(ctx) }

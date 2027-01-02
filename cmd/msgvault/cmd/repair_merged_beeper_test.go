@@ -3,8 +3,6 @@ package cmd
 import (
 	"bytes"
 	"errors"
-	"os"
-	"strconv"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -30,18 +28,11 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) SELECT id,?,'beeper_json','none' FROM messages`, []byte(`{"id":"msg","accountID":"owner","chatID":"room","senderID":"@sender:example.test"}`))
 
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	adapter := &storeAPIAdapter{store: st, config: cfg}
 	run := func(args ...string) (string, error) {
-		var out bytes.Buffer
-		cmd := newSyncBeeperCmd()
-		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-		cmd.SetOut(&out)
-		cmd.SetErr(&out)
-		cmd.SetArgs(append([]string{"repair-merged"}, args...))
-		err := cmd.Execute()
-		return out.String(), err
+		return maintenanceOutput(t.Context(), adapter, append([]string{"sync-beeper", "repair-merged"}, args...)...)
 	}
-	out, err := run()
+	out, err := maintenanceOutput(t.Context(), adapter, "sync-beeper", "--verbose", "--log-level", "error", "repair-merged")
 	require.NoError(t, err)
 	assert.Contains(t, out, "other: 1 hide, 0 keep")
 	var live int
@@ -80,7 +71,7 @@ func TestBeeperMergedRepairUsesDaemonRunner(t *testing.T) {
 		assert.Equal(t, []string{"sync-beeper", "repair-merged", "--yes"}, req.Args)
 	}, `{"type":"stdout","data":"done\n"}`, `{"type":"complete"}`)
 	root := &cobra.Command{Use: "msgvault"}
-	root.AddCommand(newSyncBeeperCmd())
+	root.AddCommand(newSyncBeeperCmd(nil))
 	root.SetContext(configureRemoteDaemonForTest(t, server.URL))
 	var out bytes.Buffer
 	root.SetOut(&out)

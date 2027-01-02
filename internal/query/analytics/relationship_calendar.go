@@ -109,7 +109,7 @@ func (e *Engine) relationshipTemperatureSummary(
 		       temperature_effective_at, temperature_score_version,
 		       CAST(to_json(annual_temperatures) AS VARCHAR),
 		       peak_temperature, peak_year
-		FROM read_parquet('`+directory+`')
+		FROM read_parquet('`+directory+`', hive_partitioning=false)
 		WHERE canonical_id = ? AND NOT is_owner
 	`, canonicalID).Scan(
 		&response.Current.Temperature,
@@ -229,7 +229,7 @@ func (e *Engine) relationshipCalendarDays(
 	// the activity view at every textual reference. Naming the window and the
 	// transcript rows once as CTEs keeps planning from repeating that work.
 	// Owner meeting evidence reads only transcript rows.
-	facts := identityindex.RelationshipTemperatureFactsSQL("calendar_activity", "calendar_transcripts", "read_parquet('"+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+"')", cutoff)
+	facts := identityindex.RelationshipTemperatureFactsSQL("calendar_activity", "calendar_transcripts", "read_parquet('"+parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetMeetingGroups))+"', hive_partitioning=false)", cutoff)
 	rows, err := e.DB().QueryContext(ctx, `
 		WITH calendar_activity AS MATERIALIZED `+activity+`,
 		calendar_transcripts AS (

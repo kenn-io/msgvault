@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -165,28 +166,11 @@ func chatHandleVersionTx(ctx context.Context, tx *loggedTx, personID, bookID int
 	if err != nil {
 		return "", err
 	}
-	var book CardDAVAddressBook
+	var book carddavrecord.AddressBook
 	if err := json.Unmarshal(versions, &book.SupportedVCardVersions); err != nil {
 		return "", err
 	}
 	return book.PublicationVersion(stored), nil
-}
-
-// PublicationVersion preserves an existing card's format. New cards use v4
-// only when it is the sole advertised version.
-func (book CardDAVAddressBook) PublicationVersion(stored vcard.Version) vcard.Version {
-	if stored == vcard.Version30 || stored == vcard.Version40 {
-		return stored
-	}
-	if len(book.SupportedVCardVersions) == 0 {
-		return vcard.Version30
-	}
-	for _, version := range book.SupportedVCardVersions {
-		if version != string(vcard.Version40) {
-			return vcard.Version30
-		}
-	}
-	return vcard.Version40
 }
 
 func publicChatHandle(kind ContactAddressKind, value string) bool {

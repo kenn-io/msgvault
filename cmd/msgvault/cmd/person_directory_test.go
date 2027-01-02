@@ -221,12 +221,8 @@ func TestPersonDirectoryCommandHumanOutputShowsRecentContactFields(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 	_, testCtx := personDirectoryTestResponse(t, http.StatusOK, personDirectoryCLIPayload)
-	savedJSON := personJSON
-	personJSON = true
-	t.Cleanup(func() { personJSON = savedJSON })
 	output, err := runPersonDirectoryCommand(testCtx, t)
 	require.NoError(err)
-	assert.True(personJSON)
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(lines, 4)
 	columns := regexp.MustCompile(` {2,}`)

@@ -1,13 +1,14 @@
 package store_test
 
 import (
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
-	"testing"
-	"time"
 )
 
 func TestVisualColdPolicyNeverUsesColdContext(t *testing.T) {

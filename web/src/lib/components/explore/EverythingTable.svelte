@@ -65,6 +65,8 @@
     /** The server's time order. With `onTimeSort`, the Time header toggles it. */
     timeSort?: SortDirection;
     onTimeSort?: () => void;
+    /** No scope, search, or filter narrows the rows, so none means nothing is saved. */
+    unfiltered?: boolean;
   }
 
   let {
@@ -96,7 +98,8 @@
     onVisibleRows = undefined,
     onRetry = undefined,
     timeSort = 'desc',
-    onTimeSort = undefined
+    onTimeSort = undefined,
+    unfiltered = false
   }: Props = $props();
 
   const compact = new MediaQuery(MEDIA.compact);
@@ -246,7 +249,7 @@
   const someLoadedSelected = $derived(
     selectableKeys.some((key) => selection?.isSelected(key))
   );
-  const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
+  const selectionMode = $derived(selection?.active ?? false);
 
   // How each column takes its width. The text columns share the spare width
   // as CSS grid `minmax(min, Nfr)` tracks did; a phone shows rows as cards,
@@ -676,7 +679,11 @@
         {/each}
       {:else if rows.length === 0}
         <tr class="state-row"><td class="empty" colspan={columnCount}>
-          <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
+          {#if unfiltered}
+            <EmptyState title="No items yet" />
+          {:else}
+            <EmptyState title="No items match this view" description="Adjust the search or clear filters to widen the view." />
+          {/if}
         </td></tr>
       {:else}
         <tr class="state-row"><td colspan={columnCount}><p class="empty" role="status">Preparing table layout…</p></td></tr>
@@ -1063,6 +1070,9 @@
       padding: var(--pane-pad-y) var(--pane-pad-x);
     }
     .everything-table :global(tbody .data-row > td) { display: block; padding: 0; }
+    /* A state row fills the block too, or its message shrinks to the left edge. */
+    .everything-table :global(tbody tr.state-row),
+    .everything-table :global(tbody tr.state-row > td) { display: block; }
     .data-row:not(:has(.cell--size)) {
       grid-template-columns: 16px minmax(0, 1fr) auto auto;
       grid-template-areas: 'kind people att time' 'title title title title' 'excerpt excerpt excerpt excerpt';

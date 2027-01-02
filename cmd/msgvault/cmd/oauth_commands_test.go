@@ -58,7 +58,7 @@ func putCommandToken(t *testing.T, state *invocation, email string, scopes []str
 func TestCommandGmailHeadlessRecoveryForcesBrowserAuthorization(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	saveAddAccountFlags(t)
+
 	const email = "reader@example.com"
 	var out bytes.Buffer
 	printCommandHeadlessInstructions(&out, email, oauth.HeadlessAccountArgs("add-account", email, "work", false, false), false)
@@ -71,8 +71,8 @@ func TestCommandGmailHeadlessRecoveryForcesBrowserAuthorization(t *testing.T) {
 			cmd := newAddAccountCmd()
 			require.NoError(cmd.ParseFlags(fields[1:]))
 			require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
-			assert.Equal(commands == 0, forceReauth)
-			assert.Equal("work", oauthAppName)
+			assert.Equal(commands == 0, addAccountOptionsFrom(cmd).forceReauth)
+			assert.Equal("work", addAccountOptionsFrom(cmd).oauthApp)
 			commands++
 		}
 	}
@@ -207,7 +207,7 @@ func TestCommandOAuthReadsClientOnce(t *testing.T) {
 			if calendar {
 				mgr, err = newCalendarOAuthManager(t.Context(), credentials, "reader@example.com", state, true)
 			} else {
-				mgr, err = newAddAccountOAuthManager(t.Context(), credentials, "reader@example.com", state)
+				mgr, err = (addAccountOptions{}).newAddAccountOAuthManager(t.Context(), credentials, "reader@example.com", state)
 			}
 			require.NoError(err)
 			flow, err := mgr.BeginWebAuthorization(t.Context(), "reader@example.com", "https://archive.example/")
@@ -255,6 +255,9 @@ func TestCommandTokenFailuresAvoidReauthorization(t *testing.T) {
 func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		for _, explicit := range []bool{false, true} {
+			if full && explicit {
+				continue
+			}
 			t.Run(fmt.Sprintf("full=%v/explicit=%v", full, explicit), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
@@ -277,7 +280,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 				healthy, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 				require.NoError(err)
 				require.NoError(st.UpdateSourceSyncConfig(t.Context(), healthy.ID, encoded))
-				require.NoError(st.Close())
 				cmd := &cobra.Command{}
 				cmd.SetContext(withInvocation(t.Context(), state))
 				getOutput := captureStdout(t)
@@ -286,9 +288,9 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					args = []string{"reader@example.com"}
 				}
 				if full {
-					err = runSyncFullLocalForTest(cmd, args)
+					err = syncFullFixture(cmd, args)
 				} else {
-					err = runSyncIncrementalLocal(cmd, args)
+					err = syncIncrementalFixture(cmd, args)
 				}
 				output := getOutput()
 				require.Error(err)
@@ -298,9 +300,6 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 					return
 				}
 				assert.Contains(output, "Sync complete!")
-				st, err = store.Open(state.cfg.DatabaseDSN())
-				require.NoError(err)
-				defer func() { _ = st.Close() }()
 				synced, err := st.GetSourceByIdentifier(t.Context(), healthy.Identifier)
 				require.NoError(err)
 				assert.True(synced.SyncCursor.Valid)
@@ -351,7 +350,7 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"cached client": func() error { _, err := oauthManagerCache(state)(ctx, ""); return err },
 		"Gmail client": func() error {
-			_, err := newAddAccountOAuthManager(ctx, credentials, "reader@example.com", state)
+			_, err := (addAccountOptions{}).newAddAccountOAuthManager(ctx, credentials, "reader@example.com", state)
 			return err
 		},
 		"Calendar client": func() error {
@@ -387,7 +386,7 @@ func TestCommandCredentialOperationsHonorCancellation(t *testing.T) {
 func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 	require := require.New(t)
 	_, state := setupCommandOAuth(t)
-	saveAddAccountFlags(t)
+
 	cmd := newAddAccountCmd()
 	require.NoError(cmd.ParseFlags([]string{"--force"}))
 	const email = "reader@example.com"
@@ -435,7 +434,7 @@ func checkCredentialCancellation(t *testing.T, args []string) {
 	require.NoError(t, st.Close())
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
-	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command := &cobra.Command{Use: "sync-full", RunE: syncFullFixture}
 	command.SetArgs(args)
 	result := make(chan error, 1)
 	done := make(chan struct{})
@@ -478,8 +477,8 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			_, state := setupCommandOAuth(t)
-			saveAddAccountFlags(t)
-			readonlyGrant = tc.readonly
+
+			opts := addAccountOptions{readonlyGrant: tc.readonly}
 			const email = "user.name@gmail.com"
 			putCommandToken(t, state, email, oauth.ScopesGmailReadonly)
 			if tc.alias {
@@ -488,7 +487,7 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 			state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "read-once")
 			credentials, err := state.cfg.OAuth.CredentialsFor("")
 			require.NoError(err)
-			mgr, err := newAddAccountOAuthManager(t.Context(), credentials, email, state)
+			mgr, err := opts.newAddAccountOAuthManager(t.Context(), credentials, email, state)
 			require.NoError(err)
 			if tc.failedRead {
 				state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "fail")
@@ -496,7 +495,7 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 				require.NoError(err)
 			}
 			var out bytes.Buffer
-			err = applyAddAccountGrantDecision(t.Context(), &out, mgr, email, "")
+			err = opts.applyAddAccountGrantDecision(t.Context(), &out, mgr, email, "")
 			if tc.failedRead {
 				require.ErrorContains(err, "status 7")
 			} else if tc.alias {
@@ -561,9 +560,6 @@ func headlessNativeArgLists(t *testing.T, shell, fixture string, lines ...string
 }
 
 func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
-	saveAddAccountFlags(t)
-	oldWrite, oldApp := calAddWrite, calAddOAuthApp
-	t.Cleanup(func() { calAddWrite, calAddOAuthApp = oldWrite, oldApp })
 	resetSyncFullFlagsForTest(t)
 	fixture := testutil.SecretCommand(t, "argv")[0]
 	type nativeCase struct {

@@ -17,25 +17,29 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var (
-	headless                    bool
-	accountDisplayName          string
-	forceReauth                 bool
-	oauthAppName                string
-	noDefaultIdentityAddAccount bool
-	readonlyGrant               bool
-)
+type addAccountOptions struct {
+	headless          bool
+	displayName       string
+	forceReauth       bool
+	oauthApp          string
+	noDefaultIdentity bool
+	readonlyGrant     bool
+}
+
+func addAccountOptionsFrom(cmd *cobra.Command) addAccountOptions {
+	flags := cmd.Flags()
+	return addAccountOptions{
+		headless:          invocationBoolFlag(flags, "headless"),
+		forceReauth:       invocationBoolFlag(flags, "force"),
+		displayName:       invocationStringFlag(flags, "display-name"),
+		oauthApp:          invocationStringFlag(flags, "oauth-app"),
+		noDefaultIdentity: invocationBoolFlag(flags, "no-default-identity"),
+		readonlyGrant:     invocationBoolFlag(flags, "readonly"),
+	}
+}
 
 // addAccountUse is the usage string for the add-account command.
 const addAccountUse = "add-account <email>"
-
-// addAccountGrantDecidedFlag records that the grant decision was already made
-// by the frontend CLI before it proxied to the daemon. The daemon appends this
-// flag only after authenticating the frontend's proof with its private runtime
-// token. The decision gates authorization, so re-running it in the subprocess
-// after the frontend has already authorized would refuse a token this run just
-// minted.
-const addAccountGrantDecidedFlag = "grant-decided"
 
 // errGmailSourceNotFound is returned by findGmailSource when no Gmail
 // source is registered for the given identifier. Wrapped via fmt.Errorf
@@ -87,10 +91,11 @@ func newAddAccountCmd() *cobra.Command {
 		Long:  addAccountCmd.Long,
 		Args:  validateAddAccountArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if headless && forceReauth {
+			opts := addAccountOptionsFrom(cmd)
+			if opts.headless && opts.forceReauth {
 				return usageErr(cmd, errors.New("--headless and --force cannot be used together: --force requires browser-based OAuth which is not available in headless mode"))
 			}
-			if !isDaemonCLISubprocess() {
+			if sourceRequestFrom(cmd) == nil {
 				return runAddAccountHTTP(cmd, args)
 			}
 			return runAddAccountLocal(cmd, args)
@@ -111,22 +116,9 @@ func validateAddAccountArgs(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// addAccountGrantDecided reports whether the daemon authenticated a completed
-// frontend grant decision before starting this subprocess.
-//
-// The flag is absent when a caller builds its own command without registering
-// the internal flags, which several tests and embedders do. Absent means
-// undecided — the conservative default, since it keeps the gate rather than
-// skipping it.
 func addAccountGrantDecided(cmd *cobra.Command) bool {
-	// Only honored inside the daemon's CLI subprocess. Direct CLI use rejects
-	// it, the generic CLI-run API rejects it, and the daemon appends it only
-	// after validating its private runtime token.
-	if !isDaemonCLISubprocess() {
-		return false
-	}
-	flag := cmd.Flags().Lookup(addAccountGrantDecidedFlag)
-	return flag != nil && flag.Value.String() == "true"
+	request := sourceRequestFrom(cmd)
+	return request != nil && request.grantDecided
 }
 
 // addAccountBinding is the resolved OAuth app for an add-account run.
@@ -165,7 +157,7 @@ func resolveAddAccountBinding(flagApp string, flagExplicit bool, storedApp sql.N
 // list is derived from the grant on disk, so probing after deletion would find
 // nothing to preserve and quietly discard the account's Calendar/Drive access
 // along with the Gmail scopes --force meant to reset.
-func newAddAccountOAuthManager(ctx context.Context, clientSecretsPath config.OAuthApp, email string, state *invocation) (*oauth.Manager, error) {
+func (opts addAccountOptions) newAddAccountOAuthManager(ctx context.Context, clientSecretsPath config.OAuthApp, email string, state *invocation) (*oauth.Manager, error) {
 	state = invocationState(ctx, state)
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return nil, errors.New("configuration is unavailable")
@@ -183,7 +175,7 @@ func newAddAccountOAuthManager(ctx context.Context, clientSecretsPath config.OAu
 	oauthScopes := addAccountOAuthScopesForToken(
 		len(info.Scopes) > 0,
 		info.Scopes,
-		readonlyGrant,
+		opts.readonlyGrant,
 	)
 	return scopeProbe.WithScopes(oauthScopes).WithTokenInfo(email, info), nil
 }
@@ -194,12 +186,12 @@ func newAddAccountOAuthManager(ctx context.Context, clientSecretsPath config.OAu
 // provenance, while the ordinary implicit-default path retains its legacy
 // tolerance for tokens without client metadata.
 //
-// grantDecided is true only in the daemon subprocess after an authenticated
+// grantDecided is true only in the daemon after an authenticated
 // frontend preflight minted the token. That token can be registered even when
 // the provider returned wider scopes than requested; the frontend already
 // warned about the grant, and reauthorizing cannot narrow it. The current token
 // must still contain the Gmail read scope the frontend requested.
-func addAccountTokenReusable(
+func (opts addAccountOptions) addAccountTokenReusable(
 	ctx context.Context,
 	mgr *oauth.Manager,
 	email string,
@@ -217,7 +209,7 @@ func addAccountTokenReusable(
 	if grantDecided {
 		return mgr.HasScope(ctx, email, oauth.ScopeGmailReadonly)
 	}
-	return addAccountTokenHasGmailScopes(ctx, mgr, email, readonlyGrant)
+	return addAccountTokenHasGmailScopes(ctx, mgr, email, opts.readonlyGrant)
 }
 
 // addAccountAuthorizeError decorates an authorization failure with the
@@ -227,13 +219,13 @@ func addAccountTokenReusable(
 // The hint repeats the flags that determine the grant. Printing a bare
 // add-account to someone who ran --readonly would have them request write
 // access on the retry, silently undoing the narrowing they asked for.
-func addAccountAuthorizeError(err error, sourceExists bool) error {
+func (opts addAccountOptions) addAccountAuthorizeError(err error, sourceExists bool) error {
 	var mismatch *oauth.TokenMismatchError
 	if errors.As(err, &mismatch) && !sourceExists {
 		return fmt.Errorf(
 			"%w\nIf %s is the primary address, re-add with:\n"+
 				"  msgvault add-account %s%s",
-			err, mismatch.Actual, mismatch.Actual, addAccountGrantFlagSuffix(),
+			err, mismatch.Actual, mismatch.Actual, opts.addAccountGrantFlagSuffix(),
 		)
 	}
 	return fmt.Errorf("authorization failed: %w", err)
@@ -275,8 +267,8 @@ func readonlyGrantWarning(ctx context.Context, mgr *oauth.Manager, email, resolv
 }
 
 // warnOnWiderThanRequestedGrant prints the readonly grant warning, if any.
-func warnOnWiderThanRequestedGrant(ctx context.Context, out io.Writer, mgr *oauth.Manager, email, resolvedApp string) {
-	if !readonlyGrant {
+func (opts addAccountOptions) warnOnWiderThanRequestedGrant(ctx context.Context, out io.Writer, mgr *oauth.Manager, email, resolvedApp string) {
+	if !opts.readonlyGrant {
 		return
 	}
 	if warning := readonlyGrantWarning(ctx, mgr, email, resolvedApp); warning != "" {
@@ -286,12 +278,12 @@ func warnOnWiderThanRequestedGrant(ctx context.Context, out io.Writer, mgr *oaut
 
 // addAccountGrantFlagSuffix renders the grant-affecting flags of the current
 // run for inclusion in remediation commands.
-func addAccountGrantFlagSuffix() string {
+func (opts addAccountOptions) addAccountGrantFlagSuffix() string {
 	var suffix string
-	if oauthAppName != "" {
-		suffix = " --oauth-app " + oauth.ShellQuote(oauthAppName)
+	if opts.oauthApp != "" {
+		suffix = " --oauth-app " + oauth.ShellQuote(opts.oauthApp)
 	}
-	if readonlyGrant {
+	if opts.readonlyGrant {
 		suffix += " --readonly"
 	}
 	return suffix
@@ -299,14 +291,12 @@ func addAccountGrantFlagSuffix() string {
 
 // runAddAccountHTTP completes any needed browser authorization in this
 // process — which owns the user's display and browser — before proxying to
-// the daemon. The subprocess then finds a fresh reusable token, so it never
+// the daemon. The daemon then finds a fresh reusable token, so it never
 // opens a browser (or waits on a human) while holding the operation gate.
 func runAddAccountHTTP(cmd *cobra.Command, args []string) error {
-	if cmd.Flags().Changed(addAccountGrantDecidedFlag) {
-		return usageErr(cmd, fmt.Errorf("--%s is internal and cannot be supplied", addAccountGrantDecidedFlag))
-	}
+	opts := addAccountOptionsFrom(cmd)
 	grantDecided := false
-	if !headless {
+	if !opts.headless {
 		var err error
 		grantDecided, err = preflightAddAccountAuthorize(cmd, args[0])
 		if err != nil {
@@ -317,6 +307,7 @@ func runAddAccountHTTP(cmd *cobra.Command, args []string) error {
 }
 
 func preflightAddAccountAuthorize(cmd *cobra.Command, email string) (bool, error) {
+	opts := addAccountOptionsFrom(cmd)
 	ctx := cmd.Context()
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -331,55 +322,55 @@ func preflightAddAccountAuthorize(cmd *cobra.Command, email string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	binding := resolveAddAccountBinding(oauthAppName, cmd.Flags().Changed("oauth-app"), storedApp, sourceExists)
+	binding := resolveAddAccountBinding(opts.oauthApp, cmd.Flags().Changed("oauth-app"), storedApp, sourceExists)
 	if cfg.OAuth.ServiceAccountKeyFor(binding.resolvedApp) != "" {
 		// Service accounts mint tokens on demand; no browser involved.
 		return false, nil
 	}
 	clientSecretsPath, err := cfg.OAuth.CredentialsFor(binding.resolvedApp)
 	if err != nil {
-		// Let the subprocess report the configuration error.
+		// Let the daemon report the configuration error.
 		return false, nil //nolint:nilerr // deliberate: config errors surface daemon-side
 	}
-	mgr, err := newAddAccountOAuthManager(ctx, clientSecretsPath, email, state)
+	mgr, err := opts.newAddAccountOAuthManager(ctx, clientSecretsPath, email, state)
 	if err != nil {
 		return false, err
 	}
-	if err := applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), mgr, email, binding.resolvedApp); err != nil {
+	if err := opts.applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), mgr, email, binding.resolvedApp); err != nil {
 		return false, err
 	}
-	if forceReauth {
+	if opts.forceReauth {
 		if mgr.HasToken(ctx, email) {
-			fmt.Printf("Removing existing token for %s...\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removing existing token for %s...\n", email)
 			if err := mgr.DeleteToken(ctx, email); err != nil {
 				return false, fmt.Errorf("delete existing token: %w", err)
 			}
 		} else {
-			fmt.Printf("No existing token found for %s, proceeding with authorization.\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No existing token found for %s, proceeding with authorization.\n", email)
 		}
 	}
-	if !forceReauth && addAccountTokenReusable(ctx, mgr, email, binding, false) {
+	if !opts.forceReauth && opts.addAccountTokenReusable(ctx, mgr, email, binding, false) {
 		return false, nil
 	}
 
 	if binding.bindingChanged {
-		fmt.Printf("Switching OAuth app for %s to %q. Authorizing...\n", email, oauthAppName)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Switching OAuth app for %s to %q. Authorizing...\n", email, opts.oauthApp)
 	} else {
-		fmt.Println("Starting browser authorization...")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Starting browser authorization...")
 	}
-	if err := mgr.Authorize(cmd.Context(), email); err != nil {
-		return false, addAccountAuthorizeError(err, sourceExists)
+	if err := mgr.WithAuthorizationOutput(cmd.OutOrStdout()).Authorize(cmd.Context(), email); err != nil {
+		return false, opts.addAccountAuthorizeError(err, sourceExists)
 	}
-	warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), mgr, email, binding.resolvedApp)
+	opts.warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), mgr, email, binding.resolvedApp)
 	// The grant decision is a pre-authorization gate, and it has now been made
 	// for this run. The daemon request carries a runtime-token-authenticated
-	// proof so its subprocess registers the account instead of
+	// proof so it registers the account instead of
 	// re-litigating the grant: if the authorization above came back wider than
-	// requested, the subprocess would otherwise refuse the very token this
+	// requested, the daemon would otherwise refuse the very token this
 	// process just minted, leaving it on disk with no source row and the
 	// obvious retry blocked by the same refusal.
-	// The subprocess must not force-delete the token minted above.
-	if forceReauth {
+	// The daemon must not force-delete the token minted above.
+	if opts.forceReauth {
 		if err := cmd.Flags().Set("force", "false"); err != nil {
 			return false, fmt.Errorf("clear --force after authorization: %w", err)
 		}
@@ -409,6 +400,7 @@ func lookupGmailAccountBinding(ctx context.Context, email string) (sql.NullStrin
 }
 
 func runAddAccountLocal(cmd *cobra.Command, args []string) error {
+	opts := addAccountOptionsFrom(cmd)
 	ctx := cmd.Context()
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -417,26 +409,21 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	cfg := state.cfg
 	email := args[0]
 
-	if headless && forceReauth {
+	if opts.headless && opts.forceReauth {
 		return usageErr(cmd, errors.New("--headless and --force cannot be used together: --force requires browser-based OAuth which is not available in headless mode"))
 	}
 
 	oauthAppExplicit := cmd.Flags().Changed("oauth-app")
 	var clientSecretsPath config.OAuthApp
 
-	// Local archive reads and writes ignore cancellation, as they did before;
-	// cancellation stops the OAuth exchange.
-	storeCtx := context.WithoutCancel(ctx)
-
-	// Initialize database (in case it's new)
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(storeCtx, state)
+	s, cleanup, err := registrationStore(ctx)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
 	// Look up existing source to detect binding changes
-	existingSource, err := findGmailSource(s, email)
+	existingSource, err := findGmailSource(ctx, s, email)
 	if err != nil && !errors.Is(err, errGmailSourceNotFound) {
 		return fmt.Errorf("look up existing source: %w", err)
 	}
@@ -445,12 +432,12 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	if existingSource != nil {
 		storedApp = existingSource.OAuthApp
 	}
-	binding := resolveAddAccountBinding(oauthAppName, oauthAppExplicit, storedApp, existingSource != nil)
+	binding := resolveAddAccountBinding(opts.oauthApp, oauthAppExplicit, storedApp, existingSource != nil)
 	resolvedApp := binding.resolvedApp
 	bindingChanged := binding.bindingChanged
 
 	saKeyPath := cfg.OAuth.ServiceAccountKeyFor(resolvedApp)
-	if headless {
+	if opts.headless {
 		if saKeyPath != "" {
 			return usageErr(cmd, errors.New("service accounts do not use --headless; run add-account without --headless"))
 		}
@@ -463,20 +450,20 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if cfg.OAuth.Tokens.Enabled() {
-			accountArgs := oauth.HeadlessAccountArgs("add-account", email, resolvedApp, readonlyGrant, false)
+			accountArgs := oauth.HeadlessAccountArgs("add-account", email, resolvedApp, opts.readonlyGrant, false)
 			printCommandHeadlessInstructions(cmd.OutOrStdout(), email, accountArgs, false)
 		} else {
-			oauth.PrintHeadlessInstructions(email, cfg.TokensDir(), resolvedApp, readonlyGrant)
+			oauth.PrintHeadlessInstructions(cmd.OutOrStdout(), email, cfg.TokensDir(), resolvedApp, opts.readonlyGrant)
 		}
 		return nil
 	}
 
 	// Check for service account configuration first
 	if saKeyPath != "" {
-		if forceReauth {
+		if opts.forceReauth {
 			return usageErr(cmd, errors.New("service accounts do not use --force; tokens are minted on demand from the configured service account key"))
 		}
-		if readonlyGrant {
+		if opts.readonlyGrant {
 			return usageErr(cmd, errors.New("service accounts do not use --readonly; scopes come from the domain-wide delegation grant configured in the Workspace admin console"))
 		}
 		saMgr, saErr := oauth.NewServiceAccountManager(saKeyPath, oauth.Scopes)
@@ -491,7 +478,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		}
 		if saErr := oauth.ValidateTokenEmail(cmd.Context(), ts, email); saErr != nil {
 			if mismatch, ok := errors.AsType[*oauth.TokenMismatchError](saErr); ok {
-				existing, lookupErr := findGmailSource(s, email)
+				existing, lookupErr := findGmailSource(ctx, s, email)
 				if lookupErr != nil && !errors.Is(lookupErr, errGmailSourceNotFound) {
 					return fmt.Errorf("service account validation failed: %w (also: %w)", saErr, lookupErr)
 				}
@@ -507,7 +494,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		}
 
 		// Register source
-		source, saErr := s.GetOrCreateSource(sourceTypeGmail, email)
+		source, saErr := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeGmail, email)
 		if saErr != nil {
 			return fmt.Errorf("create source: %w", saErr)
 		}
@@ -518,30 +505,30 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// stale named-app pointer.
 		if resolvedApp != "" {
 			newApp := sql.NullString{String: resolvedApp, Valid: true}
-			if saErr := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); saErr != nil {
+			if saErr := s.UpdateSourceOAuthApp(ctx, source.ID, newApp); saErr != nil {
 				return fmt.Errorf("update oauth app binding: %w", saErr)
 			}
 		} else if bindingChanged {
-			if saErr := s.UpdateSourceOAuthApp(storeCtx, source.ID, sql.NullString{}); saErr != nil {
+			if saErr := s.UpdateSourceOAuthApp(ctx, source.ID, sql.NullString{}); saErr != nil {
 				return fmt.Errorf("clear oauth app binding: %w", saErr)
 			}
 		}
-		if accountDisplayName != "" {
-			if saErr := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); saErr != nil {
+		if opts.displayName != "" {
+			if saErr := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, opts.displayName, state.logger); saErr != nil {
 				return fmt.Errorf("set display name: %w", saErr)
 			}
 		}
 
-		if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+		if err := setDefaultIdentityOptOut(ctx, cmd, s, source, opts.noDefaultIdentity); err != nil {
 			return err
 		}
 
 		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 			return err
 		}
-		fmt.Printf("Account %s authorized via service account.\n", email)
-		fmt.Println("Next step:")
-		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Account %s authorized via service account.\n", email)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Next step:")
+		oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync-full", email)...)
 		return nil
 	}
 
@@ -557,7 +544,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	// Create OAuth manager. If a scoped token already exists, preserve those
 	// grants when reauthorizing for Gmail; Google replacement consent would
 	// otherwise drop Calendar/Drive scopes from the shared token file.
-	oauthMgr, err := newAddAccountOAuthManager(ctx, clientSecretsPath, email, state)
+	oauthMgr, err := opts.newAddAccountOAuthManager(ctx, clientSecretsPath, email, state)
 	if err != nil {
 		return err
 	}
@@ -565,27 +552,27 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	// Refuse or warn about the grant change while the existing token is still
 	// on disk — --force below removes the evidence this decision needs.
 	// Skipped when the frontend CLI already decided and authorized; see
-	// addAccountGrantDecidedFlag.
+	// addAccountGrantDecided.
 	grantDecided := addAccountGrantDecided(cmd)
 	if !grantDecided {
-		if err := applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp); err != nil {
+		if err := opts.applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp); err != nil {
 			return err
 		}
 	}
 
 	// If --force, delete existing token so we re-authorize
-	if forceReauth {
+	if opts.forceReauth {
 		if oauthMgr.HasToken(ctx, email) {
-			fmt.Printf("Removing existing token for %s...\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removing existing token for %s...\n", email)
 			if err := oauthMgr.DeleteToken(ctx, email); err != nil {
 				return fmt.Errorf("delete existing token: %w", err)
 			}
 		} else {
-			fmt.Printf("No existing token found for %s, proceeding with authorization.\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No existing token found for %s, proceeding with authorization.\n", email)
 		}
 	}
 
-	tokenReusable := !forceReauth && addAccountTokenReusable(ctx, oauthMgr, email, binding, grantDecided)
+	tokenReusable := !opts.forceReauth && opts.addAccountTokenReusable(ctx, oauthMgr, email, binding, grantDecided)
 	if tokenReusable {
 		// A token's filename and OAuth client do not establish which mailbox
 		// it accesses. Verify copied and legacy tokens before changing the source.
@@ -597,7 +584,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			err = fmt.Errorf("verify stored token: %w", err)
 			if _, ok := errors.AsType[*oauth.TokenMismatchError](err); ok {
 				if existingSource == nil {
-					return addAccountAuthorizeError(err, false)
+					return opts.addAccountAuthorizeError(err, false)
 				}
 				return fmt.Errorf("%w\nFor recovery steps for an existing mislabeled account, see:\n"+
 					"  https://msgvault.io/usage/multi-account/#recovering-an-older-mislabeled-gmail-account", err)
@@ -605,21 +592,21 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if grantDecided {
-			warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp)
+			opts.warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp)
 		}
-		source, err := s.GetOrCreateSource(sourceTypeGmail, email)
+		source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeGmail, email)
 		if err != nil {
 			return fmt.Errorf("create source: %w", err)
 		}
 		// Update oauth_app binding if it changed or was newly specified
 		if bindingChanged || (resolvedApp != "" && !source.OAuthApp.Valid) {
 			newApp := sql.NullString{String: resolvedApp, Valid: resolvedApp != ""}
-			if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); err != nil {
+			if err := s.UpdateSourceOAuthApp(ctx, source.ID, newApp); err != nil {
 				return fmt.Errorf("update oauth app binding: %w", err)
 			}
 		}
-		if accountDisplayName != "" {
-			if err := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); err != nil {
+		if opts.displayName != "" {
+			if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, opts.displayName, state.logger); err != nil {
 				return fmt.Errorf("set display name: %w", err)
 			}
 		}
@@ -629,45 +616,45 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// [identity] block contains the same address. Reverse order
 		// would leave the source without its own account identifier
 		// because ConfirmDefaultIdentity skips on any existing rows.
-		if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+		if err := setDefaultIdentityOptOut(ctx, cmd, s, source, opts.noDefaultIdentity); err != nil {
 			return err
 		}
-		if !noDefaultIdentityAddAccount {
-			identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+		if !opts.noDefaultIdentity {
+			identityops.ConfirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
+		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 			return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 		}
 		if bindingChanged {
-			fmt.Printf("Account %s: OAuth app binding updated to %q.\n", email, resolvedApp)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Account %s: OAuth app binding updated to %q.\n", email, resolvedApp)
 		} else {
-			fmt.Printf("Account %s is already authorized.\n", email)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Account %s is already authorized.\n", email)
 		}
 		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 			return err
 		}
-		fmt.Println("Next step:")
-		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Next step:")
+		oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync-full", email)...)
 		return nil
 	}
 
 	// Perform authorization. Local frontends preflight the browser flow
-	// before proxying, so a subprocess normally finds a fresh token above;
+	// before proxying, so the daemon normally finds a fresh token above;
 	// this path still runs for remote daemons, where the browser opens on
 	// the daemon's host exactly as it did before daemon routing.
 	if bindingChanged {
-		fmt.Printf("Switching OAuth app for %s to %q. Authorizing...\n", email, oauthAppName)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Switching OAuth app for %s to %q. Authorizing...\n", email, opts.oauthApp)
 	} else {
-		fmt.Println("Starting browser authorization...")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Starting browser authorization...")
 	}
 
-	if err := oauthMgr.Authorize(cmd.Context(), email); err != nil {
-		return addAccountAuthorizeError(err, existingSource != nil)
+	if err := oauthMgr.WithAuthorizationOutput(cmd.OutOrStdout()).Authorize(cmd.Context(), email); err != nil {
+		return opts.addAccountAuthorizeError(err, existingSource != nil)
 	}
-	warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp)
+	opts.warnOnWiderThanRequestedGrant(ctx, cmd.OutOrStdout(), oauthMgr, email, resolvedApp)
 
 	// Authorization succeeded — now persist the binding and source.
-	source, err := s.GetOrCreateSource(sourceTypeGmail, email)
+	source, err := s.GetOrCreateSourceContext(cmd.Context(), sourceTypeGmail, email)
 	if err != nil {
 		return fmt.Errorf("create source: %w", err)
 	}
@@ -675,39 +662,39 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	// Update oauth_app binding (set or clear)
 	if resolvedApp != "" {
 		newApp := sql.NullString{String: resolvedApp, Valid: true}
-		if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); err != nil {
+		if err := s.UpdateSourceOAuthApp(ctx, source.ID, newApp); err != nil {
 			return fmt.Errorf("update oauth app binding: %w", err)
 		}
 	} else if bindingChanged {
 		// Clearing the binding (switching back to default)
-		if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, sql.NullString{}); err != nil {
+		if err := s.UpdateSourceOAuthApp(ctx, source.ID, sql.NullString{}); err != nil {
 			return fmt.Errorf("clear oauth app binding: %w", err)
 		}
 	}
 
-	if accountDisplayName != "" {
-		if err := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); err != nil {
+	if opts.displayName != "" {
+		if err := updateSourceDisplayNameForRegistration(cmd.Context(), s, source.ID, opts.displayName, state.logger); err != nil {
 			return fmt.Errorf("set display name: %w", err)
 		}
 	}
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment on the token-reusable path above.
-	if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+	if err := setDefaultIdentityOptOut(ctx, cmd, s, source, opts.noDefaultIdentity); err != nil {
 		return err
 	}
-	if !noDefaultIdentityAddAccount {
-		identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+	if !opts.noDefaultIdentity {
+		identityops.ConfirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
-	if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
+	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 	}
 
 	if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
 		return err
 	}
-	fmt.Printf("\nAccount %s authorized successfully!\n", email)
-	fmt.Println("You can now run:")
-	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nAccount %s authorized successfully!\n", email)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "You can now run:")
+	oauth.PrintHeadlessCommand(cmd.OutOrStdout(), oauth.HeadlessSyncArgs("sync-full", email)...)
 
 	return nil
 }
@@ -991,6 +978,7 @@ func gmailScopesIn(scopes []string) []string {
 // OAuth credentials are not configured. A read-only run with an exact or
 // equivalent stored token fails closed, because its client cannot be verified.
 func applyHeadlessGrantDecision(cmd *cobra.Command, email, resolvedApp string) error {
+	opts := addAccountOptionsFrom(cmd)
 	ctx := cmd.Context()
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -1000,7 +988,7 @@ func applyHeadlessGrantDecision(cmd *cobra.Command, email, resolvedApp string) e
 	logger := state.logger
 	clientSecretsPath, err := cfg.OAuth.CredentialsFor(resolvedApp)
 	if err != nil {
-		if !readonlyGrant {
+		if !opts.readonlyGrant {
 			return nil // --headless still prints without configured credentials
 		}
 		stored := oauth.NewStoredTokenManager(cfg.TokensDir(), cfg.OAuth.Tokens)
@@ -1021,20 +1009,20 @@ func applyHeadlessGrantDecision(cmd *cobra.Command, email, resolvedApp string) e
 		// and print nothing rather than guess.
 		return wrapOAuthError(fmt.Errorf("create oauth manager: %w", err), cfg)
 	}
-	return applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), mgr, email, resolvedApp)
+	return opts.applyAddAccountGrantDecision(ctx, cmd.OutOrStdout(), mgr, email, resolvedApp)
 }
 
 // applyAddAccountGrantDecision reports the verdict, returning an error when
 // the run must stop. It must run before any authorization and, critically,
 // before --force deletes the token: once the token is gone there is no grant
 // left to compare against.
-func applyAddAccountGrantDecision(ctx context.Context, out io.Writer, mgr *oauth.Manager, email, resolvedApp string) error {
+func (opts addAccountOptions) applyAddAccountGrantDecision(ctx context.Context, out io.Writer, mgr *oauth.Manager, email, resolvedApp string) error {
 	// Authorization accepts Gmail alias spellings (dots, plus-addresses,
 	// case, googlemail.com) as the same account, so a read-only decision
 	// must not treat an exact-match miss as a fresh account while an
 	// equivalent spelling holds a credential. Refused for --readonly only;
 	// default runs keep their existing behavior.
-	if readonlyGrant {
+	if opts.readonlyGrant {
 		if err := refuseReadonlyUnderAliasSpelling(ctx, mgr, email, resolvedApp); err != nil {
 			return err
 		}
@@ -1044,13 +1032,13 @@ func applyAddAccountGrantDecision(ctx context.Context, out io.Writer, mgr *oauth
 		return fmt.Errorf("inspect Google credential: %w", readErr)
 	}
 	hasToken := info.Exists
-	if readonlyGrant && !hasToken && !mgr.CommandTokens() {
+	if opts.readonlyGrant && !hasToken && !mgr.CommandTokens() {
 		tokenPath := mgr.TokenPath(email)
 		if _, err := os.Lstat(tokenPath); err == nil || !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%s has a stored token file that cannot be read, so its Gmail access cannot be verified\n%s", email, narrowingRemedy(email, tokenPath, resolvedApp))
 		}
 	}
-	decision := decideAddAccountGrant(email, hasToken, len(info.Scopes) > 0, info.Scopes, readonlyGrant, info.DifferentClient, mgr.TokenPath(email), resolvedApp)
+	decision := decideAddAccountGrant(email, hasToken, len(info.Scopes) > 0, info.Scopes, opts.readonlyGrant, info.DifferentClient, mgr.TokenPath(email), resolvedApp)
 	if decision.Err != nil && mgr.CommandTokens() {
 		return fmt.Errorf("%s: existing Google access must be revoked at https://myaccount.google.com/permissions and its token removed from the configured secret store before re-adding with --readonly%s", email, addAccountReadonlyRemediationFlagSuffix(resolvedApp))
 	}
@@ -1065,33 +1053,25 @@ func applyAddAccountGrantDecision(ctx context.Context, out io.Writer, mgr *oauth
 	return nil
 }
 
-func findGmailSource(
-	s *store.Store, email string,
-) (*store.Source, error) {
-	sources, err := s.GetSourcesByIdentifier(email)
+func findGmailSource(ctx context.Context, s *store.Store, email string) (*store.Source, error) {
+	src, err := s.GetSourceByTypeAndIdentifier(ctx, sourceTypeGmail, email)
+	if errors.Is(err, store.ErrSourceNotFound) {
+		return nil, fmt.Errorf("identifier %q: %w", email, errGmailSourceNotFound)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("look up sources for %s: %w", email, err)
 	}
-	for _, src := range sources {
-		if src.SourceType == sourceTypeGmail {
-			return src, nil
-		}
-	}
-	return nil, fmt.Errorf("identifier %q: %w", email, errGmailSourceNotFound)
+	return src, nil
 }
 
 func registerAddAccountFlags(cmd *cobra.Command) {
 	registerMailAccountResultFlag(cmd)
-	cmd.Flags().BoolVar(&headless, "headless", false, "Show instructions for headless server setup")
-	cmd.Flags().BoolVar(&forceReauth, "force", false, "Delete existing token and re-authorize")
-	cmd.Flags().StringVar(&accountDisplayName, "display-name", "", "Display name for the account (e.g., \"Work\", \"Personal\")")
-	cmd.Flags().StringVar(&oauthAppName, "oauth-app", "", "Named OAuth app from config (for Google Workspace orgs)")
-	cmd.Flags().BoolVar(&noDefaultIdentityAddAccount, "no-default-identity", false, savedDefaultIdentityHelp)
-	cmd.Flags().BoolVar(&readonlyGrant, "readonly", false, "Request Gmail read-only access instead of read+write (refused if the account already holds write access)")
-	cmd.Flags().Bool(addAccountGrantDecidedFlag, false, "Internal: the grant decision was already applied by the frontend CLI")
-	if err := cmd.Flags().MarkHidden(addAccountGrantDecidedFlag); err != nil {
-		panic(fmt.Sprintf("mark --%s hidden: %v", addAccountGrantDecidedFlag, err))
-	}
+	cmd.Flags().Bool("headless", false, "Show instructions for headless server setup")
+	cmd.Flags().Bool("force", false, "Delete existing token and re-authorize")
+	cmd.Flags().String("display-name", "", "Display name for the account (e.g., \"Work\", \"Personal\")")
+	cmd.Flags().String("oauth-app", "", "Named OAuth app from config (for Google Workspace orgs)")
+	cmd.Flags().Bool("no-default-identity", false, savedDefaultIdentityHelp)
+	cmd.Flags().Bool("readonly", false, "Request Gmail read-only access instead of read+write (refused if the account already holds write access)")
 }
 
 func init() {

@@ -45,7 +45,7 @@ msgvault search <query>
 ```
 
 !!! note
-    Sync populates the full-text search index (FTS5) automatically. If an older archive needs an index backfill, msgvault fills missing entries in the background and preserves completed work across restarts while keeping indexed messages searchable. Automatic backfill does not refresh stale content in entries it considers complete or repair malformed SQLite search tables. To fix those problems, run `msgvault rebuild-fts`, which discards and rebuilds the full index. Search queries the current index and warns about incomplete results only for a known gap or rebuild, including a queued rebuild; a completeness check alone stays quiet. See the [CLI reference](../cli-reference.md#search) for details.
+    Sync populates the full-text search index (FTS5) automatically. When the daemon starts, it looks for messages missing from the index, fills them in the background, and preserves completed work across restarts while keeping indexed messages searchable. Automatic backfill does not refresh stale content in entries it considers complete or repair malformed SQLite search tables. To fix those problems, run `msgvault rebuild-fts`, which discards and rebuilds the full index. Search queries the current index and warns about incomplete results only for a known gap or rebuild, including a queued rebuild; a completeness check alone stays quiet. See the [CLI reference](../cli-reference.md#search) for details.
 
 ## Find conversations
 

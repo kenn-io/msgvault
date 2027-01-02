@@ -5,23 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
-	"sync"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/logging"
 )
 
 // runCLIEmbeddingsOptimize keeps orchestration in the daemon so preparation
 // can yield the gate without a subprocess ownership protocol. Native training
 // still runs in its disposable worker process.
-func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.CLIRunRequest, emit func(stream, data string) error) error {
 	if len(req.Env) > 0 {
 		return errors.New("embeddings optimize does not accept environment overrides")
 	}
-	return runManagedEmbeddingsCLI(ctx, req, emit, func(root *cobra.Command) {
+	err := runManagedCLI(ctx, req.Args, &commandOutput{emit: emit}, func(root *cobra.Command) {
 		group := &cobra.Command{Use: "embeddings"}
 		command := &cobra.Command{
 			Use: "optimize [generation-id]", Args: cobra.MaximumNArgs(1),
@@ -52,10 +49,14 @@ func (a *storeAPIAdapter) runCLIEmbeddingsOptimize(ctx context.Context, req api.
 		group.AddCommand(command)
 		root.AddCommand(group)
 	})
+	return errors.Join(err, ctx.Err())
 }
 
 func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
 	state := prepareInvocation(cmd)
+	if state.options.logSQL || state.options.logSQLSlow > 0 {
+		return nil, errors.New("configure daemon SQL logging with [log] sql_trace or sql_slow_ms instead of CLI flags")
+	}
 	level := state.options.logLevel
 	if level == "" && state.cfg != nil {
 		level = state.cfg.Log.Level
@@ -78,56 +79,6 @@ func setupManagedEmbeddingsLogging(cmd *cobra.Command) (func(), error) {
 	state.logger = slog.New(logs.Handler)
 	return logs.Close, nil
 }
-
-func runManagedEmbeddingsCLI(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error, configure func(*cobra.Command)) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var outputMu sync.Mutex
-	var outputErr error
-	writer := func(stream string) optimizeStreamWriter {
-		return func(p []byte) (int, error) {
-			outputMu.Lock()
-			defer outputMu.Unlock()
-			if outputErr == nil && emit != nil {
-				outputErr = emit(api.CLIRunEvent{Type: stream, Data: string(p)})
-			}
-			if outputErr != nil {
-				cancel()
-				return 0, outputErr
-			}
-			return len(p), nil
-		}
-	}
-	// This tree is private to the request: never reuse the global Cobra tree
-	// or its root initialization, which changes process-wide logging state.
-	root := &cobra.Command{Use: "msgvault", SilenceErrors: true, SilenceUsage: true}
-	clirun.AddLoggingFlags(root.PersistentFlags())
-	root.PersistentPreRunE = func(_ *cobra.Command, _ []string) error {
-		trace, err := root.PersistentFlags().GetBool("log-sql")
-		if err != nil {
-			return fmt.Errorf("read --log-sql: %w", err)
-		}
-		slow, err := root.PersistentFlags().GetInt64("log-sql-slow-ms")
-		if err != nil {
-			return fmt.Errorf("read --log-sql-slow-ms: %w", err)
-		}
-		if trace || slow > 0 {
-			return errors.New("configure daemon SQL logging with [log] sql_trace or sql_slow_ms instead of CLI flags")
-		}
-		return nil
-	}
-	configure(root)
-	root.SetIn(strings.NewReader(""))
-	root.SetOut(writer(cliStreamStdout))
-	root.SetErr(writer(cliStreamStderr))
-	root.SetArgs(req.Args)
-	err := root.ExecuteContext(ctx)
-	return errors.Join(err, outputErr, ctx.Err())
-}
-
-type optimizeStreamWriter func([]byte) (int, error)
-
-func (w optimizeStreamWriter) Write(p []byte) (int, error) { return w(p) }
 
 type optimizeGateLease struct {
 	ctx     context.Context

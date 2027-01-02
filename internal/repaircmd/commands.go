@@ -11,9 +11,8 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// Commands routes repairs through the daemon unless it already owns this process.
+// Commands binds repair flags for the client proxy or a daemon operation.
 type Commands struct {
-	IsSubprocess    func() bool
 	Proxy           func(*cobra.Command, []string) error
 	CheckIdentifier func(*cobra.Command, []string) error
 	Local           func(*cobra.Command) (Runtime, error)
@@ -22,8 +21,9 @@ type Commands struct {
 
 // Runtime supplies the archive and write policy for a single invocation.
 type Runtime struct {
-	Config       *config.Config
-	Logger       *slog.Logger
-	OpenWritable func(context.Context) (*store.Store, func(), error)
-	Refresh      func(context.Context) error
+	Store         *store.Store
+	Config        *config.Config
+	Logger        *slog.Logger
+	RebuildLocked func(context.Context) error
+	Refresh       func(context.Context) error
 }

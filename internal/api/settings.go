@@ -21,7 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/enrichment"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -220,8 +220,6 @@ type settingDefinition struct {
 
 var settingsCatalog = []settingDefinition{
 	liveStringSetting("web.default_search_mode", "browser", []string{exploreSearchModeFullText, exploreSearchModeSemantic, exploreSearchModeHybrid}, func(c *config.Config) string { return c.Web.DefaultSearchMode }),
-	liveStringSetting("web.theme", "browser", []string{"system", "light", "dark"}, func(c *config.Config) string { return c.Web.Theme }),
-	liveStringSetting("web.density", "browser", []string{"compact", "comfortable"}, func(c *config.Config) string { return c.Web.Density }),
 	readOnlyStringSetting("server.bind_addr", "server", func(c *config.Config) string { return c.Server.BindAddr }),
 	readOnlyIntSetting("server.api_port", "server", func(c *config.Config) int { return c.Server.APIPort }),
 	readOnlySecretSetting("server.api_key", "server", func(s *Server, _ *config.Config) string { return s.cfg.Server.AuthenticationKey() }),
@@ -305,6 +303,17 @@ var settingsCatalog = []settingDefinition{
 	intSetting("vector.search.ann_nprobe", "search", func(c *config.Config) int { return c.Vector.Search.ANNNProbe }),
 	intSetting("vector.search.ann_oversample", "search", func(c *config.Config) int { return c.Vector.Search.ANNOversample }),
 	intSetting("vector.search.ann_threads", "search", func(c *config.Config) int { return c.Vector.Search.ANNThreads }),
+	boolSetting("vector.rerank.enabled", "search", func(c *config.Config) bool { return c.Vector.Rerank.Enabled }),
+	stringSetting("vector.rerank.endpoint", "search", nil, func(c *config.Config) string { return c.Vector.Rerank.Endpoint }),
+	localOnlyStringSetting("vector.rerank.api_key_env", "search", func(c *config.Config) string { return c.Vector.Rerank.EffectiveAPIKeyEnv() }),
+	providerCredentialSetting("vector.rerank.api_key", "search", providercredentials.VectorRerankID,
+		func(c *config.Config) string { return c.Vector.Rerank.Endpoint },
+		func(c *config.Config) string { return c.Vector.Rerank.EffectiveAPIKeyEnv() }),
+	stringSetting("vector.rerank.model", "search", nil, func(c *config.Config) string { return c.Vector.Rerank.Model }),
+	intSetting("vector.rerank.candidates", "search", func(c *config.Config) int { return c.Vector.Rerank.Candidates }),
+	intSetting("vector.rerank.max_candidate_chars", "search", func(c *config.Config) int { return c.Vector.Rerank.MaxCandidateChars }),
+	stringSetting("vector.rerank.timeout", "search", nil, func(c *config.Config) string { return c.Vector.Rerank.Timeout.String() }),
+	boolSetting("vector.rerank.default", "search", func(c *config.Config) bool { return c.Vector.Rerank.Default }),
 	configuredBoolSetting("vector.preprocess.strip_quotes", "search", func(c *config.Config) bool { return c.Vector.Preprocess.StripQuotesEnabled() }, func(c *config.Config) bool { return c.Vector.Preprocess.StripQuotes == nil }),
 	configuredBoolSetting("vector.preprocess.strip_signatures", "search", func(c *config.Config) bool { return c.Vector.Preprocess.StripSignaturesEnabled() }, func(c *config.Config) bool { return c.Vector.Preprocess.StripSignatures == nil }),
 	configuredBoolSetting("vector.preprocess.strip_html", "search", func(c *config.Config) bool { return c.Vector.Preprocess.StripHTMLEnabled() }, func(c *config.Config) bool { return c.Vector.Preprocess.StripHTML == nil }),
@@ -619,7 +628,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	if s.sharedTextProvider(r.Context(), current) {
+	shared := s.sharedTextProvider(r.Context(), current)
+	if shared {
 		for _, update := range request.Updates {
 			if sharedTextProviderSetting(update.Key) {
 				apiwire.WriteError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
@@ -647,6 +657,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
 		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		return
+	}
+	if !shared && rerankRequiresEnabledSearch(current, edits) {
+		apiwire.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "Search reranking requires Semantic search to be enabled.")
 		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
@@ -860,6 +874,31 @@ func sharedTextProviderSetting(key string) bool {
 	return ok
 }
 
+// rerankRequiresEnabledSearch reports whether an edit set changes semantic
+// search or reranking into a state where reranking is enabled while saved
+// semantic search is disabled. Callers skip this check when a shared or
+// automatic built-in text provider is active at runtime.
+func rerankRequiresEnabledSearch(current *config.Config, edits []config.Edit) bool {
+	vectorEnabled := current.Vector.Enabled
+	rerankEnabled := current.Vector.Rerank.Enabled
+	touched := false
+	for _, edit := range edits {
+		switch edit.Key {
+		case "vector.enabled":
+			if enabled, ok := edit.Value.(bool); ok {
+				vectorEnabled = enabled
+				touched = true
+			}
+		case "vector.rerank.enabled":
+			if enabled, ok := edit.Value.(bool); ok {
+				rerankEnabled = enabled
+				touched = true
+			}
+		}
+	}
+	return touched && rerankEnabled && !vectorEnabled
+}
+
 func (s *Server) buildSettingsResponse(
 	ctx context.Context,
 	cfg *config.Config,
@@ -926,7 +965,7 @@ func (s *Server) buildSettingsResponse(
 	}
 	if len(providers) > 0 {
 		if reader, ok := s.store.(interface {
-			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]enrichment.PersonEnrichmentProviderState, error)
 		}); ok {
 			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
 			if err != nil {
@@ -965,6 +1004,10 @@ var storedCredentialBindings = []storedCredentialBinding{
 	{
 		credentialID:    providercredentials.VectorMultimodalID,
 		currentEndpoint: func(c *config.Config) string { return c.Vector.Multimodal.Endpoint },
+	},
+	{
+		credentialID:    providercredentials.VectorRerankID,
+		currentEndpoint: func(c *config.Config) string { return c.Vector.Rerank.Endpoint },
 	},
 }
 
@@ -1122,7 +1165,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 		if !ok || number < 0 {
 			return errors.New("must be non-negative")
 		}
-	case "vector.embeddings.endpoint", "vector.multimodal.endpoint":
+	case "vector.embeddings.endpoint", "vector.multimodal.endpoint", "vector.rerank.endpoint":
 		endpoint, ok := value.(string)
 		if !ok {
 			return errors.New("endpoint must be a string")
@@ -1130,7 +1173,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 		if _, err := providercredentials.EndpointOrigin(endpoint); err != nil {
 			return err
 		}
-	case "vector.embeddings.timeout", "server.daemon_idle_timeout", "analytics.min_rebuild_interval",
+	case "vector.embeddings.timeout", "vector.rerank.timeout", "server.daemon_idle_timeout", "analytics.min_rebuild_interval",
 		"people.enrichment.lease_duration":
 		text, ok := value.(string)
 		if !ok {

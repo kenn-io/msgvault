@@ -27,7 +27,7 @@ import (
 )
 
 // allowedDelegatedOps is the exact set. Keep in sync with delegatedOperationAllowed.
-var allowedDelegatedOps = []string{"runCLI", "getHealth", "controlCalendar", "getAgentTokenSelf", "archiveMessage"}
+var allowedDelegatedOps = []string{"runCLI", "runDraft", "getHealth", "controlCalendar", "getAgentTokenSelf", "archiveMessage"}
 
 // These expectations stay independent of the production policy.
 type delegatedReadFixture struct {
@@ -69,8 +69,10 @@ func delegatedReads(identifier string, id, note, attachmentID int64, hash string
 type stubSourceStore struct {
 	mockStore
 
-	src    *store.Source
-	srcErr error
+	src        *store.Source
+	srcErr     error
+	draftCalls int
+	draftGrant *agentgrant.Grant
 }
 
 func (s *stubSourceStore) GetSourceByIDContext(_ context.Context, _ int64) (*store.Source, error) {
@@ -302,7 +304,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	}
 	note, err := st.PersistMessage(&store.MessagePersistData{Message: &store.Message{SourceID: src.ID, SourceMessageID: "meeting-note", MessageType: "meeting_transcript"}, Conversation: &store.ConversationPersistData{SourceConversationID: "meeting-note", ConversationType: "meeting"}, RawMIME: []byte(`{"summary_text":"Meeting"}`), RawFormat: "granola_json"})
 	requirements.NoError(err)
-	_, err = st.CreateCollection("Selected", "", []int64{src.ID})
+	_, err = st.CreateCollectionContext(t.Context(), "Selected", "", []int64{src.ID})
 	requirements.NoError(err)
 	hash := strings.Repeat("a", 64)
 	path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)
@@ -416,7 +418,7 @@ func TestDelegationNotReachableOverHTTP(t *testing.T) {
 }
 
 // TestDelegatedDraftAcquiresOperationGate tests the P1 operation-gate fix.
-// A delegated POST /api/v1/cli/run for draft-reply must register as a gate
+// A delegated POST /api/v1/cli/draft for draft-reply must register as a gate
 // waiter (gate label: "msgvault draft-reply"); an unauthenticated request with
 // the same body must bypass the gate entirely and return without waiting.
 func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:paralleltest // subtests take turns holding one shared operation gate
@@ -436,14 +438,14 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 	require.NoError(t, err)
 
 	t.Run("delegated request is gate eligible, owner predicate returns false", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", nil)
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		assert.True(t, srv.requestGateEligible(req), "delegated request must be gate eligible")
 		assert.False(t, srv.apiRequestAuthorized(req), "delegated request must not satisfy the owner predicate")
 	})
 
 	t.Run("unauthenticated request is not gate eligible", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", nil)
 		assert.False(t, srv.requestGateEligible(req), "unauthenticated request must not be gate eligible")
 	})
 
@@ -478,8 +480,8 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 			}
 			defer releaseHold()
 
-			body := `{"args":["draft-reply","--from","alice@example.com"]}`
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+			body := `{"operation":"draft-reply","message_id":42,"body":"hi"}`
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 			w := httptest.NewRecorder()
@@ -504,8 +506,8 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		require.True(t, ok)
 		defer done()
 
-		body := `{"args":["draft-reply","--from","alice@example.com"]}`
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+		body := `{"operation":"draft-reply","message_id":42,"body":"hi"}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -557,17 +559,17 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 			"delegated caller on non-allowlisted route must not register as a gate waiter")
 	})
 
-	// A non-draft-reply body bypasses the gate entirely, gets
+	// A draft-forward body bypasses the gate entirely, gets
 	// command_not_allowed, and cannot change the holder label. Proof-matrix row 32.
-	t.Run("delegated non-draft-reply does not register as gate waiter", func(t *testing.T) {
+	t.Run("delegated draft-forward does not register as gate waiter", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		holderDone, ok := gate.BeginRequestWorkContext(t.Context(), "owner-msgvault-sync")
 		require.True(ok)
 		defer holderDone()
 
-		body := `{"args":["sync","alice@example.com"]}`
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+		body := `{"operation":"draft-forward","message_id":42}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
@@ -581,14 +583,14 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		select {
 		case <-reqDone:
 		case <-time.After(5 * time.Second):
-			require.FailNow("delegated non-draft-reply must not block on the operation gate")
+			require.FailNow("delegated draft-forward must not block on the operation gate")
 		}
 		assert.False(gate.HasRequestWaiters(),
-			"delegated non-draft-reply must not register as a gate waiter")
+			"delegated draft-forward must not register as a gate waiter")
 		var resp apiwire.ErrorResponse
 		require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 		assert.Equal("command_not_allowed", resp.Error,
-			"delegated non-draft-reply must return command_not_allowed")
+			"delegated draft-forward must return command_not_allowed")
 
 		// The gate label must not reflect caller-supplied args.
 		label, _, held := gate.Holder()
@@ -599,7 +601,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 }
 
 // TestDelegatedGateBusyRedactsHolderLabel verifies that when a delegated caller
-// times out on the /api/v1/cli/run gate the 503 body does not contain the
+// times out on the /api/v1/cli/draft gate the 503 body does not contain the
 // internal holder label (which names configured account identifiers).
 func TestDelegatedGateBusyRedactsHolderLabel(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
 	assert := assert.New(t)
@@ -629,8 +631,8 @@ func TestDelegatedGateBusyRedactsHolderLabel(t *testing.T) { //nolint:parallelte
 	operationGateWaitLimit = time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = orig })
 
-	body := `{"args":["draft-reply","--from","alice@example.com"]}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+	body := `{"operation":"draft-reply","message_id":42,"body":"hi"}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/draft", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 	w := httptest.NewRecorder()

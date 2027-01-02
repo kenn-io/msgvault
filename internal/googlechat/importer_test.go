@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1264,4 +1265,591 @@ func TestImportGoogleChatReactions(t *testing.T) {
 	var timed int
 	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT COUNT(created_at) FROM reactions WHERE message_id = ?"), id).Scan(&timed))
 	assert.Zero(t, timed)
+}
+
+func TestImportGoogleChatDuplicateExportNames(t *testing.T) {
+	t.Run("matches numbered files in message order when count matches", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM photos/messages.json", `{"messages":[
+			{"message_id":"photos/t/1","creator":{"email":"owner@example.com"},"created_date":"Monday, April 18, 2016 at 1:00:00 PM UTC","attached_files":[{"original_name":"2016-04-18.jpg","export_name":"File-2016-04-18.jpg"}]},
+			{"message_id":"photos/t/2","creator":{"email":"owner@example.com"},"created_date":"Monday, April 18, 2016 at 1:05:00 PM UTC","attached_files":[{"original_name":"2016-04-18.jpg","export_name":"File-2016-04-18.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM photos/File-2016-04-18.jpg", "first photo bytes")
+		write(t, root, "Groups/DM photos/File-2016-04-18(1).jpg", "second photo bytes")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(2, summary.AttachmentsStored)
+		assert.Zero(summary.AttachmentsMissing)
+		assert.Zero(summary.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{
+			"photos/t/1/file:0": "first photo bytes",
+			"photos/t/2/file:0": "second photo bytes",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("reports ambiguity on file count mismatch and repairs when numbered file arrives", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM photos/messages.json", `{"messages":[
+			{"message_id":"photos/t/1","creator":{"email":"owner@example.com"},"created_date":"Monday, April 18, 2016 at 1:00:00 PM UTC","attached_files":[{"original_name":"2016-04-18.jpg","export_name":"File-2016-04-18.jpg"}]},
+			{"message_id":"photos/t/2","creator":{"email":"owner@example.com"},"created_date":"Monday, April 18, 2016 at 1:05:00 PM UTC","attached_files":[{"original_name":"2016-04-18.jpg","export_name":"File-2016-04-18.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM photos/File-2016-04-18.jpg", "first photo bytes")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(summary.AttachmentsStored)
+		assert.Equal(2, summary.AttachmentsMissing)
+		assert.Equal(2, summary.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{
+			"photos/t/1/file:0": "",
+			"photos/t/2/file:0": "",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+
+		var metaJSON string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT CAST(attachment_metadata AS TEXT) FROM attachments LIMIT 1`).Scan(&metaJSON))
+		var meta attachmentMetadata
+		require.NoError(json.Unmarshal([]byte(metaJSON), &meta))
+		assert.True(meta.Ambiguous)
+
+		// Adding a non-contiguous third file (3) keeps it ambiguous (3 files for 2 messages).
+		write(t, root, "Groups/DM photos/File-2016-04-18(1).jpg", "second photo bytes")
+		write(t, root, "Groups/DM photos/File-2016-04-18(3).jpg", "extra photo bytes")
+		summary, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(summary.AttachmentsStored)
+		assert.Equal(2, summary.AttachmentsAmbiguous)
+
+		// Removing the extra file restores a 1-to-1 match and repairs both slots.
+		require.NoError(os.Remove(filepath.Join(root, "Groups/DM photos/File-2016-04-18(3).jpg")))
+		summary, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(2, summary.AttachmentsStored)
+		assert.Zero(summary.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{
+			"photos/t/1/file:0": "first photo bytes",
+			"photos/t/2/file:0": "second photo bytes",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("does not steal explicitly claimed numbered file", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM photos/messages.json", `{"messages":[
+			{"message_id":"photos/t/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img.jpg","export_name":"File-img.jpg"}]},
+			{"message_id":"photos/t/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img.jpg","export_name":"File-img.jpg"}]},
+			{"message_id":"photos/t/3","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img.jpg","export_name":"File-img(1).jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM photos/File-img.jpg", "first")
+		write(t, root, "Groups/DM photos/File-img(1).jpg", "explicit third")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, summary.AttachmentsStored)
+		assert.Equal(2, summary.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{
+			"photos/t/1/file:0": "",
+			"photos/t/2/file:0": "",
+			"photos/t/3/file:0": "explicit third",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+}
+
+func TestImportGoogleChatSanitizedAttachmentNames(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write(t, root, "Groups/DM sanitized/messages.json", `{"messages":[
+		{"message_id":"s/t/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"4709807525838059701?account_id=1.jpg","export_name":"File-4709807525838059701?account_id=1.jpg"}]},
+		{"message_id":"s/t/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"Ann's plan.pdf","export_name":"File-Ann's plan.pdf"}]},
+		{"message_id":"s/t/3","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.txt","export_name":"File-a?b.txt"}]},
+		{"message_id":"s/t/4","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a_b.txt","export_name":"File-a_b.txt"}]}
+	]}`)
+	write(t, root, "Groups/DM sanitized/File-4709807525838059701_account_id=1.jpg", "hangouts photo")
+	write(t, root, "Groups/DM sanitized/File-a_b.txt", "explicit underscore file")
+
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(2, summary.AttachmentsStored)
+	assert.Equal(2, summary.AttachmentsMissing)
+	assert.Equal(map[string]string{
+		"s/t/1/file:0": "hangouts photo",
+		"s/t/2/file:0": "",
+		"s/t/3/file:0": "",
+		"s/t/4/file:0": "explicit underscore file",
+	}, storedMedia(t, st, opts.AttachmentsDir))
+
+	// Adding Ann's sanitized file repairs the missing attachment on replay.
+	write(t, root, "Groups/DM sanitized/File-Ann_s plan.pdf", "ann plan pdf")
+	summary, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Equal(1, summary.AttachmentsStored)
+	assert.Equal(1, summary.AttachmentsMissing)
+	assert.Equal("ann plan pdf", storedMedia(t, st, opts.AttachmentsDir)["s/t/2/file:0"])
+}
+
+func TestImportGoogleChatEditedMessageDatesAndRepair(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write(t, root, "Groups/DM edits/messages.json", `{"messages":[
+		{
+			"message_id": "edits/t/with-history",
+			"creator": {"name": "Owner", "email": "owner@example.com"},
+			"updated_date": "Tuesday, January 19, 2021 at 10:00:00 AM UTC",
+			"text": "final edited body",
+			"previous_message_versions": [
+				{"text": "second draft", "updated_date": "Monday, January 18, 2021 at 4:00:00 PM UTC"},
+				{"text": "first draft", "created_date": "Monday, January 18, 2021 at 1:27:33 PM UTC"}
+			]
+		},
+		{
+			"message_id": "edits/t/updated-only",
+			"creator": {"name": "Owner", "email": "owner@example.com"},
+			"updated_date": "Wednesday, January 20, 2021 at 9:15:00 AM UTC",
+			"text": "updated without previous versions"
+		}
+	]}`)
+
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(2, summary.MessagesAdded)
+	assert.Zero(summary.DatesUnparsed)
+
+	var sentHistory, sentUpdated sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sent_at FROM messages WHERE source_message_id = 'edits/t/with-history'`).Scan(&sentHistory))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sent_at FROM messages WHERE source_message_id = 'edits/t/updated-only'`).Scan(&sentUpdated))
+	require.True(sentHistory.Valid)
+	require.True(sentUpdated.Valid)
+	assert.True(time.Date(2021, 1, 18, 13, 27, 33, 0, time.UTC).Equal(sentHistory.Time))
+	assert.True(time.Date(2021, 1, 20, 9, 15, 0, 0, time.UTC).Equal(sentUpdated.Time))
+
+	// Simulate an archive imported before this fix where edited messages had NULL sent_at.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET sent_at = NULL WHERE source_message_id = 'edits/t/with-history'`)
+	require.NoError(err)
+	replay, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(2, replay.Duplicates)
+
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sent_at FROM messages WHERE source_message_id = 'edits/t/with-history'`).Scan(&sentHistory))
+	require.True(sentHistory.Valid)
+	assert.True(time.Date(2021, 1, 18, 13, 27, 33, 0, time.UTC).Equal(sentHistory.Time))
+
+	results, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("after:2021-01-18"), 0, 10)
+	require.NoError(err)
+	assert.Equal(int64(2), total)
+	assert.Len(results, 2)
+}
+
+func TestImportGoogleChatQuotedMessages(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write(t, root, "Groups/Space quotes/messages.json", `{"messages":[
+		{"message_id":"q/t/unique-parent","creator":{"name":"Ann Lee","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Bring the keys"},
+		{"message_id":"q/t/reply-unique","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","text":"On my way","quoted_message_metadata":{"creator":{"name":"Ann Lee","email":"ann@example.com"},"text":"Bring the keys"}},
+		{"message_id":"q/t/dup-1","creator":{"name":"Ann Lee","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:02:00 PM UTC","text":"Sounds good"},
+		{"message_id":"q/t/dup-2","creator":{"name":"Ann Lee","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:03:00 PM UTC","text":"Sounds good"},
+		{"message_id":"q/t/reply-ambiguous","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:04:00 PM UTC","text":"Great","quoted_message_metadata":{"creator":{"name":"Ann Lee","email":"ann@example.com"},"text":"Sounds good"}},
+		{"message_id":"q/t/reply-missing","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:05:00 PM UTC","text":"Confirmed","quoted_message_metadata":{"creator":{"name":"Ann Lee","email":"ann@example.com"},"text":"Earlier unarchived note"}}
+	]}`)
+
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(6, summary.MessagesAdded)
+
+	var parentID, replyUniqueID int64
+	var replyUniqueParent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'q/t/unique-parent'`).Scan(&parentID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, reply_to_message_id FROM messages WHERE source_message_id = 'q/t/reply-unique'`).Scan(&replyUniqueID, &replyUniqueParent))
+	require.True(replyUniqueParent.Valid)
+	assert.Equal(parentID, replyUniqueParent.Int64)
+	bodyUnique, err := st.GetMessageBodyText(t.Context(), replyUniqueID)
+	require.NoError(err)
+	assert.Equal("On my way", bodyUnique)
+
+	// Ambiguous and missing quotes do not link and include the quoted text above the reply.
+	for _, tc := range []struct {
+		id, wantQuote, wantAnswer string
+	}{
+		{"q/t/reply-ambiguous", "> Ann Lee: Sounds good", "Great"},
+		{"q/t/reply-missing", "> Ann Lee: Earlier unarchived note", "Confirmed"},
+	} {
+		var msgID int64
+		var replyTo sql.NullInt64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id, reply_to_message_id FROM messages WHERE source_message_id = ?`), tc.id).Scan(&msgID, &replyTo))
+		assert.False(replyTo.Valid, tc.id)
+		body, err := st.GetMessageBodyText(t.Context(), msgID)
+		require.NoError(err)
+		assert.Equal(tc.wantQuote+"\n\n"+tc.wantAnswer, body, tc.id)
+	}
+
+	// Quoted text in unlinked replies is searchable via FTS.
+	hits, total, err := st.SearchMessagesContext(t.Context(), "unarchived", 0, 10)
+	require.NoError(err)
+	assert.Equal(int64(1), total)
+	require.Len(hits, 1)
+	assert.Equal("q/t/reply-missing", hits[0].SourceMessageID)
+
+	// Backfill: when the missing quoted parent arrives later, replay links it and cleans the body.
+	backfill := t.TempDir()
+	write(t, backfill, "Groups/Space quotes/messages.json", `{"messages":[
+		{"message_id":"q/t/missing-parent","creator":{"name":"Ann Lee","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:04:30 PM UTC","text":"Earlier unarchived note"},
+		{"message_id":"q/t/reply-missing","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:05:00 PM UTC","text":"Confirmed","quoted_message_metadata":{"creator":{"name":"Ann Lee","email":"ann@example.com"},"text":"Earlier unarchived note"}}
+	]}`)
+	opts.Roots = []string{backfill}
+	_, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+
+	var missingParentID, replyMissingID int64
+	var replyMissingParent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'q/t/missing-parent'`).Scan(&missingParentID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, reply_to_message_id FROM messages WHERE source_message_id = 'q/t/reply-missing'`).Scan(&replyMissingID, &replyMissingParent))
+	require.True(replyMissingParent.Valid)
+	assert.Equal(missingParentID, replyMissingParent.Int64)
+	bodyMissingAfter, err := st.GetMessageBodyText(t.Context(), replyMissingID)
+	require.NoError(err)
+	assert.Equal("Confirmed", bodyMissingAfter)
+}
+
+func TestImportGoogleChatGroupPromotionClearsInferredDirectRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		backfillMsgs bool
+	}{
+		{"full backfill with third message", true},
+		{"roster-only backfill", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			first := t.TempDir()
+			write(t, first, "Groups/DM keys/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"}]}`)
+			write(t, first, "Groups/DM keys/messages.json", `{"messages":[
+				{"message_id":"keys/t/2","creator":{"name":"Alex","email":"alex@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:00 PM UTC","text":"Robin, collect the keys."}
+			]}`)
+
+			opts := ImportOptions{Me: "owner@example.org", Roots: []string{first}}
+			_, err := Import(t.Context(), st, opts)
+			require.NoError(err)
+
+			// Initially inferred as direct_chat with to:owner@example.org.
+			_, toBefore, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:owner@example.org"), 0, 10)
+			require.NoError(err)
+			assert.Equal(int64(1), toBefore)
+
+			// Backfill reveals a third member (Robin), promoting the chat to group_chat.
+			second := t.TempDir()
+			write(t, second, "Groups/DM keys/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"},{"name":"Robin","email":"robin@example.org"}]}`)
+			if tc.backfillMsgs {
+				write(t, second, "Groups/DM keys/messages.json", `{"messages":[
+					{"message_id":"keys/t/1","creator":{"name":"Robin","email":"robin@example.org"},"created_date":"Monday, January 18, 2021 at 1:25:00 PM UTC","text":"Who has the keys?"},
+					{"message_id":"keys/t/2","creator":{"name":"Alex","email":"alex@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:00 PM UTC","text":"Robin, collect the keys."}
+				]}`)
+			}
+			opts.Roots = []string{second}
+			_, err = Import(t.Context(), st, opts)
+			require.NoError(err)
+
+			var kind string
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
+			assert.Equal("group_chat", kind)
+
+			var toCount int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&toCount))
+			assert.Zero(toCount)
+
+			_, toAfter, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:owner@example.org"), 0, 10)
+			require.NoError(err)
+			assert.Zero(toAfter)
+
+			// Full-text search for owner@example.org also returns 0 hits, matching a fresh group import.
+			_, ftsOwner, err := st.SearchMessagesContext(t.Context(), "owner@example.org", 0, 10)
+			require.NoError(err)
+			assert.Zero(ftsOwner)
+
+			// Sender attribution remains intact.
+			_, fromAlex, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("from:alex@example.org"), 0, 10)
+			require.NoError(err)
+			assert.Equal(int64(1), fromAlex)
+		})
+	}
+}
+
+func TestImportGoogleChatReviewRegressions(t *testing.T) {
+	t.Run("sanitized collision between ? and apostrophe is marked ambiguous", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM collide/messages.json", `{"messages":[
+			{"message_id":"c/t/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img?1.jpg","export_name":"File-img?1.jpg"}]},
+			{"message_id":"c/t/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img'1.jpg","export_name":"File-img'1.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM collide/File-img_1.jpg", "single shared file")
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(summary.AttachmentsStored)
+		assert.Equal(2, summary.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{"c/t/1/file:0": "", "c/t/2/file:0": ""}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("group promotion preserves explicit non-owner to recipient", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		first := t.TempDir()
+		write(t, first, "Groups/DM explicit/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"}]}`)
+		write(t, first, "Groups/DM explicit/messages.json", `{"messages":[
+			{"message_id":"exp/t/1","creator":{"name":"Alex","email":"alex@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:00 PM UTC","text":"See attached"}
+		]}`)
+		opts := ImportOptions{Me: "owner@example.org", Roots: []string{first}}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var msgID, ownerPID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		ownerPID, err = st.EmailParticipantContext(t.Context(), "owner@example.org")
+		require.NoError(err)
+		explicitPID, err := st.EnsureParticipantContext(t.Context(), "explicit@example.org", "Explicit", "example.org")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientSetContext(t.Context(), msgID, store.RecipientSet{
+			Type:           "to",
+			ParticipantIDs: []int64{ownerPID, explicitPID},
+			DisplayNames:   []string{"Owner", "Explicit"},
+			EmailAddresses: []string{"owner@example.org", "explicit@example.org"},
+		}))
+
+		second := t.TempDir()
+		write(t, second, "Groups/DM explicit/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"},{"name":"Robin","email":"robin@example.org"}]}`)
+		opts.Roots = []string{second}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		_, ownerHits, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:owner@example.org"), 0, 10)
+		require.NoError(err)
+		assert.Zero(ownerHits)
+		_, explicitHits, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:explicit@example.org"), 0, 10)
+		require.NoError(err)
+		assert.Equal(int64(1), explicitHits)
+	})
+
+	t.Run("quote links reconcile on parent-only backfill and clear on newly ambiguous parent", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com"}
+
+		// Import 1: reply arrives before its parent -> inline quote fallback.
+		r1 := t.TempDir()
+		write(t, r1, "Groups/Space order/messages.json", `{"messages":[
+			{"message_id":"o/t/reply","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:05:00 PM UTC","text":"Done","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Please check"}}
+		]}`)
+		opts.Roots = []string{r1}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var replyID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'o/t/reply'`).Scan(&replyID))
+		body, err := st.GetMessageBodyText(t.Context(), replyID)
+		require.NoError(err)
+		assert.Equal("> Ann: Please check\n\nDone", body)
+
+		// Import 2: parent-only backfill (without repeating reply) links reply and cleans body.
+		r2 := t.TempDir()
+		write(t, r2, "Groups/Space order/messages.json", `{"messages":[
+			{"message_id":"o/t/p1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:02:00 PM UTC","text":"Please check"}
+		]}`)
+		opts.Roots = []string{r2}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var p1ID int64
+		var replyTo sql.NullInt64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'o/t/p1'`).Scan(&p1ID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
+		require.True(replyTo.Valid)
+		assert.Equal(p1ID, replyTo.Int64)
+		body, err = st.GetMessageBodyText(t.Context(), replyID)
+		require.NoError(err)
+		assert.Equal("Done", body)
+
+		// Import 3: a second matching earlier parent makes the quote ambiguous -> link cleared and inline quote restored.
+		r3 := t.TempDir()
+		write(t, r3, "Groups/Space order/messages.json", `{"messages":[
+			{"message_id":"o/t/p0","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","text":"Please check"}
+		]}`)
+		opts.Roots = []string{r3}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
+		assert.False(replyTo.Valid)
+		body, err = st.GetMessageBodyText(t.Context(), replyID)
+		require.NoError(err)
+		assert.Equal("> Ann: Please check\n\nDone", body)
+	})
+
+	t.Run("skipped cross-conversation parent preserves inline quote fallback", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com"}
+
+		r1 := t.TempDir()
+		write(t, r1, "Groups/Space other/messages.json", `{"messages":[
+			{"message_id":"shared-id","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Other space"}
+		]}`)
+		opts.Roots = []string{r1}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		// Space target reuses shared-id (skipped as unsupported cross-conversation duplicate).
+		r2 := t.TempDir()
+		write(t, r2, "Groups/Space target/messages.json", `{"messages":[
+			{"message_id":"shared-id","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Quoted text"},
+			{"message_id":"target/reply","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:05:00 PM UTC","text":"My answer","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Quoted text"}}
+		]}`)
+		opts.Roots = []string{r2}
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, summary.Unsupported)
+
+		var replyID int64
+		var replyTo sql.NullInt64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, reply_to_message_id FROM messages WHERE source_message_id = 'target/reply'`).Scan(&replyID, &replyTo))
+		assert.False(replyTo.Valid)
+		body, err := st.GetMessageBodyText(t.Context(), replyID)
+		require.NoError(err)
+		assert.Equal("> Ann: Quoted text\n\nMy answer", body)
+	})
+
+	t.Run("missing archived slot cannot steal sanitized file from already-filled sibling", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com", AttachmentsDir: t.TempDir()}
+
+		r1 := t.TempDir()
+		write(t, r1, "Groups/DM passive/messages.json", `{"messages":[
+			{"message_id":"p/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img?1.jpg","export_name":"File-img?1.jpg"}]},
+			{"message_id":"p/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img'1.jpg","export_name":"File-img'1.jpg"}]}
+		]}`)
+		// Import 1: only p/2's exact file is stored; p/1 is missing.
+		write(t, r1, "Groups/DM passive/File-img'1.jpg", "p2 bytes")
+		opts.Roots = []string{r1}
+		s1, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, s1.AttachmentsStored)
+		assert.Equal(1, s1.AttachmentsMissing)
+
+		// Import 2: p/1's reference disappears from current messages.json, p/2 is
+		// already filled, and only sanitized File-img_1.jpg is on disk. p/1 must
+		// not steal File-img_1.jpg.
+		r2 := t.TempDir()
+		write(t, r2, "Groups/DM passive/messages.json", `{"messages":[
+			{"message_id":"p/1","creator":{"email":"owner@example.com"}},
+			{"message_id":"p/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"img'1.jpg","export_name":"File-img'1.jpg"}]}
+		]}`)
+		write(t, r2, "Groups/DM passive/File-img_1.jpg", "ambiguous sanitized bytes")
+		opts.Roots = []string{r2}
+		s2, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s2.AttachmentsStored)
+		assert.Equal(1, s2.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{"p/1/file:0": "", "p/2/file:0": "p2 bytes"}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("group promotion preserves phone-only explicit recipient", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		first := t.TempDir()
+		write(t, first, "Groups/DM phone/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"}]}`)
+		write(t, first, "Groups/DM phone/messages.json", `{"messages":[
+			{"message_id":"ph/t/1","creator":{"name":"Alex","email":"alex@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:00 PM UTC","text":"Call me"}
+		]}`)
+		opts := ImportOptions{Me: "owner@example.org", Roots: []string{first}}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		ownerPID, err := st.EmailParticipantContext(t.Context(), "owner@example.org")
+		require.NoError(err)
+		phonePID, err := st.EnsureParticipantByPhone(t.Context(), "+15555550123", "Phone Explicit", "sms")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientSetContext(t.Context(), msgID, store.RecipientSet{
+			Type:           "to",
+			ParticipantIDs: []int64{ownerPID, phonePID},
+			DisplayNames:   []string{"Owner", "Phone Explicit"},
+			EmailAddresses: []string{"owner@example.org", ""},
+		}))
+
+		second := t.TempDir()
+		write(t, second, "Groups/DM phone/group_info.json", `{"members":[{"name":"Owner","email":"owner@example.org"},{"name":"Alex","email":"alex@example.org"},{"name":"Robin","email":"robin@example.org"}]}`)
+		opts.Roots = []string{second}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		rows, err := st.ListMessageRecipientRowsContext(t.Context(), msgID, "to")
+		require.NoError(err)
+		require.Len(rows, 1)
+		assert.Equal(phonePID, rows[0].ParticipantID)
+	})
+
+	t.Run("nested extra sibling is ambiguous", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM nested/messages.json", `{"messages":[
+			{"message_id":"n/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]},
+			{"message_id":"n/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"pic.jpg","export_name":"sub/File-pic.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM nested/sub/File-pic.jpg", "n1")
+		write(t, root, "Groups/DM nested/sub/File-pic(1).jpg", "n2")
+		write(t, root, "Groups/DM nested/sub/File-pic(3).jpg", "n3")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.AttachmentsStored)
+		assert.Equal(2, s.AttachmentsAmbiguous)
+	})
+
+	t.Run("exact plus sanitized sibling is ambiguous", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows filesystems cannot create filenames containing '?'")
+		}
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		write(t, root, "Groups/DM exactsan/messages.json", `{"messages":[
+			{"message_id":"q/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]},
+			{"message_id":"q/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.jpg","export_name":"File-a?b.jpg"}]}
+		]}`)
+		write(t, root, "Groups/DM exactsan/File-a?b.jpg", "q1")
+		write(t, root, "Groups/DM exactsan/File-a_b.jpg", "q1-san")
+		write(t, root, "Groups/DM exactsan/File-a?b(1).jpg", "q2")
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.AttachmentsStored)
+		assert.Equal(2, s.AttachmentsAmbiguous)
+	})
 }

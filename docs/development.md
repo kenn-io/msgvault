@@ -171,8 +171,10 @@ initialization, a DuckDB query, and the embedded Web UI and its JavaScript
 asset. The runtime smoke also starts from environment variables without a
 config file and verifies that its minted daemon key survives a restart.
 `scripts/smoke-container.sh` repeats these checks in the loaded image
-with networking disabled. These commands build and check local artifacts; they
-do not publish them.
+with networking disabled, and waits for the image's health check to pass. The
+runtime image is distroless, so both mount Busybox for the shell and tools that
+`scripts/smoke-image.sh` needs. These commands build and check local artifacts;
+they do not publish them.
 
 Repository-owned release-publishing workflows and the old release/tagging
 scripts have been removed. Pushing a tag no longer invokes those publishers. The
@@ -380,8 +382,8 @@ is sufficient; the test role does not need superuser access.
 There are two PostgreSQL configurations to cover: the pgvector build
 (`make test-pg`) and the shipped build, which has no pgvector tag
 (`make test-pg-shipped`). Run `make test-pg-both` rather than both of those —
-the tag changes the test binary of only the packages listed in
-`PG_SHIPPED_ONLY_PKGS` in the Makefile, so the second full run would reprove
+the tag changes the test binary of only the packages that
+`scripts/pg-shipped-only-packages.sh` derives, so the second full run would reprove
 the first. Each test binary builds the schema once into a template — a
 SQLite file copied per test, or a PostgreSQL template database cloned per
 test with `CREATE DATABASE ... TEMPLATE` (`internal/testutil/sqlite_template.go`,
@@ -842,6 +844,12 @@ upgrade procedure.
   from the shared UI toolkit
 - **TUI**: Bubble Tea for model/update, lipgloss for styling
 - **Database**: All DB operations through the `Store` struct (`internal/store`)
+  or a repository package built on `Store.Core()`. `internal/store/carddavrepo`
+  owns transactions that touch only CardDAV tables, and `internal/store/activityrepo`
+  owns activity projection. Keep Store from importing either, or every edit there
+  rebuilds Store and its callers again. Statements that both sides run belong in
+  `internal/store/carddavrecord` and `internal/store/activityrecord` and take the
+  caller's transaction.
 - **Error handling**: Return `error`, wrap with context via `fmt.Errorf`
 - **Tests**: Table-driven tests
 - **Cancellation**: Context-based cancellation for long operations
@@ -915,8 +923,8 @@ WHERE EXISTS (
 | `svelte` | Embedded analytical Web UI |
 | `orval` | Typed browser API client generation |
 | `cobra` | CLI framework |
-| `charmbracelet/bubbletea` | TUI framework |
-| `charmbracelet/lipgloss` | TUI styling |
+| `charm.land/bubbletea/v2` | TUI framework |
+| `charm.land/lipgloss/v2` | TUI styling |
 | `mattn/go-sqlite3` | SQLite with CGO (FTS5) |
 | `duckdb/duckdb-go/v2` | DuckDB driver for Parquet |
 | `hegel.dev/go/hegel` | Property generation and shrinking for Go tests |

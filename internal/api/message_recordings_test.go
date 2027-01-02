@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/mediadelivery"
 	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
+	docbankstore "go.kenn.io/msgvault/internal/store/docbank"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -247,7 +248,7 @@ func (rf *recordingFixture) audio(
 		OccurrenceJSON: `{"ref":"` + ref + `","revision":"` + revision + `"}`, Filename: "voice.wav", MIMEType: "audio/wav",
 		ProcessingKey: processingKey, ProcessingProvider: "beeper", ProcessingProfile: "supplied-transcript",
 	}
-	require.NoError(t, st.ReconcileBeeperMediaMapping(t.Context(), mapping))
+	require.NoError(t, docbankstore.New(st).ReconcileBeeperMediaMapping(t.Context(), mapping))
 	seed := recordingSeed{messageID: messageID, attachmentID: attachmentID}
 	if processingKey != "" {
 		inputDigest := sha256.Sum256([]byte("input-" + processingKey))
@@ -259,7 +260,7 @@ func (rf *recordingFixture) audio(
 	if result == nil {
 		return seed
 	}
-	prepared, err := st.PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{
+	prepared, err := docbankstore.New(st).PrepareBeeperMediaOperation(t.Context(), mediadelivery.Operation{
 		Kind: mediadelivery.OperationRetain, DestinationKey: recordingsTestDestination,
 		OccurrenceRef: ref, Revision: revision,
 	})
@@ -274,7 +275,7 @@ func (rf *recordingFixture) audio(
 		finished.CoverageState = "unprocessed"
 		seed.sourceID, seed.contentVersionID = finished.DocbankSourceID, finished.ContentVersionID
 	}
-	applied, err := st.FinishBeeperMediaOperation(t.Context(), prepared, finished)
+	applied, err := docbankstore.New(st).FinishBeeperMediaOperation(t.Context(), prepared, finished)
 	require.NoError(t, err)
 	require.True(t, applied)
 	return seed
@@ -510,7 +511,7 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 	rf.docbank.set(blocked.contentVersionID, func(http.ResponseWriter) { <-release })
 	deadlineServer := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIKey: recordingsTestAPIKey}},
-		Store:  rf.f.Store, Logger: testLogger(), RequestTimeout: 2 * time.Second,
+		Store:  rf.f.Store, Logger: testLogger(), RequestTimeout: time.Second,
 		MessageRecordings: &mediasearch.MessageRecordingReader{
 			Store: rf.f.Store, Client: rf.client, Destination: recordingsTestDestination, UploadConsent: true,
 		},
@@ -520,7 +521,8 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 		budget time.Duration
 		server *Server
 	}{
-		{"Docbank budget", time.Second, rf.server(true)},
+		// This budget has run out before the first read.
+		{"Docbank budget", -time.Second, rf.server(true)},
 		{"request deadline", 0, deadlineServer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -529,6 +531,9 @@ func TestMessageRecordingsDocbankBudget(t *testing.T) {
 			require.Len(t, recordings, 2)
 			assert.Equal(t, "unavailable", recordings[0].State)
 			assert.Equal(t, "unsupported", recordings[1].State)
+			if tc.budget != 0 {
+				assert.Zero(t, rf.docbank.requestCount(), "a spent budget sends no request")
+			}
 		})
 	}
 	t.Run("concurrent reads", func(t *testing.T) {

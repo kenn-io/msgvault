@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -25,12 +24,12 @@ func TestCalDAVAccountFailureCountsAgainstEachCalendar(t *testing.T) {
 	}
 	attempts := syncattempt.New(ctx, st, nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, attempts.Monitor.Refresh(ctx))
-	ctx = withInvocation(ctx, &invocation{syncAttempts: attempts})
+	ctx = withInvocation(ctx, &invocation{cfg: &config.Config{}, syncAttempts: attempts})
 	src := config.CalDAVSource{Name: "work", URL: "https://caldav.example.com/", Username: "me@example.com", PasswordFile: filepath.Join(t.TempDir(), "missing.password")}
 
 	for range 2 {
 		err := attempts.Wrap(func(ctx context.Context) error {
-			return syncCalDAVAccount(ctx, io.Discard, st, src)
+			return runConfiguredCalDAVSync(ctx, st, src)
 		})(ctx)
 		require.ErrorContains(t, err, "password")
 	}

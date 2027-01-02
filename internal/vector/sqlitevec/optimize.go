@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec/vec1"
 )
@@ -555,7 +556,11 @@ func RunAcceleratorWorker(
 	if err := RegisterExtension(); err != nil {
 		return err
 	}
-	db, err := sql.Open(DriverName(), databasePath)
+	dsn, _, err := sqliteutil.ResolveDSN(databasePath)
+	if err != nil {
+		return fmt.Errorf("resolve accelerator worker database: %w", err)
+	}
+	db, err := sql.Open(DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("open accelerator worker database: %w", err)
 	}

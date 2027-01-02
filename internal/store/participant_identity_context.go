@@ -19,6 +19,25 @@ type ParticipantIdentityContext struct {
 	Links       []ParticipantLinkContext
 }
 
+// HasPhoneOrEmail reports whether participantID already carries a phone or
+// email address on its participant row or identifiers.
+func (c *ParticipantIdentityContext) HasPhoneOrEmail(participantID int64) bool {
+	if c == nil {
+		return false
+	}
+	for _, member := range c.Members {
+		if member.ParticipantID == participantID && (member.Phone != "" || member.Email != "") {
+			return true
+		}
+	}
+	for _, ident := range c.Identifiers {
+		if ident.ParticipantID == participantID && (ident.Type == "phone" || ident.Type == "email") && ident.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // ParticipantIdentityMember describes a participant in the requested cluster.
 type ParticipantIdentityMember struct {
 	ParticipantID int64

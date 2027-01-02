@@ -24,7 +24,10 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -572,12 +575,12 @@ func TestImportFTSFailureContinues(t *testing.T) {
 func TestReceivedMessageActivity(t *testing.T) {
 	for _, tc := range []struct {
 		owner, guid string
-		want        store.ActivityDirection
+		want        activityrecord.Direction
 	}{
-		{"+12025550100", "any;-;peer", store.DirectionInbound},
-		{"me@example.test", "any;-;peer", store.DirectionInbound},
-		{"", "any;-;peer", store.DirectionInbound},
-		{"", "any;+;group", store.DirectionObserved},
+		{"+12025550100", "any;-;peer", activityrecord.DirectionInbound},
+		{"me@example.test", "any;-;peer", activityrecord.DirectionInbound},
+		{"", "any;-;peer", activityrecord.DirectionInbound},
+		{"", "any;+;group", activityrecord.DirectionObserved},
 	} {
 		t.Run(tc.owner+tc.guid, func(t *testing.T) {
 			f := newChatFixture(t)
@@ -587,10 +590,10 @@ func TestReceivedMessageActivity(t *testing.T) {
 			_, err = f.chat.ExecContext(t.Context(), "INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)")
 			require.NoError(t, err)
 			f.importChat(t, f.client(t, WithOwnerHandle(tc.owner)))
-			candidates, err := f.st.ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+			candidates, err := activityrepo.New(f.st).ScanAllActivityCandidatesContext(t.Context(), 0, 10)
 			require.NoError(t, err)
 			require.Len(t, candidates, 1)
-			assert.Equal(t, tc.want, store.ClassifyActivityCandidate(candidates[0], 0).Direction)
+			assert.Equal(t, tc.want, activityrecord.Classify(candidates[0], 0).Direction)
 			ids, err := f.st.ListAccountIdentities(f.srcID)
 			require.NoError(t, err)
 			if tc.owner == "" {
@@ -611,14 +614,14 @@ func TestGroupReimportUsesConfirmedHandle(t *testing.T) {
 	require.NoError(t, err)
 	f.importChat(t, f.client(t, WithOwnerHandle("me@example.test")))
 	f.importChat(t, f.client(t))
-	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, f.st, "message 1"))
+	assert.Equal(t, activityrecord.DirectionInbound, testutil.MessageDirection(t, f.st, "message 1"))
 }
 
 func TestMissingChatDoesNotInferRecipient(t *testing.T) {
 	f := newChatFixture(t)
 	f.addChatMessage(t, 1)
 	f.importChat(t, f.client(t))
-	assert.Equal(t, store.DirectionObserved, testutil.MessageDirection(t, f.st, "message 1"))
+	assert.Equal(t, activityrecord.DirectionObserved, testutil.MessageDirection(t, f.st, "message 1"))
 }
 
 func TestReimportRepairsReceivedActivity(t *testing.T) {
@@ -629,7 +632,7 @@ func TestReimportRepairsReceivedActivity(t *testing.T) {
 		INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)`)
 	require.NoError(t, err)
 	f.importChat(t, f.client(t))
-	projector, err := activity.NewProjector(f.st, activity.Options{})
+	projector, err := activity.NewProjector(activityrepo.New(f.st), activity.Options{})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(ctx)
 	require.NoError(t, err)
@@ -969,7 +972,7 @@ func TestImportCancellationIsNotAnAttachmentFailure(t *testing.T) {
 	conn, err := c.db.Conn(t.Context())
 	require.NoError(err)
 	require.NoError(conn.Raw(func(raw any) error {
-		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(raw)
 		require.True(ok)
 		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
 			if action == sqlite3.SQLITE_READ && table == "attachment" {

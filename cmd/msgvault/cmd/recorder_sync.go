@@ -9,69 +9,50 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/hex"
+	"go.kenn.io/msgvault/internal/meetingsync"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// syncRecorderSources preserves cumulative cache refresh when a later source fails.
-func syncRecorderSources[S recorderCommandSource, R any](cmd *cobra.Command, args []string, configured meetingSources[S], name, kind, afterText string, identifier func(S) string, importSource func(context.Context, *store.Store, S, time.Time) (*R, error), writes func(*R) int64, summarize func(io.Writer, *R), refresh func(string, *invocation) error) error {
-	state := invocationFromCommand(cmd)
-	cfg := state.cfg
+func recorderFlags(cmd *cobra.Command) recorderSyncFlags {
+	var flags recorderSyncFlags
+	flags.after, _ = cmd.Flags().GetString("after")
+	flags.limit, _ = cmd.Flags().GetInt("limit")
+	flags.full, _ = cmd.Flags().GetBool("full")
+	flags.watch, _ = cmd.Flags().GetBool("watch")
+	flags.meetingID, _ = cmd.Flags().GetInt64("meeting-id")
+	return flags
+}
+
+func syncRecorderSources[S recorderCommandSource, R any](cmd *cobra.Command, args []string, configured meetingSources[S], name string, importSource func(S, meetingsync.Options) (*R, error), summarize func(io.Writer, *R)) error {
 	sources, err := configured.selected(args)
 	if err != nil {
 		return err
 	}
-	var after time.Time
-	if afterText != "" {
-		parsed, err := time.Parse(time.DateOnly, afterText)
-		if err != nil {
-			return usageErr(cmd, fmt.Errorf("invalid --after %q (expected YYYY-MM-DD): %w", afterText, err))
-		}
-		after = parsed.UTC()
+	opts, err := manualMeetingOptions(cmd)
+	if err != nil {
+		return err
 	}
 	for _, source := range sources {
 		if _, err := source.EffectiveAccountEmail(); err != nil {
 			return err
 		}
 	}
-
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	dbPath := cfg.DatabaseDSN()
-
-	ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Finishing current meeting...")
-	defer stop()
-
 	var failures []error
-	var pendingWrites int64
 	for _, source := range sources {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Syncing %s for %s\n\n", name, identifier(source))
-		summary, importErr := importSource(ctx, st, source, after)
-		if summary != nil {
-			pendingWrites += writes(summary)
+		opts.Identifier = configured.identifier(source)
+		opts.AccountEmail, _ = source.EffectiveAccountEmail()
+		if err := writeMeetingSyncStart(cmd, name, opts.Identifier); err != nil {
+			return err
 		}
-		run := meetingSyncRun{
-			provider: kind, identifier: identifier(source),
-			err: importErr,
-		}
-		// Refresh once after all sources that can still make progress.
-		if err := run.finish(nil); err != nil {
-			failures = append(failures, err)
-			if _, missing := errors.AsType[*hex.MissingMeetingsDirError](importErr); missing {
+		summary, err := importSource(source, opts)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s sync %s failed: %w", configured.table, opts.Identifier, err))
+			if _, missing := errors.AsType[*hex.MissingMeetingsDirError](err); missing {
 				continue
 			}
 			break
 		}
 		summarize(cmd.OutOrStdout(), summary)
-	}
-	if pendingWrites > 0 {
-		refreshErr := refresh(dbPath, state)
-		if len(failures) == 0 {
-			return refreshErr
-		}
-		failures = append(failures, refreshErr)
 	}
 	return errors.Join(failures...)
 }

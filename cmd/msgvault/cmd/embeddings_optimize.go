@@ -49,18 +49,9 @@ var runAcceleratorWorkerSubprocess acceleratorWorkerRunner = func(
 }
 
 func runEmbeddingsOptimizeCommand(cmd *cobra.Command, args []string) error {
-	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
-	}
-	return runEmbeddingsOptimize(cmd, args)
+	return runDaemonCLICommandHTTPFromCobra(cmd, args)
 }
 
-func runEmbeddingsOptimize(cmd *cobra.Command, args []string) error {
-	return runEmbeddingsOptimizeManaged(cmd, args, nil)
-}
-
-// A non-nil afterBatch means the daemon owns write admission and yields its
-// operation gate between committed batches. Direct callers retain the file lock.
 func runEmbeddingsOptimizeManaged(cmd *cobra.Command, args []string, afterBatch func() error) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
@@ -72,16 +63,6 @@ func runEmbeddingsOptimizeManaged(cmd *cobra.Command, args []string, afterBatch 
 	}
 	if store.IsPostgresURL(cfg.DatabaseDSN()) {
 		return errors.New("embeddings optimize is only needed for SQLite; PostgreSQL uses its native vector index")
-	}
-	if afterBatch == nil {
-		release, err := acquireDirectSQLiteWriteLock(cmd.Context(), cfg, state)
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-	if err := ensureMainSchema(cmd.Context(), state); err != nil {
-		return err
 	}
 	backend, closeBackend, err := openEmbeddingsBackend(cmd.Context())
 	if err != nil {

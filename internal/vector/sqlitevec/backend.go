@@ -112,23 +112,28 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		return nil, err
 	}
 	dsn := opts.Path
+	fsPath := opts.Path
 	if opts.MetadataReadOnly {
-		var path string
 		var err error
-		dsn, path, err = sqliteutil.QueryOnlyDSN(opts.Path)
+		dsn, fsPath, err = sqliteutil.QueryOnlyDSN(opts.Path)
 		if err != nil {
 			return nil, fmt.Errorf("resolve vectors.db: %w", err)
 		}
-		if _, err := os.Stat(path); err != nil {
+		if _, err := os.Stat(fsPath); err != nil {
 			return nil, fmt.Errorf("existing vectors.db required: %w", err)
 		}
 		opts.ReadOnly = true
-	}
-	if opts.ExistingOnly {
+	} else if opts.ExistingOnly {
 		var err error
-		dsn, _, err = sqliteutil.ExistingReadWriteDSN(dsn)
+		dsn, fsPath, err = sqliteutil.ExistingReadWriteDSN(dsn)
 		if err != nil {
 			return nil, fmt.Errorf("resolve existing vectors.db: %w", err)
+		}
+	} else if dsn != "" && dsn != ":memory:" {
+		var err error
+		dsn, fsPath, err = sqliteutil.ResolveDSN(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("resolve vectors.db: %w", err)
 		}
 	}
 	db, err := sql.Open(DriverName(), dsn)
@@ -153,7 +158,7 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		db:              db,
 		mainDB:          opts.MainDB,
 		policyStore:     opts.PolicyStore,
-		path:            opts.Path,
+		path:            fsPath,
 		mainPath:        opts.MainPath,
 		dim:             opts.Dimension,
 		scope:           vector.NewBuildScope(opts.BuildScope.MessageTypes, opts.BuildScope.SourceIDs),

@@ -93,7 +93,6 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 		backfillFTSBatchErrHook:               base.backfillFTSBatchErrHook,
 		attachmentRoleRepairPreparedHook:      base.attachmentRoleRepairPreparedHook,
 		cardDAVConflictResolveSnapshotHook:    base.cardDAVConflictResolveSnapshotHook,
-		cardDAVTombstonePrepareSnapshotHook:   base.cardDAVTombstonePrepareSnapshotHook,
 		identityMatchAcceptBeforeDecisionHook: base.identityMatchAcceptBeforeDecisionHook,
 		identityMatchReviewAfterDecisionHook:  base.identityMatchReviewAfterDecisionHook,
 		personOperationBeforeIdentityLockHook: base.personOperationBeforeIdentityLockHook,
@@ -631,7 +630,7 @@ func (s *Store) startSyncOnce(
 			return 0, fmt.Errorf("acquire source %d sync execution lock: %w", sourceID, err)
 		}
 		defer func() {
-			if retErr != nil {
+			if retID == 0 {
 				retErr = errors.Join(retErr, s.abandonSyncExecutionLock(sourceID, executionLock))
 			}
 		}()
@@ -646,16 +645,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("begin write tx: %w", err)
 	}
 	committed := false
-	defer func() {
-		if !committed {
-			rollbackCtx, rollbackCancel := context.WithTimeout(
-				context.WithoutCancel(ctx),
-				manualTransactionCleanupTimeout,
-			)
-			defer rollbackCancel()
-			_, _ = conn.ExecContext(rollbackCtx, "ROLLBACK")
-		}
-	}()
+	defer rollbackManualUnlessDone(ctx, conn, &committed)
 
 	rebind := s.dialect.Rebind
 	now := s.dialect.Now()
@@ -733,7 +723,7 @@ func (s *Store) startSyncOnce(
 		return 0, fmt.Errorf("commit: %w", err)
 	}
 	committed = true
-	s.registerSyncExecutionLock(sourceID, syncRunID, executionLock, releaseWhenDone)
+	s.registerSyncExecutionLock(ctx, sourceID, syncRunID, executionLock, releaseWhenDone)
 	return syncRunID, nil
 }
 
@@ -1354,17 +1344,42 @@ const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items
 		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
 	AND ` + attachmentRepairIdentityMatch
 
+// deferredAttachmentRepairsQuery binds (sourceID, sourceID, status). It selects
+// by the same identities and latest outcome as latestMessageAttachmentRepairQuery.
+//
+// Every Gmail sync runs this, so its cost follows the few recorded repairs, not
+// the source's messages. CROSS JOIN keeps SQLite from starting at messages.
+// PostgreSQL treats CROSS JOIN plus WHERE as an ordinary inner join.
+const deferredAttachmentRepairsQuery = `
+	WITH item AS (
+		SELECT i.id, i.source_message_id, r.source_id
+		FROM sync_run_items i CROSS JOIN sync_runs r
+		WHERE i.phase = 'attachment_repair' AND r.id = i.sync_run_id
+	), outcome AS (
+		SELECT m.id AS message_id, item.id AS item_id
+		FROM item CROSS JOIN messages m
+		WHERE item.source_id = ? AND m.source_id = item.source_id
+		  AND m.source_message_id = item.source_message_id
+		UNION ALL
+		SELECT sm.message_id, item.id
+		FROM item CROSS JOIN source_merge_messages sm
+		WHERE sm.original_source_id = item.source_id
+		  AND sm.original_message_id = item.source_message_id
+	), latest AS (
+		SELECT message_id, MAX(item_id) AS item_id FROM outcome GROUP BY message_id
+	)
+	SELECT m.id, m.source_message_id, i.error_message
+	FROM latest CROSS JOIN sync_run_items i CROSS JOIN messages m
+	WHERE i.id = latest.item_id AND m.id = latest.message_id
+	  AND m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
+	ORDER BY i.id, m.id`
+
 // ListDeferredAttachmentRepairsContext reads the latest attachment repair
 // outcome per archived identity. These outcomes outlive the acquisition replay
 // boundary and are independent of fetch, ingest and remote image outcomes.
 func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.source_message_id, i.error_message
-		FROM messages m
-		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
-		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
-		ORDER BY i.id
-	`, sourceID, SyncRunItemStatusSkipped)
+	rows, err := s.db.QueryContext(ctx, deferredAttachmentRepairsQuery,
+		sourceID, sourceID, SyncRunItemStatusSkipped)
 	if err != nil {
 		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
 	}
@@ -1465,7 +1480,7 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 		return nil
 	})
 	if err == nil {
-		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
+		completionStore.clearCompletedSyncCursors(ctx, syncID)
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
@@ -1574,7 +1589,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		return nil
 	})
 	if err == nil {
-		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
+		completionStore.clearCompletedSyncCursors(ctx, syncID)
 		completionStore.optimizeAfterSync(ctx)
 		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
@@ -1583,6 +1598,25 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		completionStore.AttachSavedContacts(ctx)
 	}
 	return result
+}
+
+// clearCompletedSyncCursors drops the checkpoints that a completed run replaces.
+// OwnImport does it once its importer has returned, because a run completed
+// while the importer panics replaces nothing.
+func (s *Store) clearCompletedSyncCursors(ctx context.Context, syncID int64) {
+	if state := s.syncExecutionLocks; state != nil {
+		state.mu.Lock()
+		owner := state.byRun[syncID].owner
+		wait := owner != nil && owner.oneImport
+		if wait {
+			owner.completed = append(owner.completed, syncID)
+		}
+		state.mu.Unlock()
+		if wait {
+			return
+		}
+	}
+	s.clearSupersededSyncCursors(ctx, syncID, false)
 }
 
 // clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.
@@ -1704,6 +1738,18 @@ func (s *Store) lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int
 // FailSync marks a sync as failed with an error message.
 func (s *Store) FailSync(syncID int64, errMsg string) error {
 	return s.FailSyncContext(context.Background(), syncID, errMsg)
+}
+
+// ErrSyncPanicked is recorded on a run whose importer panicked.
+var ErrSyncPanicked = errors.New("unexpected internal failure")
+
+// FailSyncOnPanic marks the run failed when its importer panics, which releases
+// the source for the next sync, and then panics again. Defer it directly.
+func (s *Store) FailSyncOnPanic(ctx context.Context, syncID int64) {
+	if recovered := recover(); recovered != nil {
+		_ = s.FailSyncContext(context.WithoutCancel(ctx), syncID, ErrSyncPanicked.Error())
+		panic(recovered)
+	}
 }
 
 // RecordNotStartedSync records a failed run for an attempt that stopped
@@ -1855,25 +1901,25 @@ func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, stat
 
 // GetActiveSync returns the most recent running sync for a source, if any.
 func (s *Store) GetActiveSync(sourceID int64) (*SyncRun, error) {
-	run, err := s.getActiveSync(sourceID)
+	return s.GetActiveSyncContext(context.Background(), sourceID)
+}
+
+func (s *Store) GetActiveSyncContext(ctx context.Context, sourceID int64) (*SyncRun, error) {
+	run, err := s.getActiveSyncContext(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	if s.readOnly {
 		return run, nil
 	}
-	recovered, err := s.recoverSyncSourceIfUnowned(context.Background(), sourceID)
+	recovered, err := s.recoverSyncSourceIfUnowned(ctx, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("recover active sync for source %d: %w", sourceID, err)
 	}
 	if !recovered {
 		return run, nil
 	}
-	return s.getActiveSync(sourceID)
-}
-
-func (s *Store) getActiveSync(sourceID int64) (*SyncRun, error) {
-	return s.getActiveSyncContext(context.Background(), sourceID)
+	return s.getActiveSyncContext(ctx, sourceID)
 }
 
 // GetActiveSyncReadOnly returns a running sync without recovering abandoned runs.
@@ -2268,18 +2314,12 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	// This runs as a separate Exec rather than inside a transaction
 	// with the source insert. If this Exec fails, the source row is
 	// committed but the All membership is missing — and the next
-	// EnsureDefaultCollection call during writer or daemon startup
+	// EnsureDefaultCollectionContext call during writer or daemon startup
 	// re-adds every source not yet linked. Self-heals
 	// on next CLI invocation; until then collection-scoped reads of
 	// All would miss this source. Acceptable for a single-user tool;
 	// a future refactor can fold this into a withTx.
-	if _, err := s.db.ExecContext(ctx,
-		s.dialect.InsertOrIgnore(
-			`INSERT OR IGNORE INTO collection_sources (collection_id, source_id)
-			 SELECT id, ? FROM collections WHERE name = ?`,
-		),
-		source.ID, DefaultCollectionName,
-	); err != nil {
+	if err := s.addToDefaultCollection(ctx, s.db, source.ID); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

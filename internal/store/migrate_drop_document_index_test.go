@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/attachmentjournal"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -121,7 +122,7 @@ func TestDropDocumentIndexUpgrade(t *testing.T) {
 			requirements.NoError(f.Store.DB().QueryRowContext(ctx, hookQuery).Scan(&hooks))
 			checks.Zero(hooks, "the person-sweep document hook is removed")
 			_, err = f.Store.GetAttachmentChangeConsumer(ctx, "document-index/v1")
-			requirements.ErrorIs(err, store.ErrAttachmentChangeConsumerMissing)
+			requirements.ErrorIs(err, attachmentjournal.ErrConsumerMissing)
 			count := func(query string) int {
 				t.Helper()
 				var n int

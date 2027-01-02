@@ -29,19 +29,10 @@ func TestRunEmbeddingsRetire_ForceActive(t *testing.T) {
 	dbPath := newEmbeddingMetadataTestDBFile(t)
 	testCtx := withEmbeddingCommandConfig(t, dbPath)
 
-	oldYes := embeddingsRetireYes
-	oldForce := embeddingsRetireForceActive
-	embeddingsRetireYes = true
-	embeddingsRetireForceActive = true
-	t.Cleanup(func() {
-		embeddingsRetireYes = oldYes
-		embeddingsRetireForceActive = oldForce
-	})
-
-	cmd := embeddingsRetireCmd
-	oldCtx := cmd.Context()
+	cmd := newEmbeddingsRetireCmd()
 	cmd.SetContext(testCtx)
-	t.Cleanup(func() { cmd.SetContext(oldCtx) })
+	require.NoError(cmd.Flags().Set("yes", "true"))
+	require.NoError(cmd.Flags().Set("force-active", "true"))
 
 	require.NoError(runEmbeddingsRetire(cmd, []string{"1"}),
 		"retire active generation with --force-active")

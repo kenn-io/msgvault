@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/sqlobserve"
 	"go.kenn.io/msgvault/internal/testutil/vectorcheckpoints"
@@ -1007,7 +1008,7 @@ func TestBackend_Search_FilterIDsExceedSQLiteParamCap(t *testing.T) {
 	conn, err := b.db.Conn(ctx)
 	require.NoError(err, "pin vector connection")
 	require.NoError(conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		if !ok {
 			return fmt.Errorf("vector connection is %T, want *sqlite3.SQLiteConn", driverConn)
 		}

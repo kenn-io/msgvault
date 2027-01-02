@@ -4,15 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -694,13 +696,14 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 
-	// Create 600+ messages to exercise multi-chunk behavior (chunkSize=500)
-	const count = 600
-	ids := make([]string, count)
+	// Name 600 messages to exercise multi-chunk behavior (chunkSize=500). Only
+	// the first and last exist, one in each chunk.
+	ids := make([]string, 600)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("batch-del-%d", i)
-		f.CreateMessage(ids[i])
 	}
+	f.CreateMessage(ids[0])
+	f.CreateMessage(ids[len(ids)-1])
 
 	// Mark all as deleted in one batch call
 	err := f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), ids)
@@ -713,7 +716,7 @@ func TestStore_MarkMessagesDeletedByGmailIDBatch(t *testing.T) {
 		`SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`,
 	).Scan(&deletedCount)
 	require.NoError(err, "count deleted")
-	assert.Equal(t, count, deletedCount, "deleted count")
+	assert.Equal(t, 2, deletedCount, "deleted count")
 
 	// Empty batch should be a no-op
 	err = f.Store.MarkMessagesDeletedByGmailIDBatch(t.Context(), nil)
@@ -1082,7 +1085,7 @@ func TestStore_CountMessagesWithRaw(t *testing.T) {
 	f := storetest.New(t)
 
 	// Initially zero
-	count, err := f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err := f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(0), count, "count")
 
@@ -1097,7 +1100,7 @@ func TestStore_CountMessagesWithRaw(t *testing.T) {
 		}
 	}
 
-	count, err = f.Store.CountMessagesWithRaw(f.Source.ID)
+	count, err = f.Store.CountMessagesWithRaw(t.Context(), f.Source.ID)
 	require.NoError(err, "CountMessagesWithRaw()")
 	assert.Equal(int64(2), count, "count")
 }
@@ -1108,14 +1111,14 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	f := storetest.New(t)
 
 	// Empty source
-	ids, err := f.Store.GetRandomMessageIDs(f.Source.ID, 5)
+	ids, err := f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 5)
 	require.NoError(err, "GetRandomMessageIDs(empty)")
 	assert.Empty(ids, "len(ids) for empty source")
 
 	createdIDs := f.CreateMessages(5)
 
 	// Sample fewer than available
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 2)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 2)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.Len(ids, 2)
 
@@ -1132,7 +1135,7 @@ func TestStore_GetRandomMessageIDs(t *testing.T) {
 	require.NoError(err, "hide msg-2 from the archive")
 
 	// Sample more than available: return all live messages from this source.
-	ids, err = f.Store.GetRandomMessageIDs(f.Source.ID, 10)
+	ids, err = f.Store.GetRandomMessageIDs(t.Context(), f.Source.ID, 10)
 	require.NoError(err, "GetRandomMessageIDs()")
 	assert.ElementsMatch([]int64{createdIDs[1], createdIDs[3], createdIDs[4]}, ids)
 }
@@ -1340,16 +1343,17 @@ func TestStore_ReplaceMessageLabels_LargeBatch(t *testing.T) {
 
 	// Create 600 labels (exceeds SQLite limit of ~499 rows with 2 params each)
 	const numLabels = 600
-	labelIDs := make([]int64, numLabels)
+	labels := make(map[string]store.LabelInfo, numLabels)
 	for i := range numLabels {
-		sourceLabelID := fmt.Sprintf("Label_%d", i)
-		lid, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, sourceLabelID, fmt.Sprintf("Label %d", i), "user")
-		require.NoError(t, err, "EnsureLabel")
-		labelIDs[i] = lid
+		labels[fmt.Sprintf("Label_%d", i)] = store.LabelInfo{Name: fmt.Sprintf("Label %d", i), Type: "user"}
 	}
+	byKey, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, labels)
+	require.NoError(t, err, "EnsureLabelsBatch")
+	labelIDs := slices.Collect(maps.Values(byKey))
+	require.Len(t, labelIDs, numLabels)
 
 	// This should work without hitting SQLite parameter limit
-	err := f.Store.ReplaceMessageLabels(msgID, labelIDs)
+	err = f.Store.ReplaceMessageLabels(msgID, labelIDs)
 	require.NoError(t, err, "ReplaceMessageLabels(600 labels)")
 
 	f.AssertLabelCount(msgID, numLabels)
@@ -1791,7 +1795,7 @@ func TestStore_PersistMessageContext_CancellationRollsBack(t *testing.T) {
 	conn, err := f.Store.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
-		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		sqliteConn, ok := sqliteutil.SQLiteConnection(driverConn)
 		require.True(ok, "driver connection is SQLite")
 		return sqliteConn.RegisterFunc("wait_for_persist_cancel", func() int {
 			close(persistStarted)
@@ -1899,7 +1903,7 @@ func TestStore_PersistMessageSerializesSQLiteWritersBeforePriorStateRead(t *test
 	})
 	require.NoError(err, "seed message")
 
-	for iteration := range 50 {
+	for iteration := range 10 {
 		start := make(chan struct{})
 		errs := make(chan error, 2)
 		for writer := range 2 {

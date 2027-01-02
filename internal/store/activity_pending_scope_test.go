@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -23,7 +24,7 @@ func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM activity_projection_queue`)
 			require.NoError(t, err)
 			if kind != "unscanned" {
-				require.NoError(t, st.SetActivityWatermarkContext(t.Context(), id))
+				require.NoError(t, activityrepo.New(st).SetActivityWatermarkContext(t.Context(), id))
 			}
 			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM activity_projection_conversation_queue`)
 			require.NoError(t, err)
@@ -33,7 +34,7 @@ func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 			case "conversation":
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO activity_projection_conversation_queue (conversation_id) VALUES (?)`), msg.ConversationID)
 			case "unscanned":
-				err = st.SetActivityWatermarkContext(t.Context(), 0)
+				err = activityrepo.New(st).SetActivityWatermarkContext(t.Context(), 0)
 			}
 			require.NoError(t, err)
 			for _, tc := range []struct {

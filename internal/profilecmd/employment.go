@@ -1,10 +1,9 @@
 package profilecmd
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -19,7 +18,6 @@ import (
 type employmentCommands struct {
 	Runtime
 
-	employmentJSON                                                                                   bool
 	employmentPersonID, employmentOrganizationID                                                     int64
 	employmentLimit, employmentOffset                                                                int64
 	employmentTitle, employmentRole, employmentDepartment, employmentLocation, employmentDescription string
@@ -31,18 +29,24 @@ type employmentCommands struct {
 func (r Runtime) Employment() *cobra.Command {
 	c := &employmentCommands{Runtime: r}
 	employmentCmd := &cobra.Command{Use: "employment", Short: "Manage employment records linking people and organizations"}
-	employmentAddCmd := &cobra.Command{Use: "add", Short: "Add an employment record", Args: cobra.NoArgs, RunE: c.runAdd}
-	employmentShowCmd := &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1), RunE: c.runShow}
-	employmentSetCmd := &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1), RunE: c.runSet}
-	employmentEndCmd := &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1), RunE: c.runEnd}
-	employmentSetPrimaryCmd := &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1), RunE: c.runSetPrimary}
+	employmentAddCmd := &cobra.Command{Use: "add", Short: "Add an employment record", Args: cobra.NoArgs}
+	employmentShowCmd := &cobra.Command{Use: "show <id>", Short: "Show an employment record", Args: cobra.ExactArgs(1)}
+	employmentSetCmd := &cobra.Command{Use: "set <id>", Short: "Update an employment record's mutable fields", Args: cobra.ExactArgs(1)}
+	employmentEndCmd := &cobra.Command{Use: "end <id>", Short: "End an employment without deleting its history", Args: cobra.ExactArgs(1)}
+	employmentSetPrimaryCmd := &cobra.Command{Use: "set-primary <id>", Short: "Set the primary current employment", Args: cobra.ExactArgs(1)}
 	employmentDeleteCmd := &cobra.Command{Use: "delete <id>", Short: "Permanently delete an employment record", Args: cobra.ExactArgs(1), RunE: c.runDelete}
-	employmentListCmd := &cobra.Command{Use: "list", Short: "List employment records", Args: cobra.NoArgs, RunE: c.runList}
+	employmentListCmd := &cobra.Command{Use: "list", Short: "List employment records", Args: cobra.NoArgs}
 
 	employmentCmd.AddCommand(employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentDeleteCmd, employmentListCmd)
-	for _, command := range []*cobra.Command{employmentAddCmd, employmentShowCmd, employmentSetCmd, employmentEndCmd, employmentSetPrimaryCmd, employmentListCmd} {
-		command.Flags().BoolVar(&c.employmentJSON, flagJSON, false, "Output as JSON")
-	}
+	clioutput.BindResult(employmentAddCmd, c.runAdd, clioutput.WriteCompactJSON, writeCLIEmployment)
+	clioutput.BindResult(employmentShowCmd, c.runShow, clioutput.WriteCompactJSON, writeCLIEmployment)
+	clioutput.BindResult(employmentSetCmd, c.runSet, clioutput.WriteCompactJSON, writeCLIEmployment)
+	clioutput.BindResult(employmentEndCmd, c.runEnd, clioutput.WriteCompactJSON, writeCLIEmployment)
+	clioutput.BindResult(employmentSetPrimaryCmd, c.runSetPrimary, clioutput.WriteCompactJSON, writeCLIEmployment)
+	clioutput.BindResult(employmentListCmd, c.runList, clioutput.WriteCompactJSON,
+		func(w io.Writer, response *generated.EmploymentsResponse) error {
+			return writeCLIEmploymentList(w, response, employmentListCmd.Flags().Changed("person"))
+		})
 	employmentSetCmd.Flags().BoolVar(&c.employmentMarkCurrent, "current", false, "Mark the employment current again")
 	employmentSetCmd.Flags().BoolVar(&c.employmentClearStart, "clear-start", false, "Remove the start date")
 	employmentSetCmd.Flags().BoolVar(&c.employmentClearEnd, "clear-end", false, "Remove the end date")
@@ -70,129 +74,129 @@ func (r Runtime) Employment() *cobra.Command {
 	return employmentCmd
 }
 
-func (c *employmentCommands) runAdd(cmd *cobra.Command, _ []string) error {
+func (c *employmentCommands) runAdd(cmd *cobra.Command, _ []string) (*generated.Employment, error) {
 	body, err := c.employmentBodyFromFlags(cmd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := daemonclient.APIResponseWithStatuses(client, []int{http.StatusCreated}, func(api *apiclient.Client) (*generated.CreateEmploymentResp, error) {
 		return api.CreateEmploymentWithResponse(cmd.Context(), &generated.CreateEmploymentRequestOptions{Body: &body})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIEmployment(cmd, resp.JSON201)
+	return clioutput.NonEmpty(resp.JSON201, "employment response was empty")
 }
 
-func (c *employmentCommands) runShow(cmd *cobra.Command, args []string) error {
+func (c *employmentCommands) runShow(cmd *cobra.Command, args []string) (*generated.Employment, error) {
 	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	resp, err := getCLIEmployment(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIEmployment(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "employment response was empty")
 }
 
-func (c *employmentCommands) runSet(cmd *cobra.Command, args []string) error {
+func (c *employmentCommands) runSet(cmd *cobra.Command, args []string) (*generated.Employment, error) {
 	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.employmentPrimary && c.employmentNoPrimary {
-		return c.UsageError(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
+		return nil, c.UsageError(cmd, errors.New("--primary and --no-primary are mutually exclusive"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIEmployment(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
+		return nil, errors.New("employment response was empty")
 	}
 	body, err := c.employmentSetBody(cmd, current.JSON200)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.PatchEmploymentResp, error) {
 		return api.PatchEmploymentWithResponse(cmd.Context(), &generated.PatchEmploymentRequestOptions{PathParams: &generated.PatchEmploymentPath{ID: id}, Header: &generated.PatchEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIEmployment(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "employment response was empty")
 }
 
-func (c *employmentCommands) runEnd(cmd *cobra.Command, args []string) error {
+func (c *employmentCommands) runEnd(cmd *cobra.Command, args []string) (*generated.Employment, error) {
 	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if strings.TrimSpace(c.employmentEndDate) == "" {
-		return c.UsageError(cmd, errors.New("--end is required"))
+		return nil, c.UsageError(cmd, errors.New("--end is required"))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIEmployment(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
+		return nil, errors.New("employment response was empty")
 	}
 	body := generated.EndEmploymentBody{EndDate: c.employmentEndDate}
 	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.EndEmploymentResp, error) {
 		return api.EndEmploymentWithResponse(cmd.Context(), &generated.EndEmploymentRequestOptions{PathParams: &generated.EndEmploymentPath{ID: id}, Header: &generated.EndEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}, Body: &body})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIEmployment(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "employment response was empty")
 }
 
-func (c *employmentCommands) runSetPrimary(cmd *cobra.Command, args []string) error {
+func (c *employmentCommands) runSetPrimary(cmd *cobra.Command, args []string) (*generated.Employment, error) {
 	id, err := c.PositiveID(cmd, args[0], "employment")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	current, err := getCLIEmployment(cmd, client, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if current.JSON200 == nil {
-		return errors.New("employment response was empty")
+		return nil, errors.New("employment response was empty")
 	}
 	resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.SetPrimaryEmploymentResp, error) {
 		return api.SetPrimaryEmploymentWithResponse(cmd.Context(), &generated.SetPrimaryEmploymentRequestOptions{PathParams: &generated.SetPrimaryEmploymentPath{ID: id}, Header: &generated.SetPrimaryEmploymentHeaders{IfMatch: employmentETag(id, current.JSON200.Revision)}})
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.writeCLIEmployment(cmd, resp.JSON200)
+	return clioutput.NonEmpty(resp.JSON200, "employment response was empty")
 }
 
 func (c *employmentCommands) runDelete(cmd *cobra.Command, args []string) error {
@@ -222,13 +226,13 @@ func (c *employmentCommands) runDelete(cmd *cobra.Command, args []string) error 
 	return nil
 }
 
-func (c *employmentCommands) runList(cmd *cobra.Command, _ []string) error {
+func (c *employmentCommands) runList(cmd *cobra.Command, _ []string) (*generated.EmploymentsResponse, error) {
 	personSet, organizationSet := cmd.Flags().Changed("person"), cmd.Flags().Changed("organization")
 	if !personSet && !organizationSet {
-		return c.UsageError(cmd, errors.New("--person or --organization is required"))
+		return nil, c.UsageError(cmd, errors.New("--person or --organization is required"))
 	}
 	if personSet && organizationSet {
-		return c.UsageError(cmd, errors.New("--person and --organization are mutually exclusive"))
+		return nil, c.UsageError(cmd, errors.New("--person and --organization are mutually exclusive"))
 	}
 	var id int64
 	if personSet {
@@ -241,11 +245,11 @@ func (c *employmentCommands) runList(cmd *cobra.Command, _ []string) error {
 		if personSet {
 			kind = personValue
 		}
-		return c.UsageError(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
+		return nil, c.UsageError(cmd, fmt.Errorf("%s ID must be a positive integer", kind))
 	}
 	client, err := c.Open(cmd.Context())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = client.Close() }()
 	currentOnly := c.employmentCurrentOnly
@@ -261,23 +265,17 @@ func (c *employmentCommands) runList(cmd *cobra.Command, _ []string) error {
 			return api.ListPersonEmploymentsWithResponse(cmd.Context(), &generated.ListPersonEmploymentsRequestOptions{PathParams: &generated.ListPersonEmploymentsPath{ID: id}, Query: &generated.ListPersonEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
 		})
 		if getErr != nil {
-			return getErr
+			return nil, getErr
 		}
-		if resp.JSON200 == nil {
-			return errors.New("employment list response was empty")
-		}
-		return writeCLIEmploymentList(cmd, resp.JSON200, true, c.employmentJSON)
+		return clioutput.NonEmpty(resp.JSON200, "employment list response was empty")
 	}
 	resp, getErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.ListOrganizationEmploymentsResp, error) {
 		return api.ListOrganizationEmploymentsWithResponse(cmd.Context(), &generated.ListOrganizationEmploymentsRequestOptions{PathParams: &generated.ListOrganizationEmploymentsPath{ID: id}, Query: &generated.ListOrganizationEmploymentsQuery{CurrentOnly: &currentOnly, Limit: limit, Offset: offset}})
 	})
 	if getErr != nil {
-		return getErr
+		return nil, getErr
 	}
-	if resp.JSON200 == nil {
-		return errors.New("employment list response was empty")
-	}
-	return writeCLIEmploymentList(cmd, resp.JSON200, false, c.employmentJSON)
+	return clioutput.NonEmpty(resp.JSON200, "employment list response was empty")
 }
 
 func getCLIEmployment(cmd *cobra.Command, client *daemonclient.Client, id int64) (*generated.GetEmploymentResp, error) {
@@ -469,27 +467,12 @@ func cliPartialDateString(value *generated.PartialDate) (string, bool) {
 	return formatCLIPartialDate(value), true
 }
 
-func (c *employmentCommands) writeCLIEmployment(cmd *cobra.Command, employment *generated.Employment) error {
-	if employment == nil {
-		return errors.New("employment response was empty")
-	}
-	if c.employmentJSON {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), employment, json.Deterministic(true))
-	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Employment: %d\nPerson: %d\nOrganization: %d\nTitle: %s\nRole: %s\nDepartment: %s\nStart date: %s\nEnd date: %s\nCurrent: %t\nPrimary: %t\nSource: %s\nRevision: %d\n", employment.ID, employment.PersonID, employment.OrganizationID, clioutput.StringOrDash(employment.Title), clioutput.StringOrDash(employment.Role), clioutput.StringOrDash(employment.Department), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary, employment.Source, employment.Revision)
+func writeCLIEmployment(w io.Writer, employment *generated.Employment) error {
+	_, _ = fmt.Fprintf(w, "Employment: %d\nPerson: %d\nOrganization: %d\nTitle: %s\nRole: %s\nDepartment: %s\nStart date: %s\nEnd date: %s\nCurrent: %t\nPrimary: %t\nSource: %s\nRevision: %d\n", employment.ID, employment.PersonID, employment.OrganizationID, clioutput.StringOrDash(employment.Title), clioutput.StringOrDash(employment.Role), clioutput.StringOrDash(employment.Department), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary, employment.Source, employment.Revision)
 	return nil
 }
-func writeCLIEmploymentList(
-	cmd *cobra.Command, response *generated.EmploymentsResponse,
-	personScoped, jsonOutput bool,
-) error {
-	if response == nil {
-		return errors.New("employment list response was empty")
-	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), response, json.Deterministic(true))
-	}
 
+func writeCLIEmploymentList(w io.Writer, response *generated.EmploymentsResponse, personScoped bool) error {
 	// A person-scoped listing distinguishes rows by employer; an
 	// organization-scoped listing distinguishes them by employee.
 	counterpartHeader := "ORGANIZATION"
@@ -498,22 +481,22 @@ func writeCLIEmploymentList(
 		counterpartHeader = "PERSON"
 		counterpartID = func(employment generated.Employment) int64 { return employment.PersonID }
 	}
-	w := textutil.NewTableWriter(cmd.OutOrStdout())
-	_, _ = fmt.Fprintln(w, "ID\t"+counterpartHeader+"\tTITLE\tSTART\tEND\tCURRENT\tPRIMARY")
+	table := textutil.NewTableWriter(w)
+	_, _ = fmt.Fprintln(table, "ID\t"+counterpartHeader+"\tTITLE\tSTART\tEND\tCURRENT\tPRIMARY")
 	for _, employment := range response.Employments {
-		_, _ = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\t%t\t%t\n", employment.ID, counterpartID(employment), clioutput.StringOrDash(employment.Title), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary)
+		_, _ = fmt.Fprintf(table, "%d\t%d\t%s\t%s\t%s\t%t\t%t\n", employment.ID, counterpartID(employment), clioutput.StringOrDash(employment.Title), formatCLIPartialDate(employment.StartDate), formatCLIPartialDate(employment.EndDate), employment.IsCurrent, employment.IsPrimary)
 	}
-	if err := w.Flush(); err != nil {
+	if err := table.Flush(); err != nil {
 		return fmt.Errorf("flush employment table: %w", err)
 	}
 	if personScoped && response.Projection != nil {
 		projection := response.Projection
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Current company: %s\nCurrent title: %s\n", projection.OrganizationName, clioutput.StringOrDash(projection.Title))
+		_, _ = fmt.Fprintf(w, "Current company: %s\nCurrent title: %s\n", projection.OrganizationName, clioutput.StringOrDash(projection.Title))
 		if projection.Role != nil && *projection.Role != "" {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Current role: %s\n", *projection.Role)
+			_, _ = fmt.Fprintf(w, "Current role: %s\n", *projection.Role)
 		}
 		if len(projection.Vcard.Org) > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "vCard ORG: %s\n", strings.Join(projection.Vcard.Org, ";"))
+			_, _ = fmt.Fprintf(w, "vCard ORG: %s\n", strings.Join(projection.Vcard.Org, ";"))
 		}
 	}
 	return nil

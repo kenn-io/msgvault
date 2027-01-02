@@ -434,6 +434,21 @@ func TestMergeSourcesPreservesDestinationAttachmentEligibility(t *testing.T) {
 	assert.Contains(providerAttachments, fmt.Sprintf("beeper:receipt:%d", into.ID))
 	assert.NotContains(providerAttachments, fmt.Sprintf("beeper:receipt:%d", from.ID),
 		"a preserved historical receipt cannot route through the destination account")
+
+	// Removing every live attachment still leaves the historical copy.
+	require.NoError(st.ReplaceMessageBeeperAttachmentsContext(t.Context(), messages[1], nil))
+	var count int
+	var has bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT attachment_count, has_attachments FROM messages WHERE id = ?`), messages[1]).Scan(&count, &has))
+	assert.Equal(1, count)
+	assert.True(has)
+	before, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageBeeperAttachmentsContext(t.Context(), messages[1], nil))
+	after, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(before, after, "a preserved copy is not a change to live metadata")
 }
 
 func mergedMIMEAttachmentFixture(

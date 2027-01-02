@@ -136,11 +136,11 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 	ctx context.Context, intent draftLifecycleIntent, grant *agentgrant.Grant, emit func(api.CLIRunEvent) error,
 ) error {
-	if intent.Operation == api.CLIRunDraftRecoverCommand {
+	if intent.Operation == api.DraftRecover {
 		return draftReplyError("not_supported", errors.New("local chat drafts have nothing to recover"))
 	}
 	// Chat drafts carry no sender, so draft.create alone never reads them.
-	permissions := slices.DeleteFunc(api.CLIRunDraftLifecyclePermissions(intent.Operation), func(p agentgrant.Permission) bool { return p == agentgrant.PermissionDraftCreate })
+	permissions := slices.DeleteFunc(api.DraftLifecyclePermissions(intent.Operation), func(p agentgrant.Permission) bool { return p == agentgrant.PermissionDraftCreate })
 	authorize := chatDraftAuthorizer(grant, permissions...)
 	if intent.ConversationID != 0 {
 		drafts, err := a.store.ListChatDraftsContext(ctx, intent.ConversationID, authorize)
@@ -161,7 +161,7 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 	}
 	status := "ok"
 	switch intent.Operation {
-	case api.CLIRunDraftEditCommand:
+	case api.DraftEdit:
 		status = "edited"
 		if err := invalidChatDraftBody(intent.Body); err != nil {
 			return err
@@ -176,7 +176,7 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 		}
 		intent.lint = lint
 		draft, err = a.store.UpdateChatDraftContext(ctx, draft.DraftID, intent.Revision, intent.Body)
-	case api.CLIRunDraftDeleteCommand:
+	case api.DraftDelete:
 		status = "deleted"
 		err = a.store.DeleteChatDraftContext(ctx, draft.DraftID, intent.Revision)
 	}

@@ -15,7 +15,7 @@ import (
 // appleChatMarkerVersion names the marker layout and the message derivation
 // it vouches for. Bump it when either changes so the next import compares
 // every chat again.
-const appleChatMarkerVersion = 3
+const appleChatMarkerVersion = 4
 
 // appleChatMarkerState is the Apple import's source sync cursor: one change
 // marker per chat, valid only after the sync run that wrote it and under the
@@ -50,13 +50,15 @@ type appleChatAggregate struct {
 	Members      int64
 	MemberRowSum int64
 	MemberOptSum int64
+	MediaRowSum  int64
+	MediaOptSum  int64
 	// Ambiguous marks a chat with rows lacking Z_OPT; it is always read.
 	Ambiguous bool
 }
 
 // fetchAppleChatAggregates returns per-chat aggregates of ZWAMESSAGE and the
-// group members its rows join. It reports false when the database has no
-// Z_OPT columns, so every chat is read.
+// group members (and media items, when present) its rows join. It reports false
+// when the database has no Z_OPT columns, so every chat is read.
 func fetchAppleChatAggregates(
 	ctx context.Context, tx *sql.Tx,
 ) (map[int64]appleChatAggregate, bool, error) {
@@ -69,13 +71,43 @@ func fetchAppleChatAggregates(
 			return nil, false, nil
 		}
 	}
+	hasMediaCol, err := appleHasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM")
+	if err != nil {
+		return nil, false, err
+	}
+	hasMediaOpt := false
+	if hasMediaCol {
+		hasMediaTitle, err := appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZTITLE")
+		if err != nil {
+			return nil, false, err
+		}
+		if hasMediaTitle {
+			hasMediaOpt, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "Z_OPT")
+			if err != nil {
+				return nil, false, err
+			}
+			// If ZWAMEDIAITEM carries captions without Z_OPT, markers cannot detect
+			// caption edits, so fall back to reading every chat.
+			if !hasMediaOpt {
+				return nil, false, nil
+			}
+		}
+	}
+	mediaSelect := "0, 0, 0, 0"
+	mediaJoin := ""
+	mediaFromCols := ""
+	if hasMediaOpt {
+		mediaSelect = "COUNT(mi.Z_PK), COALESCE(SUM(mi.Z_PK), 0), COUNT(mi.Z_OPT), COALESCE(SUM(mi.Z_OPT), 0)"
+		mediaJoin = "LEFT JOIN ZWAMEDIAITEM mi ON mi.Z_PK = m.ZMEDIAITEM AND COALESCE(m.ZMESSAGETYPE, 0) IN (1, 2, 8, 11)"
+		mediaFromCols = ", ZMEDIAITEM, ZMESSAGETYPE"
+	}
 
 	// mix scrambles Z_PK with a multiply, an xor-shift (SQLite has no xor
 	// operator) and a second multiply, so sums of it share no algebra with
 	// sums of Z_PK.
 	rows, err := tx.QueryContext(ctx, `
 		WITH scrambled AS (
-			SELECT ZCHATSESSION, Z_PK, Z_OPT, ZGROUPMEMBER, ZMESSAGEDATE,
+			SELECT ZCHATSESSION, Z_PK, Z_OPT, ZGROUPMEMBER, ZMESSAGEDATE`+mediaFromCols+`,
 			       (Z_PK * 2654435761) % 4294967291 AS x
 			FROM ZWAMESSAGE
 			WHERE ZCHATSESSION IS NOT NULL
@@ -88,9 +120,9 @@ func fetchAppleChatAggregates(
 		       COALESCE(SUM(m.Z_OPT), 0), COALESCE(SUM(m.mix * m.Z_OPT), 0),
 		       SUM(m.Z_PK), SUM(m.mix), COUNT(gm.Z_PK),
 		       COALESCE(SUM(gm.Z_PK), 0), COUNT(gm.Z_OPT),
-		       COALESCE(SUM(gm.Z_OPT), 0)
+		       COALESCE(SUM(gm.Z_OPT), 0), `+mediaSelect+`
 		FROM mixed m
-		LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
+		LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER `+mediaJoin+`
 		GROUP BY m.ZCHATSESSION
 	`)
 	if err != nil {
@@ -100,7 +132,7 @@ func fetchAppleChatAggregates(
 
 	aggregates := make(map[int64]appleChatAggregate)
 	for rows.Next() {
-		var chatRowID, messagesWithOpt, membersWithOpt int64
+		var chatRowID, messagesWithOpt, membersWithOpt, mediaCount, mediaWithOpt int64
 		var aggregate appleChatAggregate
 		if err := rows.Scan(
 			&chatRowID, &aggregate.Messages, &aggregate.MaxRowID, &aggregate.LatestDate,
@@ -108,11 +140,13 @@ func fetchAppleChatAggregates(
 			&aggregate.OptSum, &aggregate.OptMix, &aggregate.RowSum, &aggregate.RowMix,
 			&aggregate.Members, &aggregate.MemberRowSum,
 			&membersWithOpt, &aggregate.MemberOptSum,
+			&mediaCount, &aggregate.MediaRowSum, &mediaWithOpt, &aggregate.MediaOptSum,
 		); err != nil {
 			return nil, false, fmt.Errorf("scan Apple message aggregate: %w", err)
 		}
 		aggregate.Ambiguous = messagesWithOpt != aggregate.Messages ||
-			membersWithOpt != aggregate.Members
+			membersWithOpt != aggregate.Members ||
+			mediaWithOpt != mediaCount
 		aggregates[chatRowID] = aggregate
 	}
 	if err := rows.Err(); err != nil {
@@ -159,11 +193,12 @@ func appleChatMarker(
 	}
 	// Stored as a short digest: the cursor is read with every source and
 	// shouldn't carry contact names.
-	sum := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %d %d %v %d %d %d %d %d %d %d",
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d %q %q %d %d %v %d %d %d %d %d %d %d %d %d",
 		conversationID, chat.RawJID, chat.Name, aggregate.Messages, aggregate.MaxRowID,
 		aggregate.LatestDate,
 		aggregate.OptSum, aggregate.OptMix, aggregate.RowSum, aggregate.RowMix,
 		aggregate.Members, aggregate.MemberRowSum, aggregate.MemberOptSum,
+		aggregate.MediaRowSum, aggregate.MediaOptSum,
 	))
 	return hex.EncodeToString(sum[:8])
 }

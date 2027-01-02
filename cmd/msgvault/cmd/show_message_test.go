@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/docbank/ledger"
 )
 
 func TestOutputMessageTextMissingDate(t *testing.T) {
@@ -442,8 +443,8 @@ func TestMessageAttachmentDocbankTextView(t *testing.T) {
 	require := require.New(t)
 	done := captureStdout(t)
 	msg := &query.MessageDetail{Attachments: []query.AttachmentInfo{
-		{ID: 1, Filename: "report.pdf", Docbank: []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault\x1b[31m", NodeID: 8, BlobHash: "hash"}}},
-		{ID: 2, Filename: "photo.png", Docbank: []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 9, BlobHash: "other"}}},
+		{ID: 1, Filename: "report.pdf", Docbank: []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault\x1b[31m", NodeID: 8, BlobHash: "hash"}}},
+		{ID: 2, Filename: "photo.png", Docbank: []ledger.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 9, BlobHash: "other"}}},
 	}}
 	require.NoError(outputMessageText(os.Stdout, msg))
 	output := done()
@@ -520,4 +521,56 @@ func TestOutputMessageShowsCalendar(t *testing.T) {
 	assert.Contains(t, text.String(), "Status:  cancelled\nSize:")
 	require.NoError(t, outputMessageJSON(&encoded, msg))
 	assert.Contains(t, encoded.String(), `"calendar": {`)
+}
+
+func TestShowMessageRequestsSenderClassOnlyForJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		asJSON    bool
+		wantQuery string
+	}{
+		{name: "text skips sender class", asJSON: false, wantQuery: "false"},
+		{name: "json includes sender class", asJSON: true, wantQuery: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldJSON, oldBodyOnly, oldStripQuoted := showMessageJSON, showMessageBodyOnly, showMessageStripQuoted
+			t.Cleanup(func() {
+				showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = oldJSON, oldBodyOnly, oldStripQuoted
+			})
+			showMessageJSON, showMessageBodyOnly, showMessageStripQuoted = tc.asJSON, false, false
+
+			var gotQuery string
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+				Service: daemonService,
+				Version: Version,
+			}))
+			registerStatsProbeHandler(mux)
+			mux.HandleFunc("/api/v1/cli/message", func(w http.ResponseWriter, r *http.Request) {
+				gotQuery = r.URL.Query().Get("include_sender_class")
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+					"id":                42,
+					"source_message_id": "remote-42",
+					"subject":           "Hello",
+					"body_text":         "World",
+				}))
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			dataDir := t.TempDir()
+			writeStatsHTTPDaemonRuntime(t, dataDir, server)
+			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+			cmd := &cobra.Command{Use: "show-message", RunE: showMessageCmd.RunE, Args: showMessageCmd.Args}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"42"})
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tc.wantQuery, gotQuery)
+		})
+	}
 }

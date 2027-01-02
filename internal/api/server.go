@@ -31,11 +31,13 @@ import (
 	"go.kenn.io/msgvault/internal/api/directory"
 	"go.kenn.io/msgvault/internal/api/inlinecache"
 	"go.kenn.io/msgvault/internal/api/mediasearch"
+	"go.kenn.io/msgvault/internal/api/operationhistory"
 	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mcpevents"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -345,11 +347,13 @@ type Server struct {
 	archiveUpgradePendingFunc func() bool
 	archiveUpgradeFailedFunc  func() bool
 	operationHistoryReader    operations.HistoryReader
+	operationKeyring          operationhistory.Keyring
 	accountRepairs            map[int64]*accountAttributionRepairJob
 	importContext             context.Context
 	cancelImports             context.CancelFunc
 	importMu                  sync.Mutex
 	importsClosed             bool
+	loopCache                 loops.Cache
 	loopEvidenceRunning       bool
 	loopEvidencePending       []int64
 	importWG                  sync.WaitGroup
@@ -688,6 +692,9 @@ type ServerOptions struct {
 	// TelegramChats lists the chats of Telegram accounts for Settings.
 	// Nil makes the listing unavailable.
 	TelegramChats TelegramChats
+	// Clock overrides the wall clock for handlers that compute date-relative
+	// analytical views (such as relationship decay). Nil uses time.Now.
+	Clock func() time.Time
 }
 
 // NewServer creates a new API server.
@@ -755,6 +762,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		archiveUpgradePendingFunc: opts.ArchiveUpgradePending,
 		archiveUpgradeFailedFunc:  opts.ArchiveUpgradeFailed,
 		operationHistoryReader:    opts.OperationHistoryReader,
+		operationKeyring:          operationKeyring(opts.Store),
 		importContext:             importContext,
 		cancelImports:             cancelImports,
 		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},
@@ -792,6 +800,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		fastmailInventoryFactory: fastmailInventoryFactory,
 		gmailProfileAddress:      opts.GmailProfileAddress,
 		telegramChats:            opts.TelegramChats,
+		clock:                    opts.Clock,
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,
@@ -861,6 +870,8 @@ func (s *Server) setupRouter() http.Handler {
 	router := sharedRouter(sharedRouterKey{daemonVersion: s.daemonVersion})
 	mux := http.NewServeMux()
 	s.registerPprofHandlers(mux)
+	// Only the bundled Web UI claims the notice, so the API contract omits it.
+	mux.HandleFunc("POST "+promoClaimPath, s.handlePromoClaim)
 	s.mountNativeMCP(mux)
 
 	// Registered API, debug, OpenAPI, and docs routes retain priority over the
@@ -1056,16 +1067,16 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 	s.listenerBound = true
 	s.server = server
 	s.serverMu.Unlock()
-	if backend, ok := s.store.(interface{ IsPostgreSQL() bool }); ok && backend.IsPostgreSQL() {
-		if cliStore, ok := s.store.(CLIStore); ok {
-			s.importMu.Lock()
-			if !s.importsClosed {
-				s.importWG.Go(func() {
-					s.ensureCLISearchIndexAsync(bindCLIStoreContext(s.importContext, cliStore), true)
-				})
-			}
-			s.importMu.Unlock()
+	// Only a CLI search looks for missing index entries. Without this check,
+	// searches from the web UI and API would miss those messages silently.
+	if cliStore, ok := s.store.(CLIStore); ok {
+		s.importMu.Lock()
+		if !s.importsClosed {
+			s.importWG.Go(func() {
+				s.ensureCLISearchIndexAsync(bindCLIStoreContext(s.importContext, cliStore), true)
+			})
 		}
+		s.importMu.Unlock()
 	}
 	s.signalStarted(nil)
 
@@ -1471,6 +1482,7 @@ func isLongDaemonRequest(path string) bool {
 		"/api/v1/cli/rebuild-fts",
 		"/api/v1/cli/repair-encoding",
 		"/api/v1/cli/repair-message",
+		"/api/v1/cli/draft",
 		"/api/v1/cli/run",
 		"/api/v1/cli/search",
 		"/api/v1/cli/sync",

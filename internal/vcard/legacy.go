@@ -5,6 +5,7 @@ package vcard
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"slices"
@@ -45,9 +46,19 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 	}
 	defer func() { _ = file.Close() }()
 
-	document, err := Decode(file)
+	contacts, err := ParseReaderWithOptions(file, options)
 	if err != nil {
-		return nil, fmt.Errorf("decode vCard %q: %w", path, err)
+		return nil, fmt.Errorf("parse vCard %q: %w", path, err)
+	}
+	return contacts, nil
+}
+
+// ParseReaderWithOptions decodes vCard data from r and projects contact
+// identity fields with optional phone normalization.
+func ParseReaderWithOptions(r io.Reader, options ParseFileOptions) ([]Contact, error) {
+	document, err := Decode(r)
+	if err != nil {
+		return nil, fmt.Errorf("decode vCard: %w", err)
 	}
 
 	normalize := options.NormalizePhone
@@ -64,7 +75,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 			case strings.EqualFold(property.Name, "FN"):
 				name, decodeErr := decodeLegacyText(property)
 				if decodeErr != nil {
-					return nil, fmt.Errorf("decode FN in %q: %w", path, decodeErr)
+					return nil, fmt.Errorf("decode FN: %w", decodeErr)
 				}
 				name = strings.TrimSpace(name)
 				if rank := preferenceRank(property); name != "" && rank <= fullNameRank {
@@ -74,7 +85,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 			case strings.EqualFold(property.Name, "TEL"):
 				phone, decodeErr := decodeLegacyText(property)
 				if decodeErr != nil {
-					return nil, fmt.Errorf("decode TEL in %q: %w", path, decodeErr)
+					return nil, fmt.Errorf("decode TEL: %w", decodeErr)
 				}
 				if normalized := normalizeLegacyPhone(strings.TrimSpace(phone), normalize); normalized != "" {
 					contact.Phones = append(contact.Phones, normalized)
@@ -82,7 +93,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 			case strings.EqualFold(property.Name, "EMAIL"):
 				email, decodeErr := decodeLegacyText(property)
 				if decodeErr != nil {
-					return nil, fmt.Errorf("decode EMAIL in %q: %w", path, decodeErr)
+					return nil, fmt.Errorf("decode EMAIL: %w", decodeErr)
 				}
 				email = strings.ToLower(strings.TrimSpace(email))
 				if email != "" && strings.Contains(email, "@") {

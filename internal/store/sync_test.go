@@ -17,7 +17,9 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -117,7 +119,7 @@ func TestSyncRunRecoveryTerminalizesOnlyRunningRows(t *testing.T) {
 		Scan(&added, &updated))
 	assert.Equal(int64(1), added)
 	assert.Equal(int64(1), updated)
-	snapshot, err := st.ListRuns(t.Context(), operations.Query{
+	snapshot, err := operationlog.New(st).ListRuns(t.Context(), operations.Query{
 		Kinds: []operations.Kind{operations.KindSourceSync}, Limit: 10,
 	})
 	require.NoError(err)
@@ -843,7 +845,7 @@ func TestSuccessfulSyncCoalescesTrackedPeopleOnce(t *testing.T) {
 				time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
 			f.insertMessage(t, "successful-sync-second", "email", f.aliceID,
 				time.Date(2026, 8, 23, 12, 1, 0, 0, time.UTC))
-			want := latestPersonSweepSequence(t, f.store)
+			want := brieftest.LatestSweepSequence(t, f.store)
 			rows, _ := personSweepWorkState(t, f.store, f.alicePersonID)
 			requirements.Zero(rows, "archive mutations must wait for a publication boundary")
 

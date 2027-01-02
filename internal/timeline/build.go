@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/personagenda"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -30,6 +31,7 @@ type AgendaSource interface {
 type Sources struct {
 	Store                   *store.Store
 	Loops                   loops.Store
+	LoopCache               *loops.Cache
 	Agenda                  AgendaSource
 	Location                *time.Location
 	ZoneDefault             bool
@@ -65,15 +67,19 @@ func NewStoreSources(st *store.Store, cfg *config.Config) (Sources, error) {
 // activityState refuses reads across a timezone rebuild and reports whether
 // the index is unbuilt or behind the archive.
 func activityState(ctx context.Context, st *store.Store, loc *time.Location) (uninitialized, pending bool, err error) {
-	transition, err := st.ActivityTimezoneTransitionContext(ctx)
+	transition, err := activityrecord.ReadTimezoneTransition(ctx, st.Core())
 	if err != nil {
 		return false, false, err
 	}
-	if transition.Active {
+	// Only the first generation has no rows dated in a previous timezone.
+	if transition.Active && transition.Generation > 1 {
 		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
 		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
+	}
+	if transition.Active {
+		return true, true, nil
 	}
 	pending, err = st.ActivityProjectionPendingContext(ctx)
 	return transition.Target == "", pending, err
@@ -435,7 +441,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 
 	notesByDay := make(map[string][]Entry, len(dates))
 	if req.Scope.Owner {
-		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
+		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops, Cache: src.LoopCache}, now)
 		if err != nil {
 			return err
 		}
@@ -527,7 +533,7 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	}
 
 	if target.PersonID > 0 {
-		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil {
+		if state, err := src.Store.ContactStateContext(ctx, target.PersonID, now); err == nil && !out.ActivityUninitialized {
 			header.FirstContactAt = state.FirstContactAt
 			header.LastContactAt = state.LastContactAt
 			header.LastInboundAt = state.LastInboundAt

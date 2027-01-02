@@ -56,6 +56,40 @@ func TestCalendarAccountOutcomes(t *testing.T) {
 	assert.Equal(2, events, "source success clears the outage despite cache failure")
 }
 
+func TestCalendarScheduledSyncRefreshesCacheOnPartialUnknownCalendarError(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Analytics.AutoBuildCache = true
+	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+
+	cacheRefreshes := 0
+	oldBuild := runScheduledBuildCacheSubprocess
+	runScheduledBuildCacheSubprocess = func(context.Context) error {
+		cacheRefreshes++
+		return nil
+	}
+	t.Cleanup(func() { runScheduledBuildCacheSubprocess = oldBuild })
+
+	client := gcal.NewMockAPI()
+	client.Calendars = []gcal.Calendar{{ID: "team@example.com", Summary: "Team", AccessRole: "owner"}}
+	client.FullEvents["team@example.com"] = [][]gcal.Event{{
+		{ID: "ev1", Status: gcal.StatusConfirmed, Summary: "Standup"},
+	}}
+	client.FullSyncToken["team@example.com"] = "T1"
+
+	err := runConfiguredGCalSyncWithClientBuilder(ctx, st, config.GCalSource{
+		Name:      "work",
+		Email:     "user@example.com",
+		Calendars: []string{"team@example.com", "typo@example.com"},
+	}, func(context.Context, string, string, bool, ...bool) (gcal.API, error) {
+		return client, nil
+	})
+	require.ErrorContains(err, "typo@example.com")
+	assert.Equal(1, cacheRefreshes, "committed partial calendar sync must still refresh the cache")
+}
+
 func TestCalendarDateBounds(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SilenceUsage = true
@@ -93,42 +127,6 @@ func TestCalendarLabel(t *testing.T) {
 	assert.Equal(t, "holidays@x", calendarLabel(gcal.Calendar{ID: "holidays@x"}))
 }
 
-func TestCalendarSyncUsesFullWhenSelectionCanExpandCalendars(t *testing.T) {
-	assert := assert.New(t)
-	existing := []*store.Source{calendarSourceWithSyncConfig(`{"calendar_id":"primary"}`)}
-	assert.False(calendarSyncShouldRunFullForSources(existing, false, false, "", nil, false),
-		"an unfiltered sync with registered calendars can use incremental")
-	assert.True(calendarSyncShouldRunFullForSources(existing, false, true, "", nil, false),
-		"--all-calendars must enumerate calendars even when one source already exists")
-	assert.True(calendarSyncShouldRunFullForSources(existing, false, false, "reader", nil, false),
-		"--min-access-role can add calendars not yet registered")
-	assert.False(calendarSyncShouldRunFullForSources(existing, false, false, "", []string{"primary"}, false),
-		"a requested calendar that is already registered can use incremental")
-	assert.True(calendarSyncShouldRunFullForSources(existing, false, false, "", []string{"primary", "shared@example.com"}, false),
-		"a configured calendar missing from registered sources needs a full registration sync")
-	assert.True(calendarSyncShouldRunFullForSources(existing, false, false, "", []string{"shared@example.com"}, false),
-		"--calendar can name a calendar not yet registered")
-	assert.True(calendarSyncShouldRunFullForSources(existing, true, false, "", nil, false),
-		"--full still forces a full sync")
-	assert.True(calendarSyncShouldRunFullForSources(nil, false, false, "", nil, false),
-		"first sync must enumerate calendars")
-	assert.True(calendarSyncShouldRunFullForSources([]*store.Source{calendarSourceWithSyncConfig(`{"account_email":"user@example.com"}`)}, false, false, "", nil, false),
-		"malformed registered calendar sources should self-heal with a full sync")
-	assert.True(calendarSyncShouldRunFullForSources(existing, false, false, "", []string{"primary"}, true),
-		"--after/--before must force a full sync so bounds are honored")
-}
-
-func TestCalendarSyncFullOnlyOptions(t *testing.T) {
-	assert := assert.New(t)
-	assert.False(calendarSyncHasFullOnlyOptions("", "", 0))
-	assert.True(calendarSyncHasFullOnlyOptions("2024-01-01T00:00:00Z", "", 0),
-		"--after must force full sync")
-	assert.True(calendarSyncHasFullOnlyOptions("", "2024-12-31T00:00:00Z", 0),
-		"--before must force full sync")
-	assert.True(calendarSyncHasFullOnlyOptions("", "", 10),
-		"--limit must force full sync")
-}
-
 func TestCalendarAddOAuthScopes(t *testing.T) {
 	assert.ElementsMatch(t, oauth.ScopesCalendar, calendarAddOAuthScopes(false),
 		"a new calendar-only account should request only Calendar")
@@ -163,10 +161,6 @@ func TestBuildCalendarClientRejectsLegacyTokenWithoutCalendarScope(t *testing.T)
 	after, readErr := os.ReadFile(tokenPath)
 	require.NoError(readErr, "read token after rejected client build")
 	assert.Equal(string(before), string(after), "legacy token must not be rewritten with Calendar metadata")
-}
-
-func calendarSourceWithSyncConfig(syncConfig string) *store.Source {
-	return &store.Source{SyncConfig: sql.NullString{String: syncConfig, Valid: true}}
 }
 
 func TestCalendarStoredOAuthAppUsesRegisteredSource(t *testing.T) {
@@ -247,10 +241,9 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 	require.NoError(os.WriteFile(secretsPath, []byte(fakeClientSecrets), 0600))
 
 	savedCfg, savedLogger := cfg, logger
-	savedAddHeadless, savedAddOAuthApp := calAddHeadless, calAddOAuthApp
+
 	defer func() {
 		cfg, logger = savedCfg, savedLogger
-		calAddHeadless, calAddOAuthApp = savedAddHeadless, savedAddOAuthApp
 	}()
 	cfg = &config.Config{
 		HomeDir: tmpDir,
@@ -258,6 +251,7 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 		OAuth:   config.OAuthConfig{ClientSecrets: secretsPath},
 	}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	addCmd := newAddCalendarLocalCmd()
@@ -265,7 +259,7 @@ func TestAddCalendarHeadlessNormalizesAccountEmail(t *testing.T) {
 	addCmd.SetArgs([]string{"--headless", "Alice.Example@Example.COM"})
 
 	getOutput := captureStdout(t)
-	err := addCmd.ExecuteContext(testCtx)
+	err := addCmd.ExecuteContext(testSourceContext(testCtx, t))
 	out := getOutput()
 
 	require.NoError(err)
@@ -385,18 +379,6 @@ func TestSyncCalendarExplicitDiscoveryWithOnlyRetiredSources(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			savedFull, savedAll := calSyncFull, calSyncAll
-			savedLimit, savedAfter, savedBefore := calSyncLimit, calSyncAfter, calSyncBefore
-			savedNoResume, savedMinRole, savedCalendars := calSyncNoResume, calSyncMinRole, calSyncCalendars
-			calSyncFull, calSyncAll = false, false
-			calSyncLimit, calSyncAfter, calSyncBefore = 0, "", ""
-			calSyncNoResume, calSyncMinRole, calSyncCalendars = false, "", nil
-			t.Cleanup(func() {
-				calSyncFull, calSyncAll = savedFull, savedAll
-				calSyncLimit, calSyncAfter, calSyncBefore = savedLimit, savedAfter, savedBefore
-				calSyncNoResume, calSyncMinRole, calSyncCalendars = savedNoResume, savedMinRole, savedCalendars
-			})
-
 			dataDir := t.TempDir()
 			cfg := &config.Config{
 				HomeDir: dataDir,
@@ -414,34 +396,27 @@ func TestSyncCalendarExplicitDiscoveryWithOnlyRetiredSources(t *testing.T) {
 				IntoSourceID: active.ID,
 			})
 			require.NoError(err)
-			require.NoError(seed.Close())
-
 			client := gcal.NewMockAPI()
 			client.Calendars = []gcal.Calendar{
 				{ID: "primary", AccessRole: "owner"},
 				{ID: "discovered", AccessRole: tt.newRole},
 			}
 			var clientBuilds int
-			cmd := newSyncCalendarLocalCmdWithClientBuilder(func(
-				context.Context, string, string, bool, ...bool,
-			) (gcal.API, error) {
+			previous := newCalendarSyncClient
+			t.Cleanup(func() { newCalendarSyncClient = previous })
+			newCalendarSyncClient = func(context.Context, string, string, bool, ...bool) (gcal.API, error) {
 				clientBuilds++
 				return client, nil
-			})
-			cmd.SilenceErrors = true
-			cmd.SilenceUsage = true
-			cmd.SetArgs([]string{tt.flag, "user@example.test"})
-			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			require.NoError(cmd.Execute())
+			}
+			out, stderr, err := runDaemonSource(t.Context(), t, &storeAPIAdapter{store: seed, config: cfg}, "sync-calendar", tt.flag, "user@example.test")
+			require.NoError(err, stderr)
+			assert.Contains(out, "Calendar sync complete: 1 calendar(s)")
 
 			assert.Equal(1, clientBuilds, "explicit discovery should reach the client builder")
 			assert.Equal(1, client.ListCalendarsCalls(), "explicit discovery should enumerate provider calendars")
 			assert.Equal(1, client.ListEventsCalls(), "the retired calendar is skipped while the new calendar is synced")
 
-			check, err := store.Open(cfg.DatabaseDSN())
-			require.NoError(err)
-			defer func() { _ = check.Close() }()
-			discovered, err := check.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeCalendar, "user@example.test/discovered")
+			discovered, err := seed.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeCalendar, "user@example.test/discovered")
 			require.NoError(err)
 			assert.Zero(discovered.MergedIntoSourceID)
 		})

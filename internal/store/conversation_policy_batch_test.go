@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,7 +11,7 @@ import (
 
 func newConversationPolicyBatchTestStore(t *testing.T) *Store {
 	t.Helper()
-	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	st := sqliteTestStore(t)
 	return st
 }
 

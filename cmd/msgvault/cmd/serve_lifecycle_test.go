@@ -31,21 +31,23 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/operations"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
+	"go.kenn.io/msgvault/internal/store/operationlog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
+	st := lendTestArchive(t)
 	source, err := st.GetOrCreateSource("gmail", "startup-recovery@example.test")
 	require.NoError(err)
 	_, err = st.StartSync(source.ID, "incremental")
 	require.NoError(err)
-	_, err = st.StartCardDAVSyncRunContext(t.Context(), store.CardDAVSyncRunStart{
-		AccountID: store.DefaultCardDAVAccountID,
-		Trigger:   store.CardDAVSyncTriggerScheduled,
+	_, err = carddavrepo.New(st.Core()).StartSyncRun(t.Context(), carddavrepo.SyncRunStart{
+		AccountID: carddavrecord.DefaultAccountID,
+		Trigger:   carddavrepo.SyncTriggerScheduled,
 	})
 	require.NoError(err)
 	ledgers := []struct {
@@ -57,7 +59,7 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 		{operations.KindVisualEmbedding, "visual_embedding_runs"},
 	}
 	for index, ledger := range ledgers {
-		_, err := st.BeginOperationInvocation(t.Context(), operations.InvocationSpec{
+		_, err := operationlog.New(st).Begin(t.Context(), operations.InvocationSpec{
 			Kind: ledger.kind, Key: "startup:" + strconv.Itoa(index),
 			Trigger: operations.TriggerScheduled, StartedAt: time.Now().UTC(),
 		})
@@ -308,6 +310,69 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 	assert.NotContains(out, "archive operation in progress",
 		"status must not fall back to redacted public health when authenticated health is available")
 	assert.Empty(stderr.String(), "status must not write to stderr")
+}
+
+func TestDaemonStatusCheckReportsHealth(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		running      bool
+		healthStatus int
+		wantErr      bool
+	}{
+		{name: "healthy", running: true, healthStatus: http.StatusOK},
+		{name: "health endpoint fails", running: true, healthStatus: http.StatusInternalServerError, wantErr: true},
+		{name: "no daemon", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			dataDir := t.TempDir()
+			if tc.running {
+				mux := http.NewServeMux()
+				mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+					Service: daemonService,
+					Version: Version,
+				}))
+				mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.healthStatus)
+					_, _ = w.Write([]byte(`{"status":"ok"}`))
+				})
+				server := httptest.NewServer(mux)
+				t.Cleanup(server.Close)
+				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+				require.NoError(err)
+				_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+					PID:     os.Getpid(),
+					Network: daemon.NetworkTCP,
+					Address: server.Listener.Addr().String(),
+					Service: daemonService,
+					Version: Version,
+					Metadata: map[string]string{
+						runtimeHost:             host,
+						runtimePort:             port,
+						runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+						runtimeAPISchemaVersion: api.APISchemaVersion,
+						runtimeCreateTime:       matchingProcessCreateTime(t),
+					},
+				})
+				require.NoError(err)
+			}
+
+			for _, check := range []bool{false, true} {
+				cmd, _, _ := lifecycleTestCommand(t)
+				cmd.SetContext(testInvocationContext(t.Context(), lifecycleTestConfig(dataDir), invocationOptions{}))
+				statusCmd, _, err := newDaemonCommand().Find([]string{"status"})
+				require.NoError(err)
+				require.NoError(statusCmd.Flags().Set("check", strconv.FormatBool(check)))
+				err = statusCmd.RunE(cmd, nil)
+				if check && tc.wantErr {
+					require.ErrorContains(err, "did not answer its health check")
+				} else {
+					require.NoError(err)
+				}
+			}
+		})
+	}
 }
 
 func TestDaemonStatusContinuesWhenServerAPIKeyFileIsUnavailable(t *testing.T) {
@@ -1121,6 +1186,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
+	testutil.WriteSQLiteTestArchive(t, c.DatabaseDSN())
 	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL

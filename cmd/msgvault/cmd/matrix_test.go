@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/chatsync"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
@@ -43,7 +43,7 @@ func TestMatrixSyncAccountsFailIndependently(t *testing.T) {
 		_, err := st.GetOrCreateSource(sourceTypeMatrix, account)
 		require.NoError(err)
 		// Missing credentials fail before any network request.
-		require.Error(runMatrixSync(ctx, st, cfg, "", false, false, nil, nil, io.Discard))
+		require.Error(newChatRunner(state, st, io.Discard).SyncMatrix(ctx, chatsync.MatrixOptions{}))
 		assert.Equal(i+1, events)
 	}
 }
@@ -84,59 +84,6 @@ func TestRunConfiguredMatrixSyncRefreshesCacheAfterFailedAttempt(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func retiredMatrixSyncFixture(t *testing.T) (*store.Store, *store.Source) {
-	t.Helper()
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	retired, err := st.GetOrCreateSource(sourceTypeMatrix, "@history:example.org")
-	require.NoError(err)
-	active, err := st.GetOrCreateSource(sourceTypeMatrix, "@active:example.org")
-	require.NoError(err)
-	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
-		FromSourceID: retired.ID,
-		IntoSourceID: active.ID,
-	})
-	require.NoError(err)
-	return st, retired
-}
-
-func TestRunMatrixSyncSkipsRetiredSourcesForAllAccounts(t *testing.T) {
-	require := require.New(t)
-	st, _ := retiredMatrixSyncFixture(t)
-	dataDir := t.TempDir()
-	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-	active, err := st.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeMatrix, "@active:example.org")
-	require.NoError(err)
-	var syncRequests int
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
-		syncRequests++
-		_, _ = w.Write([]byte(`{"next_batch":"next-1","rooms":{"join":{}}}`))
-	})
-	mux.HandleFunc("GET /_matrix/client/v3/user/@active:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{}`))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	require.NoError(matrixsource.SaveCredentials(cfg.TokensDir(), matrixsource.Credentials{
-		Homeserver: server.URL, UserID: active.Identifier, DeviceID: "device", AccessToken: "token",
-	}))
-
-	err = runMatrixSync(t.Context(), st, cfg, "", false, false, nil, nil, io.Discard)
-	require.NoError(err)
-	assert.Equal(t, 1, syncRequests, "only the active source is synced")
-}
-
-func TestRunMatrixSyncRejectsExplicitRetiredAccountBeforeCredentials(t *testing.T) {
-	require := require.New(t)
-	st, retired := retiredMatrixSyncFixture(t)
-	dataDir := t.TempDir()
-	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
-
-	err := runMatrixSync(t.Context(), st, cfg, retired.Identifier, false, false, nil, nil, io.Discard)
-	require.ErrorIs(err, store.ErrSourceRetired)
-}
-
 func TestAddMatrixRenewsExistingAccountInPlace(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -166,12 +113,11 @@ func TestAddMatrixRenewsExistingAccountInPlace(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv(clirun.EnvMatrixLoginSecret, "password")
 	root := newTestRootCmd()
 	root.AddCommand(newAddMatrixCmd())
 	root.SetArgs([]string{"add-matrix", "--homeserver", server.URL, "--user-id", "@archive:example.org", "--no-default-identity"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	require.NoError(root.Execute())
@@ -213,15 +159,15 @@ func TestAddMatrixKeepsOldLoginWhenPreviousLogoutFails(t *testing.T) {
 
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	old := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "OLD", AccessToken: "still-valid"}
 	require.NoError(matrixsource.SaveCredentials(cfg.TokensDir(), old))
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv(clirun.EnvMatrixLoginSecret, "password")
 	root := newTestRootCmd()
 	root.AddCommand(newAddMatrixCmd())
 	root.SetArgs([]string{"add-matrix", "--homeserver", server.URL, "--user-id", "@archive:example.org", "--no-default-identity"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	require.ErrorContains(root.Execute(), "login unchanged")
@@ -251,12 +197,11 @@ func TestAddMatrixStopsWhenExistingLoginIsUnreadable(t *testing.T) {
 	require.Len(matches, 1)
 	require.NoError(os.WriteFile(matches[0], []byte("not json"), 0o600))
 
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 	t.Setenv(clirun.EnvMatrixLoginSecret, "password")
 	root := newTestRootCmd()
 	root.AddCommand(newAddMatrixCmd())
 	root.SetArgs([]string{"add-matrix", "--homeserver", server.URL, "--user-id", "@archive:example.org", "--no-default-identity"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	require.ErrorContains(root.Execute(), "existing Matrix login")
@@ -349,9 +294,10 @@ func setupMatrixRenewal(t *testing.T) (*renewalHomeserver, *config.Config, matri
 	server := newRenewalHomeserver(t)
 	home := t.TempDir()
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	testutil.WriteSQLiteTestArchive(t, cfg.DatabaseDSN())
 	old := matrixsource.Credentials{Homeserver: server.URL, UserID: "@archive:example.org", DeviceID: "OLD", AccessToken: "old"}
 	require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), old))
-	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
 	return server, cfg, old
 }
 
@@ -361,7 +307,7 @@ func runAddMatrixForRenewal(t *testing.T, cfg *config.Config, homeserver, secret
 	root := newTestRootCmd()
 	root.AddCommand(newAddMatrixCmd())
 	root.SetArgs([]string{"add-matrix", "--homeserver", homeserver, "--user-id", "@archive:example.org", "--no-default-identity"})
-	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.SetContext(testSourceContext(testInvocationContext(t.Context(), cfg, invocationOptions{}), t))
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
 	if err := root.Execute(); err != nil {

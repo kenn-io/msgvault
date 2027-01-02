@@ -82,19 +82,12 @@ const (
 	WebSearchModeFullText = "full_text"
 	WebSearchModeSemantic = "semantic"
 	WebSearchModeHybrid   = "hybrid"
-	WebThemeSystem        = "system"
-	WebThemeLight         = "light"
-	WebThemeDark          = "dark"
-	WebDensityCompact     = "compact"
-	WebDensityComfortable = "comfortable"
 	windowsOS             = "windows"
 )
 
 // WebConfig stores browser-owned defaults that do not affect the CLI or TUI.
 type WebConfig struct {
 	DefaultSearchMode string `toml:"default_search_mode"`
-	Theme             string `toml:"theme"`
-	Density           string `toml:"density"`
 }
 
 func (w *WebConfig) ApplyDefaults() {
@@ -102,25 +95,11 @@ func (w *WebConfig) ApplyDefaults() {
 	if w.DefaultSearchMode == "" {
 		w.DefaultSearchMode = WebSearchModeFullText
 	}
-	w.Theme = strings.ToLower(strings.TrimSpace(w.Theme))
-	if w.Theme == "" {
-		w.Theme = WebThemeSystem
-	}
-	w.Density = strings.ToLower(strings.TrimSpace(w.Density))
-	if w.Density == "" {
-		w.Density = WebDensityCompact
-	}
 }
 
 func (w *WebConfig) Validate() error {
 	if !slices.Contains([]string{WebSearchModeFullText, WebSearchModeSemantic, WebSearchModeHybrid}, w.DefaultSearchMode) {
 		return fmt.Errorf("invalid [web] default_search_mode %q", w.DefaultSearchMode)
-	}
-	if !slices.Contains([]string{WebThemeSystem, WebThemeLight, WebThemeDark}, w.Theme) {
-		return fmt.Errorf("invalid [web] theme %q", w.Theme)
-	}
-	if !slices.Contains([]string{WebDensityCompact, WebDensityComfortable}, w.Density) {
-		return fmt.Errorf("invalid [web] density %q", w.Density)
 	}
 	return nil
 }
@@ -701,6 +680,8 @@ func (c SenderAuthConfig) Pins() map[int64][]string {
 }
 
 type Config struct {
+	// DisablePromo turns off the one-time notice about the Kenn app.
+	DisablePromo       bool                      `toml:"disable_promo,omitempty"`
 	RelayedSenders     []mime.RelayedSenderRule  `toml:"relayed_senders"`
 	SenderAuth         SenderAuthConfig          `toml:"sender_auth"`
 	ConversationPolicy ConversationPolicyConfig  `toml:"conversation_policy"`
@@ -1125,8 +1106,6 @@ func NewDefaultConfig() *Config {
 		},
 		Web: WebConfig{
 			DefaultSearchMode: WebSearchModeFullText,
-			Theme:             WebThemeSystem,
-			Density:           WebDensityCompact,
 		},
 		Search: SearchConfig{DefaultDeletionScope: string(search.DeletionScopeActive)},
 		Integrations: IntegrationsConfig{
@@ -1243,6 +1222,12 @@ func (c *Config) ReloadConfigFile(snapshot ConfigFile) (*Config, error) {
 	return LoadConfigFileWithOverrides(snapshot, c.HomeDir, c.runtimeConfigState.flags)
 }
 
+// ReloadClientConfigFile preserves startup flags while deferring daemon-only
+// validation errors, just as LoadClientWithOverrides does.
+func (c *Config) ReloadClientConfigFile(snapshot ConfigFile) (*Config, error) {
+	return loadConfigFileLenient(snapshot, c.HomeDir, &c.runtimeConfigState.flags)
+}
+
 func loadConfigFile(snapshot ConfigFile, homeDir string, overrides *RuntimeOverrides) (*Config, error) {
 	cfg, err := loadConfigFileLenient(snapshot, homeDir, overrides)
 	if err != nil {
@@ -1314,10 +1299,11 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Data.DataDir = cfg.HomeDir
 	}
 
-	// Multimodal defaults depend on the decoded credential destination. Reset
-	// the pre-filled section so changing endpoint cannot silently carry the
-	// default Voyage key environment name to another origin.
+	// Multimodal and reranker credential defaults depend on the decoded endpoint.
+	// Reset these sections so custom endpoints do not inherit a hosted
+	// provider's default key environment variable.
 	cfg.Vector.Multimodal = vector.MultimodalConfig{}
+	cfg.Vector.Rerank = vector.RerankConfig{}
 	// Embedding transport defaults depend on the decoded endpoint selection.
 	cfg.Vector.Embeddings.BatchSize = 0
 	cfg.Vector.Embeddings.Timeout = 0
@@ -1503,10 +1489,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, err
 	}
 	cfg.Vector.ApplyDefaults()
-	if cfg.Vector.AnyLaneEnabled() {
-		if err := cfg.Vector.Validate(); err != nil {
-			return nil, fmt.Errorf("vector config: %w", err)
-		}
+	if err := cfg.Vector.Validate(); err != nil {
+		return nil, fmt.Errorf("vector config: %w", err)
 	}
 	cfg.resolveCredentialPaths()
 	if overrides != nil {
@@ -1540,6 +1524,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.deferDaemonError(fmt.Errorf("invalid schedule %q for account %q: %w", acc.Schedule, acc.Email, err))
 		}
 	}
+	cfg.validateScheduledSourceCronExprs()
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err
@@ -1850,27 +1835,32 @@ func (c *Config) applySynctechSMSDefaults() {
 	}
 }
 
+func isURLStyleDSN(trimmed string) bool {
+	if scheme, ok := sqliteutil.HasURLScheme(trimmed); ok && !strings.EqualFold(scheme, "file") {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:")
+}
+
 // DatabaseDSN returns the database connection string or file path.
 func (c *Config) DatabaseDSN() string {
-	if c.Data.DatabaseURL != "" {
+	if trimmed := strings.TrimSpace(c.Data.DatabaseURL); trimmed != "" {
+		if isURLStyleDSN(trimmed) {
+			return trimmed
+		}
 		return c.Data.DatabaseURL
 	}
-	return filepath.Join(c.Data.DataDir, "msgvault.db")
+	path := filepath.Join(c.Data.DataDir, "msgvault.db")
+	if strings.ContainsAny(path, "?#") {
+		return sqliteutil.FileURI(path)
+	}
+	return path
 }
 
 // DatabaseLabel returns the database location for output and logs. A server URL
-// loses its user name, password and options.
+// or libpq keyword DSN loses its password and options.
 func (c *Config) DatabaseLabel() string {
-	dsn := c.DatabaseDSN()
-	scheme, _, ok := strings.Cut(dsn, "://")
-	if !ok || strings.HasPrefix(dsn, "file:") {
-		return dsn
-	}
-	server, err := url.Parse(dsn)
-	if err != nil {
-		return scheme + "://<redacted>"
-	}
-	return (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String()
+	return sqliteutil.RedactDatabaseDSN(c.DatabaseDSN())
 }
 
 // DatabasePath returns the on-disk SQLite filesystem path for backup
@@ -1878,12 +1868,12 @@ func (c *Config) DatabaseLabel() string {
 // path and the SQLite "file:" URI form, decoding any percent-encoded
 // bytes (e.g. "file:/var/lib/my%20vault.db" -> "/var/lib/my vault.db")
 // and dropping the URI query string. Returns an error for non-file
-// DSNs (e.g. "postgres://..."), which the SQLite-only backup helpers
-// cannot operate on.
+// DSNs (e.g. "postgres://..." or "host=..."), which the SQLite-only backup
+// helpers cannot operate on.
 func (c *Config) DatabasePath() (string, error) {
 	dsn := c.DatabaseDSN()
-	if strings.Contains(dsn, "://") && !strings.HasPrefix(dsn, "file:") {
-		// postgres://, mysql://, etc. — non-file DSN; backup is
+	if sqliteutil.IsPostgresDSN(dsn) || sqliteutil.ValidateSQLiteDSN(dsn) != nil {
+		// postgres://, host=..., mysql://, etc. — non-file DSN; backup is
 		// SQLite-specific and the caller can't operate on these.
 		return "", fmt.Errorf(
 			"backup operations require a SQLite filesystem DSN; "+
@@ -1893,6 +1883,30 @@ func (c *Config) DatabasePath() (string, error) {
 	}
 	_, path, err := sqliteutil.ResolveDSN(dsn)
 	return path, err
+}
+
+func (c *Config) validateScheduledSourceCronExprs() {
+	check := func(kind, name, schedule string) {
+		if schedule == "" {
+			return
+		}
+		if err := cronexpr.Validate(schedule); err != nil {
+			if name != "" {
+				c.deferDaemonError(fmt.Errorf("invalid schedule %q for %s %q: %w", schedule, kind, name, err))
+			} else {
+				c.deferDaemonError(fmt.Errorf("invalid schedule %q for %s: %w", schedule, kind, err))
+			}
+		}
+	}
+	if c.Feeds.Enabled {
+		check("feeds", "", c.Feeds.Schedule)
+	}
+	if c.GitHub.Enabled {
+		check("github", "", c.GitHub.Schedule)
+	}
+	for _, src := range c.ScheduledWhatsAppAppleSources() {
+		check("whatsapp_apple", src.Name, src.Schedule)
+	}
 }
 
 // AttachmentsDir returns the path to the attachments directory.
@@ -3217,9 +3231,18 @@ func resolveRelative(path, base string) string {
 }
 
 // resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
-// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
+// with base. URL-style DSNs (including file: and :memory:) are trimmed;
+// PostgreSQL libpq keyword DSNs and rejected keyword DSNs are returned
+// unchanged without trimming or path resolution.
 func resolveDatabaseURL(dsn, base string) string {
-	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return dsn
+	}
+	if isURLStyleDSN(trimmed) {
+		return trimmed
+	}
+	if sqliteutil.IsPostgresDSN(dsn) || sqliteutil.ValidateSQLiteDSN(dsn) != nil {
 		return dsn
 	}
 	return resolveRelative(expandPath(dsn), base)

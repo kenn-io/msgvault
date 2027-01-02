@@ -8,6 +8,8 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/carddavrecord"
+	"go.kenn.io/msgvault/internal/store/carddavrepo"
 )
 
 func TestCardDAVBindsImportedIMessageCloudUserAfterSourceMerge(t *testing.T) {
@@ -27,12 +29,12 @@ func TestCardDAVBindsImportedIMessageCloudUserAfterSourceMerge(t *testing.T) {
 	card, err := carddav.NewRemoteResource(book.CanonicalURL+"alex.vcf", "one",
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alex\r\nFN:Alex Example\r\nTEL:+12025550100\r\nEND:VCARD\r\n"))
 	require.NoError(err)
-	_, err = st.ApplyCardDAVSyncPlanContext(ctx, store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(ctx, carddavrecord.SyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{card},
+		SyncRevision: book.SyncRevision, Upserts: []carddavrecord.RemoteResource{card},
 	})
 	require.NoError(err)
-	resource, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	resource, err := carddavrepo.New(st.Core()).GetResource(ctx, book.ID, card.Href)
 	require.NoError(err)
 	require.NotNil(resource.PersonID)
 	person, err := st.GetPersonContext(ctx, *resource.PersonID)

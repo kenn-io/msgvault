@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go.kenn.io/kit/packstore"
-
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -37,7 +36,7 @@ const (
 // callers already hold the daemon operation gate; these methods must not try
 // to acquire it again.
 type Maintenance struct {
-	store               *store.Store
+	catalog             *packcatalog.Catalog
 	maintainer          *packstore.Maintainer
 	Coordinator         *packstore.Coordinator
 	Blob                *attachmentstore.Store
@@ -69,14 +68,15 @@ func New(
 		return nil, fmt.Errorf("create attachment maintenance layout: %w", err)
 	}
 	coordinator := packstore.NewCoordinator()
-	maintainer, err := packstore.NewMaintainer(packcatalog.NewMaintenance(s, layout.Root()), layout, packstore.MaintainerOptions{
+	catalog := packcatalog.NewMaintenance(s, layout.Root())
+	maintainer, err := packstore.NewMaintainer(catalog, layout, packstore.MaintainerOptions{
 		Coordinator: coordinator,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create attachment maintainer: %w", err)
 	}
 	return &Maintenance{
-		store:               s,
+		catalog:             catalog,
 		maintainer:          maintainer,
 		Coordinator:         coordinator,
 		Blob:                attachmentstore.Wrap(maintainer.Store()),
@@ -171,7 +171,7 @@ func (m *Maintenance) runAutomaticPack(ctx context.Context) error {
 	// and a verification-only pass skipped loose enumeration. Kit counts
 	// unreferenced pruning in the same field, so a deletion can also queue one
 	// extra enumerating pass.
-	if stats.BudgetExhausted || (store.PackVerificationSkipsLooseEnumeration(ctx) &&
+	if stats.BudgetExhausted || (packcatalog.PackVerificationSkipsLooseEnumeration(ctx) &&
 		(stats.MappingsPruned > 0 || stats.RecordsDropped > 0)) {
 		m.markPackPending()
 	}
@@ -254,7 +254,7 @@ func (m *Maintenance) runScheduledPack(ctx context.Context, enumerateLoose bool)
 	if !m.packCreationEnabled {
 		return nil
 	}
-	packCtx, pass, err := m.store.BeginPackVerification(ctx, m.verificationEntries, 32<<20)
+	packCtx, pass, err := m.catalog.BeginPackVerification(ctx, m.verificationEntries, 32<<20)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func (m *Maintenance) runScheduledPack(ctx context.Context, enumerateLoose bool)
 	if err := m.runAutomaticPack(packCtx); err != nil {
 		return err
 	}
-	more, err := m.store.FinishPackVerification(ctx, pass)
+	more, err := m.catalog.FinishPackVerification(ctx, pass)
 	if err != nil {
 		return err
 	}
@@ -376,11 +376,13 @@ func Remove(
 	return nil
 }
 
+// WithMutation runs an operation that writes attachments. The daemon recovers a
+// panicking request and keeps running, so a panic must release the lease too.
 func WithMutation(
 	ctx context.Context,
 	maintenance *Maintenance,
 	run func(context.Context) error,
-) error {
+) (err error) {
 	if maintenance == nil || maintenance.Coordinator == nil {
 		return run(ctx)
 	}
@@ -388,12 +390,13 @@ func WithMutation(
 	if err != nil {
 		return fmt.Errorf("acquire attachment mutation lease: %w", err)
 	}
-	runErr := run(ctx)
-	if releaseErr := lease.Release(); releaseErr != nil {
-		return errors.Join(runErr, releaseErr)
-	}
-	// Keep a bare deferral unchanged when release succeeds; the scheduler compares it directly.
-	return runErr
+	defer func() {
+		// Keep a bare deferral unchanged when release succeeds; the scheduler compares it directly.
+		if releaseErr := lease.Release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+	return run(ctx)
 }
 
 // RunScheduledSource distinguishes attachment-producing provider/SyncTech

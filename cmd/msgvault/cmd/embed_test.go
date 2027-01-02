@@ -147,10 +147,6 @@ func TestEmbeddingsResumeUsesDaemonRunner(t *testing.T) {
 func TestEmbeddingsRetirePromptsBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	oldYes, oldForce := embeddingsRetireYes, embeddingsRetireForceActive
-	t.Cleanup(func() {
-		embeddingsRetireYes, embeddingsRetireForceActive = oldYes, oldForce
-	})
 
 	server, runRequests, planRequests := newDaemonCLIEmbeddingsTestServer(t, func(req daemonCLIEmbeddingsPlanTestRequest) {
 		assert.Equal(cliEmbeddingsOperationRetire, req.Operation, "operation")
@@ -168,14 +164,7 @@ func TestEmbeddingsRetirePromptsBeforeDaemonRunner(t *testing.T) {
 	root := &cobra.Command{Use: daemonService}
 	root.SetContext(testCtx)
 	embeddings := &cobra.Command{Use: embeddingsCommandName}
-	retire := &cobra.Command{
-		Use:  "retire <generation-id>",
-		Args: cobra.ExactArgs(1),
-		RunE: runEmbeddingsRetireCommand,
-	}
-	retire.Flags().BoolVar(&embeddingsRetireYes, "yes", false, "Skip confirmation prompt")
-	retire.Flags().BoolVar(&embeddingsRetireForceActive, "force-active", false, "Allow retiring the active generation")
-	embeddings.AddCommand(retire)
+	embeddings.AddCommand(newEmbeddingsRetireCmd())
 	root.AddCommand(embeddings)
 
 	var stdout, stderr bytes.Buffer
@@ -194,10 +183,6 @@ func TestEmbeddingsRetirePromptsBeforeDaemonRunner(t *testing.T) {
 func TestEmbeddingsActivatePromptsBeforeDaemonRunner(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	oldYes, oldForce := embeddingsActivateYes, embeddingsActivateForce
-	t.Cleanup(func() {
-		embeddingsActivateYes, embeddingsActivateForce = oldYes, oldForce
-	})
 
 	server, runRequests, planRequests := newDaemonCLIEmbeddingsTestServer(t, func(req daemonCLIEmbeddingsPlanTestRequest) {
 		assert.Equal(cliEmbeddingsOperationActivate, req.Operation, "operation")
@@ -215,14 +200,7 @@ func TestEmbeddingsActivatePromptsBeforeDaemonRunner(t *testing.T) {
 	root := &cobra.Command{Use: daemonService}
 	root.SetContext(testCtx)
 	embeddings := &cobra.Command{Use: embeddingsCommandName}
-	activate := &cobra.Command{
-		Use:  "activate <generation-id>",
-		Args: cobra.ExactArgs(1),
-		RunE: runEmbeddingsActivateCommand,
-	}
-	activate.Flags().BoolVar(&embeddingsActivateYes, "yes", false, "Skip confirmation prompt")
-	activate.Flags().BoolVar(&embeddingsActivateForce, "force", false, "Allow activation while messages still need embedding")
-	embeddings.AddCommand(activate)
+	embeddings.AddCommand(newEmbeddingsActivateCmd())
 	root.AddCommand(embeddings)
 
 	var stdout, stderr bytes.Buffer
@@ -312,13 +290,10 @@ func TestRunEmbeddingsActivateRefusesMissingWithoutForce(t *testing.T) {
 	seedMainDBWithLiveMessage(t, dataDir)
 	testCtx, _ := withEmbeddingCommandConfigDataDir(t, dbPath, dataDir)
 
-	oldYes := embeddingsActivateYes
-	embeddingsActivateYes = true
-	t.Cleanup(func() { embeddingsActivateYes = oldYes })
-	cmd := embeddingsActivateCmd
-	oldCtx := cmd.Context()
+	cmd := newEmbeddingsActivateCmd()
 	cmd.SetContext(testCtx)
-	t.Cleanup(func() { cmd.SetContext(oldCtx) })
+	require.NoError(cmd.Flags().Set("yes", "true"))
+
 	err := runEmbeddingsActivate(cmd, []string{"2"})
 
 	require.Error(err)
@@ -339,19 +314,9 @@ func TestRetireEmbeddingGenerationRefusesActiveWithoutForce_PreCheck(t *testing.
 	dbPath := newEmbeddingMetadataTestDBFile(t)
 	testCtx := withEmbeddingCommandConfig(t, dbPath)
 
-	oldYes := embeddingsRetireYes
-	oldForce := embeddingsRetireForceActive
-	embeddingsRetireYes = true
-	embeddingsRetireForceActive = false
-	t.Cleanup(func() {
-		embeddingsRetireYes = oldYes
-		embeddingsRetireForceActive = oldForce
-	})
-
-	cmd := embeddingsRetireCmd
-	oldCtx := cmd.Context()
+	cmd := newEmbeddingsRetireCmd()
 	cmd.SetContext(testCtx)
-	t.Cleanup(func() { cmd.SetContext(oldCtx) })
+	require.NoError(cmd.Flags().Set("yes", "true"))
 
 	err := runEmbeddingsRetire(cmd, []string{"1"})
 	require.Error(err)
@@ -441,7 +406,7 @@ func withEmbeddingCommandConfig(t *testing.T, vecPath string) context.Context {
 	t.Helper()
 	c := newTestConfigForFingerprint(vecPath)
 	c.Data.DataDir = filepath.Dir(vecPath)
-	return testInvocationContext(t.Context(), c, invocationOptions{})
+	return embeddingTestContext(t, c)
 }
 
 // withEmbeddingCommandConfigDataDir is like withEmbeddingCommandConfig but
@@ -451,7 +416,7 @@ func withEmbeddingCommandConfigDataDir(t *testing.T, vecPath, dataDir string) (c
 	t.Helper()
 	c := newTestConfigForFingerprint(vecPath)
 	c.Data.DataDir = dataDir
-	return testInvocationContext(t.Context(), c, invocationOptions{}), c
+	return embeddingTestContext(t, c), c
 }
 
 func newTestConfigForFingerprint(vecPath string) *config.Config {
@@ -526,4 +491,21 @@ func TestEmbeddingsForwardEnvSkipsUnsetKey(t *testing.T) {
 
 	cfg.Vector.Embeddings.APIKeyEnv = "MSGVAULT_TEST_EMBED_KEY_UNSET"
 	assert.Nil(embeddingsForwardEnv(invocationFromContext(testCtx)), "configured env var not set in caller environment")
+}
+
+func embeddingTestContext(t *testing.T, cfg *config.Config) context.Context {
+	t.Helper()
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	st, err := store.OpenContext(ctx, cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	invocationFromContext(ctx).archive = st
+	return ctx
+}
+
+func runEmbeddingsBuildLocal(cmd *cobra.Command) error {
+	if err := validateEmbeddingBuildConfig(invocationFromCommand(cmd)); err != nil {
+		return err
+	}
+	return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: embedFullRebuild, yes: embedYes, backstop: embedBackstop, accounts: embedAccounts, collections: embedCollections})
 }

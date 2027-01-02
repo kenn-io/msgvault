@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -85,24 +84,10 @@ func TestSyncGranolaOutputMatchesBase(t *testing.T) {
 	require := require.New(t)
 	server := newGranolaSyncTestServer(t, true, false)
 	installGranolaClientFactory(t, server.URL)
-	markDaemonCLISubprocessForTest(t)
 	testCfg := lifecycleTestConfig(t.TempDir())
 	testCfg.Granola = []config.GranolaSource{{Identifier: "work", AccountEmail: "user-a@example.com", APIKey: "grn_test"}}
-	testCtx := withStoreResolverConfig(t, testCfg)
-	savedRefresh := rebuildGranolaCacheAfterWrite
-	rebuildGranolaCacheAfterWrite = func(string, *invocation) error { return nil }
-	t.Cleanup(func() { rebuildGranolaCacheAfterWrite = savedRefresh })
-	oldLimit, oldAfter, oldFull := syncGranolaLimit, syncGranolaAfter, syncGranolaFull
-	syncGranolaLimit, syncGranolaAfter, syncGranolaFull = 0, "", false
-	t.Cleanup(func() { syncGranolaLimit, syncGranolaAfter, syncGranolaFull = oldLimit, oldAfter, oldFull })
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{Use: "sync-granola"}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&bytes.Buffer{})
-
-	require.NoError(syncGranolaCmd.RunE(cmd, []string{"work"}))
-
+	stdout, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: testCfg, store: testutil.NewTestStore(t)}, "sync-granola", "work")
+	require.NoError(err, "%s", stderr)
 	assert.Equal(t, "Syncing Granola for work\n"+
 		"\n"+
 		"  imported \"Partial import success\" (note-success)\n"+
@@ -110,7 +95,7 @@ func TestSyncGranolaOutputMatchesBase(t *testing.T) {
 		"Granola sync complete!\n"+
 		"  Duration:        <duration>\n"+
 		"  Notes processed: 1\n"+
-		"  Notes added:     1\n", maskDuration(stdout.String()))
+		"  Notes added:     1\n", maskDuration(stdout))
 }
 
 func TestSyncMuesliOutputMatchesBase(t *testing.T) {
@@ -123,7 +108,6 @@ func TestSyncMuesliOutputMatchesBase(t *testing.T) {
 		INSERT INTO meetings VALUES (1, 'Planning', '2026-09-01T14:00:00Z', '2026-09-01 14:00:03', 'Synthetic meeting notes')`)
 	require.NoError(err)
 	require.NoError(db.Close())
-	markDaemonCLISubprocessForTest(t)
 	contacts := false
 	testCfg := lifecycleTestConfig(t.TempDir())
 	testCfg.Muesli = []config.MuesliSource{{
@@ -132,22 +116,8 @@ func TestSyncMuesliOutputMatchesBase(t *testing.T) {
 	st := testutil.NewSQLiteTestStoreAt(t, testCfg.DatabaseDSN())
 	_, err = st.GetOrCreateSource(muesli.SourceType, "mac")
 	require.NoError(err)
-	require.NoError(st.Close())
-	testCtx := withStoreResolverConfig(t, testCfg)
-	savedRefresh := rebuildMuesliCacheAfterWrite
-	rebuildMuesliCacheAfterWrite = func(string, *invocation) error { return nil }
-	t.Cleanup(func() { rebuildMuesliCacheAfterWrite = savedRefresh })
-	oldLimit, oldAfter, oldFull := syncMuesliLimit, syncMuesliAfter, syncMuesliFull
-	syncMuesliLimit, syncMuesliAfter, syncMuesliFull = 0, "", false
-	t.Cleanup(func() { syncMuesliLimit, syncMuesliAfter, syncMuesliFull = oldLimit, oldAfter, oldFull })
-	var stdout bytes.Buffer
-	cmd := &cobra.Command{Use: "sync-muesli"}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&bytes.Buffer{})
-
-	require.NoError(syncMuesliCmd.RunE(cmd, nil))
-
+	stdout, stderr, err := runMeetingCLI(t, &storeAPIAdapter{config: testCfg, store: st}, "sync-muesli")
+	require.NoError(err, "%s", stderr)
 	assert.Equal(t, "Syncing Muesli for mac\n"+
 		"\n"+
 		"  added Muesli meeting 1\n"+
@@ -157,7 +127,7 @@ func TestSyncMuesliOutputMatchesBase(t *testing.T) {
 		"  Meetings processed: 1\n"+
 		"  Meetings added:     1\n"+
 		"  Meetings updated:   0\n"+
-		"  Contacts:           off\n", maskDuration(stdout.String()))
+		"  Contacts:           off\n", maskDuration(stdout))
 }
 
 // meetingSourceIDs adapts each provider's resolver to identifiers or an error
@@ -243,11 +213,10 @@ func TestMeetingProviderErrorsMatchBase(t *testing.T) {
 	}
 
 	t.Run("muesli add with multiple sources", func(t *testing.T) {
-		markDaemonCLISubprocessForTest(t)
 		cmd := &cobra.Command{}
 		cmd.SetContext(testInvocationContext(t.Context(), twoMuesli, invocationOptions{}))
 
-		err := addMuesliCmd.RunE(cmd, nil)
+		err := (&storeAPIAdapter{}).addMuesli(cmd, nil)
 
 		require.EqualError(t, err, "multiple [[muesli]] sources configured; pass an identifier")
 	})

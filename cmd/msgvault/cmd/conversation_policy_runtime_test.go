@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"go.kenn.io/msgvault/internal/api/idletrack"
-	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -18,13 +16,16 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/idletrack"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
+
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/mediapurge"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -377,7 +378,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 		return result
 	}
 	beforeFiles := files()
-	packBefore, err := st.GetAttachmentPackEntry(t.Context(), packedHash)
+	packBefore, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), packedHash)
 	requirements.NoError(err)
 	metadata := func() map[string]string {
 		result := make(map[string]string)
@@ -401,9 +402,9 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 	requirements.NoError(err)
 	target, pending, err := st.ConversationPolicyCleanupPending(ctx)
 	requirements.NoError(err)
-	preview := mediapurge.Runtime{Open: openMediaPurgeArchive}.Command()
-	preview.SetArgs([]string{"--dry-run"})
-	requirements.NoError(preview.ExecuteContext(ctx))
+	out, err := maintenanceOutput(ctx, &storeAPIAdapter{store: st, config: cfg}, "purge-excluded-media", "--dry-run")
+	requirements.NoError(err, out)
+	assertions.Contains(out, "Would exclude")
 	after, err := st.ListConversationPolicies(ctx)
 	requirements.NoError(err)
 	assertions.Equal(before, after)
@@ -416,7 +417,7 @@ func TestConversationPolicyPreviewPreservesArchive(t *testing.T) {
 	assertions.Equal(pending, afterPending)
 	assertions.Equal(beforeMetadata, metadata(), "preview must not drain dirty hints or write metadata")
 	assertions.Equal(beforeFiles, files(), "preview must not remove loose blobs or repack sealed files")
-	packAfter, err := st.GetAttachmentPackEntry(t.Context(), packedHash)
+	packAfter, err := packcatalog.New(st).GetAttachmentPackEntry(t.Context(), packedHash)
 	requirements.NoError(err)
 	assertions.Equal(packBefore, packAfter)
 }
