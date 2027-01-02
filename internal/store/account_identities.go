@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
@@ -50,13 +52,63 @@ func (s *Store) bumpAccountIdentityRevisionContext(ctx context.Context, tx *logg
 		accountIdentityRevisionKey); err != nil {
 		return fmt.Errorf("seed account identity revision: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx,
+	var revision int64
+	if err := tx.QueryRowContext(ctx,
 		`UPDATE archive_metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
-		 WHERE key = ?`,
-		accountIdentityRevisionKey); err != nil {
+		 WHERE key = ? RETURNING CAST(value AS INTEGER)`,
+		accountIdentityRevisionKey).Scan(&revision); err != nil {
 		return fmt.Errorf("bump account identity revision: %w", err)
 	}
+	if err := dbcore.SetMetadataValue(ctx, tx,
+		activityrecord.GlobalAccountRevisionKey,
+		strconv.FormatInt(revision, 10)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM archive_metadata WHERE key LIKE ? ESCAPE '\'`,
+		activityrecord.SourceAccountRevisionLike); err != nil {
+		return fmt.Errorf("clear subsumed source activity account revisions: %w", err)
+	}
 	return nil
+}
+
+// bumpAccountIdentityRevisionForSourceContext increments the archive-wide
+// account-identity revision while constraining activity spine invalidation to
+// sourceID. Account identities only match messages within their own source, so
+// unrelated sources do not need to be reprojected.
+func (s *Store) bumpAccountIdentityRevisionForSourceContext(
+	ctx context.Context,
+	tx *loggedTx,
+	sourceID int64,
+) error {
+	if sourceID <= 0 {
+		return s.bumpAccountIdentityRevisionContext(ctx, tx)
+	}
+	if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(
+		`INSERT OR IGNORE INTO archive_metadata (key, value) VALUES (?, '0')`),
+		accountIdentityRevisionKey); err != nil {
+		return fmt.Errorf("seed account identity revision: %w", err)
+	}
+	oldRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(
+		`INSERT OR IGNORE INTO archive_metadata (key, value) VALUES (?, ?)`),
+		activityrecord.GlobalAccountRevisionKey,
+		strconv.FormatInt(oldRevision, 10)); err != nil {
+		return fmt.Errorf("freeze global activity account revision: %w", err)
+	}
+	var revision int64
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE archive_metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+		 WHERE key = ? RETURNING CAST(value AS INTEGER)`,
+		accountIdentityRevisionKey).Scan(&revision); err != nil {
+		return fmt.Errorf("bump account identity revision: %w", err)
+	}
+	return dbcore.SetMetadataValue(ctx, tx,
+		activityrecord.SourceAccountRevisionKey(sourceID),
+		strconv.FormatInt(revision, 10))
 }
 
 // AccountIdentity is one confirmed "me" address for one source.
@@ -214,10 +266,10 @@ func (s *Store) addAccountIdentityOnce(
 			return err
 		}
 		if added {
-			if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+			if _, err := s.bumpIdentityRevisionScopedContext(ctx, tx); err != nil {
 				return err
 			}
-			if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
+			if err := s.bumpAccountIdentityRevisionForSourceContext(ctx, tx, sourceID); err != nil {
 				return err
 			}
 			if onInsert != nil {
@@ -561,10 +613,10 @@ func (s *Store) RemoveAccountIdentityContext(
 				return err
 			}
 		}
-		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		if _, err := s.bumpIdentityRevisionScopedContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.bumpAccountIdentityRevisionContext(ctx, tx); err != nil {
+		if err := s.bumpAccountIdentityRevisionForSourceContext(ctx, tx, sourceID); err != nil {
 			return err
 		}
 		if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, removedAddresses, ""); err != nil {

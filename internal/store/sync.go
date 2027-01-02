@@ -2635,7 +2635,7 @@ func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sour
 	if err != nil {
 		return err
 	}
-	return s.bumpAccountIdentityRevisionContext(ctx, tx)
+	return s.bumpAccountIdentityRevisionForSourceContext(ctx, tx, sourceID)
 }
 
 // GetSourceByIdentifier returns a source by its identifier (email address).

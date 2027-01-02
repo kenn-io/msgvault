@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -225,6 +226,400 @@ func (s *Store) reclassifyPersonActivityTx(
 		}
 	}
 	return contactIDs, nil
+}
+
+// syncPersonActivityLimit caps how many existing activity_events a single
+// person create/promote/delete transaction reclassifies inline before
+// overflowing remaining messages or large rooms to the projection queues.
+const syncPersonActivityLimit = 1000
+
+// reconcileScopedPersonActivityTx repairs only the existing activity events
+// and contact states that a single-person binding or multi-participant delete
+// can change, leaving unrelated people and events untouched.
+func (s *Store) reconcileScopedPersonActivityTx(
+	ctx context.Context,
+	tx *loggedTx,
+	personID int64,
+	participantIDs []int64,
+	revisions activityrecord.Revisions,
+	includeExistingContact bool,
+	personWasDirty bool,
+	multiParticipantDelete bool,
+) error {
+	if len(participantIDs) == 0 {
+		return nil
+	}
+	bound := s.coreTx(tx)
+
+	directSet := make(map[int64]struct{})
+	addQueryIDs := func(query string, args ...any) error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var messageID int64
+			if err := rows.Scan(&messageID); err != nil {
+				return err
+			}
+			directSet[messageID] = struct{}{}
+		}
+		return rows.Err()
+	}
+
+	probeLimit := syncPersonActivityLimit + 1
+	for start := 0; start < len(participantIDs) && len(directSet) <= syncPersonActivityLimit; start += activityrecord.CandidateIDChunk {
+		chunk := participantIDs[start:min(start+activityrecord.CandidateIDChunk, len(participantIDs))]
+		marks := placeholders(len(chunk))
+		chunkArgs := appendInt64Args(nil, chunk)
+		if err := addQueryIDs(`
+			SELECT ae.message_id
+			FROM messages m
+			JOIN activity_events ae ON ae.message_id = m.id
+			WHERE m.sender_id IN (`+marks+`)
+			LIMIT ?
+		`, append(append([]any{}, chunkArgs...), probeLimit)...); err != nil {
+			return fmt.Errorf("load sender activity events for scoped person repair: %w", err)
+		}
+		if len(directSet) > syncPersonActivityLimit {
+			break
+		}
+		if err := addQueryIDs(`
+			SELECT ae.message_id
+			FROM message_recipients mr
+			JOIN activity_events ae ON ae.message_id = mr.message_id
+			WHERE mr.participant_id IN (`+marks+`)
+			LIMIT ?
+		`, append(append([]any{}, chunkArgs...), probeLimit)...); err != nil {
+			return fmt.Errorf("load recipient activity events for scoped person repair: %w", err)
+		}
+	}
+	if personID > 0 && len(directSet) <= syncPersonActivityLimit {
+		if err := addQueryIDs(`
+			SELECT aep.message_id
+			FROM activity_event_persons aep
+			WHERE aep.person_id = ? AND aep.role <> 'member'
+			LIMIT ?
+		`, personID, probeLimit); err != nil {
+			return fmt.Errorf("load existing activity links for scoped person repair: %w", err)
+		}
+	}
+
+	conversationIDs, err := s.scopedPersonConversationIDsTx(ctx, tx, participantIDs, multiParticipantDelete)
+	if err != nil {
+		return err
+	}
+
+	enqueueConversation := func(conversationID int64) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO activity_projection_conversation_queue (conversation_id, after_message_id)
+			VALUES (?, 0)
+			ON CONFLICT(conversation_id) DO UPDATE SET after_message_id = 0
+		`, conversationID)
+		if err != nil {
+			return fmt.Errorf("queue conversation %d for scoped activity repair: %w", conversationID, err)
+		}
+		return nil
+	}
+
+	if len(directSet) > syncPersonActivityLimit {
+		for start := 0; start < len(participantIDs); start += activityrecord.CandidateIDChunk {
+			chunk := participantIDs[start:min(start+activityrecord.CandidateIDChunk, len(participantIDs))]
+			marks := placeholders(len(chunk))
+			chunkArgs := appendInt64Args(nil, chunk)
+			if _, err := tx.ExecContext(ctx, activityrecord.RequeueSQL(`
+				SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+				FROM messages m
+				JOIN activity_events ae ON ae.message_id = m.id
+				WHERE m.sender_id IN (`+marks+`)
+			`), chunkArgs...); err != nil {
+				return fmt.Errorf("queue sender activity events for scoped person repair: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, activityrecord.RequeueSQL(`
+				SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+				FROM message_recipients mr
+				JOIN activity_events ae ON ae.message_id = mr.message_id
+				WHERE mr.participant_id IN (`+marks+`)
+			`), chunkArgs...); err != nil {
+				return fmt.Errorf("queue recipient activity events for scoped person repair: %w", err)
+			}
+		}
+		if personID > 0 {
+			if _, err := tx.ExecContext(ctx, activityrecord.RequeueSQL(`
+				SELECT aep.message_id, 1, CURRENT_TIMESTAMP
+				FROM activity_event_persons aep
+				WHERE aep.person_id = ? AND aep.role <> 'member'
+			`), personID); err != nil {
+				return fmt.Errorf("queue existing activity links for scoped person repair: %w", err)
+			}
+		}
+		for _, conversationID := range conversationIDs {
+			if err := enqueueConversation(conversationID); err != nil {
+				return err
+			}
+		}
+		if personID > 0 {
+			return activityrecord.MarkContactsDirty(ctx, bound, personID)
+		}
+		return nil
+	}
+
+	messageSet := directSet
+	overflow := false
+	for _, conversationID := range conversationIDs {
+		remaining := syncPersonActivityLimit - len(messageSet)
+		rows, err := tx.QueryContext(ctx, `
+			SELECT ae.message_id
+			FROM messages m
+			JOIN activity_events ae ON ae.message_id = m.id
+			WHERE m.conversation_id = ?
+			  AND NOT EXISTS (
+				SELECT 1 FROM message_recipients mr
+				WHERE mr.message_id = m.id AND mr.recipient_type IN ('to', 'cc', 'bcc')
+			  )
+			LIMIT ?
+		`, conversationID, remaining+1)
+		if err != nil {
+			return fmt.Errorf("load conversation %d activity events for scoped person repair: %w", conversationID, err)
+		}
+		var roomIDs []int64
+		for rows.Next() {
+			var messageID int64
+			if err := rows.Scan(&messageID); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan conversation %d activity event: %w", conversationID, err)
+			}
+			roomIDs = append(roomIDs, messageID)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate conversation %d activity events: %w", conversationID, err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close conversation %d activity events: %w", conversationID, err)
+		}
+		if len(roomIDs) > remaining {
+			overflow = true
+			if err := enqueueConversation(conversationID); err != nil {
+				return err
+			}
+			continue
+		}
+		for _, messageID := range roomIDs {
+			messageSet[messageID] = struct{}{}
+		}
+	}
+
+	type activityRewrite struct {
+		old  *activityrecord.Event
+		next *activityrecord.Event
+	}
+	var rewrites []activityRewrite
+	contactPeople := make(map[int64]struct{})
+	if personID > 0 && includeExistingContact {
+		contactPeople[personID] = struct{}{}
+	}
+
+	messageIDs := sortedInt64Set(messageSet)
+	if len(messageIDs) > 0 {
+		if err := activityrecord.LockMessages(ctx, bound, "scoped person activity messages", messageIDs); err != nil {
+			return err
+		}
+		candidates, err := activityrecord.LoadCandidates(ctx, tx, s.ActivityRules(), messageIDs)
+		if err != nil {
+			return fmt.Errorf("load scoped person activity candidates: %w", err)
+		}
+		for _, candidate := range candidates {
+			old, err := activityrecord.LoadEvent(ctx, bound, candidate.MessageID)
+			if err != nil {
+				return err
+			}
+			if old == nil {
+				continue
+			}
+			if !candidate.Eligible {
+				for _, pid := range activityrecord.DirectPersons(old) {
+					contactPeople[pid] = struct{}{}
+				}
+				rewrites = append(rewrites, activityRewrite{old: old})
+				continue
+			}
+			classification := activityrecord.Classify(
+				candidate, candidate.DirectLimitTransition.Target)
+			next := *old
+			next.RefKind = classification.RefKind
+			next.Channel = classification.Channel
+			next.Direction = classification.Direction
+			next.OwnerSourceID = classification.OwnerSourceID
+			next.OwnerAddress = classification.OwnerAddress
+			next.ProjectedIdentityRevision = revisions.IdentityRevision
+			next.ProjectedAccountIdentityRevision = revisions.AccountIdentityRevision
+			next.Persons = classification.Persons
+			if activityrecord.EventClassificationEqual(old, &next) {
+				continue
+			}
+			for _, pid := range activityrecord.DirectPersons(old) {
+				contactPeople[pid] = struct{}{}
+			}
+			for _, pid := range activityrecord.DirectPersons(&next) {
+				contactPeople[pid] = struct{}{}
+			}
+			rewrites = append(rewrites, activityRewrite{old: old, next: &next})
+		}
+	}
+
+	if len(rewrites) == 0 && len(contactPeople) == 0 {
+		if overflow && personID > 0 {
+			return activityrecord.MarkContactsDirty(ctx, bound, personID)
+		}
+		return nil
+	}
+
+	contactIDs := sortedInt64Set(contactPeople)
+	if err := activityrecord.LockContactPersons(ctx, bound, activityrecord.ContactLockChunk, contactIDs); err != nil {
+		return err
+	}
+	preexistingDirty := make(map[int64]bool, len(contactIDs))
+	for _, cid := range contactIDs {
+		if cid == personID && personID > 0 {
+			preexistingDirty[cid] = personWasDirty
+			continue
+		}
+		var dirty sql.NullTime
+		err := tx.QueryRowContext(ctx,
+			`SELECT dirty_at FROM person_contact_state WHERE person_id = ?`,
+			cid).Scan(&dirty)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read contact dirtiness for person %d: %w", cid, err)
+		}
+		preexistingDirty[cid] = dirty.Valid
+	}
+
+	for _, rewrite := range rewrites {
+		if rewrite.next == nil {
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM activity_events WHERE message_id = ?`, rewrite.old.MessageID,
+			); err != nil {
+				return fmt.Errorf("retract scoped person activity event: %w", err)
+			}
+			continue
+		}
+		if err := activityrecord.ReplaceEvent(ctx, bound, *rewrite.next); err != nil {
+			return err
+		}
+	}
+
+	archiveFresh := false
+	if !overflow {
+		reconciled, err := activityrecord.EpochReconciled(ctx, bound, revisions)
+		if err != nil {
+			return err
+		}
+		if reconciled {
+			var pending int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT CASE WHEN `+activityrecord.ProjectionPendingSQL+` OR EXISTS (
+					SELECT 1 FROM archive_metadata WHERE key IN (?, ?)
+				) THEN 1 ELSE 0 END
+			`, activityrecord.TimezoneActiveKey, activityrecord.DirectLimitActiveKey).Scan(&pending); err != nil {
+				return fmt.Errorf("check pending activity projections: %w", err)
+			}
+			archiveFresh = pending == 0
+		}
+	}
+
+	for _, cid := range contactIDs {
+		clearDirty := archiveFresh && !preexistingDirty[cid]
+		if err := activityrecord.RecomputeContact(
+			ctx, bound, s.ActivityRules(), cid, revisions, clearDirty,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) scopedPersonConversationIDsTx(
+	ctx context.Context,
+	tx *loggedTx,
+	participantIDs []int64,
+	requireAtLeastTwo bool,
+) ([]int64, error) {
+	if requireAtLeastTwo {
+		counts := make(map[int64]map[int64]struct{})
+		for start := 0; start < len(participantIDs); start += activityrecord.CandidateIDChunk {
+			chunk := participantIDs[start:min(start+activityrecord.CandidateIDChunk, len(participantIDs))]
+			marks := placeholders(len(chunk))
+			rows, err := tx.QueryContext(ctx, `
+				SELECT conversation_id, participant_id
+				FROM conversation_participants
+				WHERE participant_id IN (`+marks+`)
+			`, appendInt64Args(nil, chunk)...)
+			if err != nil {
+				return nil, fmt.Errorf("load multi-participant conversations for scoped activity repair: %w", err)
+			}
+			for rows.Next() {
+				var convID, participantID int64
+				if err := rows.Scan(&convID, &participantID); err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("scan multi-participant conversation: %w", err)
+				}
+				if counts[convID] == nil {
+					counts[convID] = make(map[int64]struct{})
+				}
+				counts[convID][participantID] = struct{}{}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("iterate multi-participant conversations: %w", err)
+			}
+			if err := rows.Close(); err != nil {
+				return nil, fmt.Errorf("close multi-participant conversations: %w", err)
+			}
+		}
+		var result []int64
+		for convID, members := range counts {
+			if len(members) >= 2 {
+				result = append(result, convID)
+			}
+		}
+		slices.Sort(result)
+		return result, nil
+	}
+
+	convSet := make(map[int64]struct{})
+	for start := 0; start < len(participantIDs); start += activityrecord.CandidateIDChunk {
+		chunk := participantIDs[start:min(start+activityrecord.CandidateIDChunk, len(participantIDs))]
+		marks := placeholders(len(chunk))
+		rows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT conversation_id
+			FROM conversation_participants
+			WHERE participant_id IN (`+marks+`)
+		`, appendInt64Args(nil, chunk)...)
+		if err != nil {
+			return nil, fmt.Errorf("load conversations for scoped activity repair: %w", err)
+		}
+		for rows.Next() {
+			var convID int64
+			if err := rows.Scan(&convID); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan conversation for scoped activity repair: %w", err)
+			}
+			convSet[convID] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate conversations for scoped activity repair: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close conversations for scoped activity repair: %w", err)
+		}
+	}
+	return sortedInt64Set(convSet), nil
 }
 
 // ContactStateContext reads the stored state and reports identity, queue,

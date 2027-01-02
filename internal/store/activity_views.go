@@ -733,8 +733,8 @@ func (s *Store) contactStateTxContext(
 			state.ComputedAt = computed.Time.UTC()
 		}
 		state.Stale = dirty.Valid ||
-			identity != currentRevisions.IdentityRevision ||
-			account != currentRevisions.AccountIdentityRevision ||
+			identity < currentRevisions.IdentityRevision ||
+			account < currentRevisions.AccountIdentityRevision ||
 			globalStale
 	} else {
 		var hasDirect int
@@ -909,25 +909,15 @@ func (s *Store) contactStateFreshnessTxContext(
 	ctx context.Context,
 	tx *loggedTx,
 ) (activityrecord.Revisions, bool, error) {
-	identity, err := s.currentIdentityRevisionTxContext(ctx, tx)
+	req, err := activityrecord.ReadRequirement(ctx, tx)
 	if err != nil {
 		return activityrecord.Revisions{}, false,
-			fmt.Errorf("read contact identity revision: %w", err)
+			fmt.Errorf("read contact activity requirements: %w", err)
 	}
-	account, err := dbcore.AccountIdentityRevision(ctx, tx)
-	if err != nil {
-		return activityrecord.Revisions{}, false,
-			fmt.Errorf("read contact account identity revision: %w", err)
-	}
-	revisions := activityrecord.Revisions{
-		IdentityRevision:        identity,
-		AccountIdentityRevision: account,
-	}
-	reconciled, err := activityrecord.EpochReconciled(ctx, tx, revisions)
-	if err != nil {
-		return activityrecord.Revisions{}, false,
-			fmt.Errorf("read reconciled contact epoch: %w", err)
-	}
+	reconciled := req.GlobalReconciled() &&
+		req.Reconciled.IdentityRevision >= req.Current.IdentityRevision &&
+		req.Reconciled.AccountIdentityRevision >= req.Current.AccountIdentityRevision &&
+		len(req.PendingSourceAccountRevisions()) == 0
 	var pending int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT CASE WHEN `+activityrecord.ProjectionPendingSQL+` OR EXISTS (
@@ -940,7 +930,10 @@ func (s *Store) contactStateFreshnessTxContext(
 		return activityrecord.Revisions{}, false,
 			fmt.Errorf("check pending contact projections: %w", err)
 	}
-	return revisions, pending != 0 || !reconciled, nil
+	return activityrecord.Revisions{
+		IdentityRevision:        req.GlobalIdentityRevision,
+		AccountIdentityRevision: req.GlobalAccountRevision,
+	}, pending != 0 || !reconciled, nil
 }
 
 func utcNullTimePointer(value sql.NullTime) *time.Time {
