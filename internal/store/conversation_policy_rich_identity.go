@@ -460,7 +460,12 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 				OR (
 					EXISTS (
 						SELECT 1 FROM delivery_source_policies dsp
-						WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+						JOIN sources dsp_src ON dsp_src.id = dsp.source_id
+						LEFT JOIN source_settings dsp_ss ON dsp_ss.source_id = dsp.source_id
+						WHERE dsp.policy = ?
+						  AND dsp_src.source_type = ?
+						  AND dsp_ss.merged_into_source_id IS NULL
+						  AND dsp_ss.retired_at IS NULL
 					)
 					AND NOT EXISTS (
 						SELECT 1 FROM delivery_policies dp
@@ -468,7 +473,7 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 					)
 				)
 			  )
-		)`, target, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		)`, target, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed, sourceTypeBeeper, DeliverySendAllowed).Scan(&protected)
 		if err != nil || protected {
 			return protected, err
 		}
@@ -511,7 +516,12 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 				OR (
 					EXISTS (
 						SELECT 1 FROM delivery_source_policies dsp
-						WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+						JOIN sources dsp_src ON dsp_src.id = dsp.source_id
+						LEFT JOIN source_settings dsp_ss ON dsp_ss.source_id = dsp.source_id
+						WHERE dsp.policy = ?
+						  AND dsp_src.source_type = ?
+						  AND dsp_ss.merged_into_source_id IS NULL
+						  AND dsp_ss.retired_at IS NULL
 					)
 					AND NOT EXISTS (
 						SELECT 1 FROM delivery_policies dp
@@ -519,7 +529,7 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 					)
 				)
 			  )
-		)`, room, sourceTypeBeeper, normalized, previous, previous, DeliverySendAllowed, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		)`, room, sourceTypeBeeper, normalized, previous, previous, DeliverySendAllowed, DeliverySendAllowed, sourceTypeBeeper, DeliverySendAllowed).Scan(&protected)
 		return protected, err
 	}
 	if kind == ContactAddressEmail {

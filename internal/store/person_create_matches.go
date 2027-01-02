@@ -152,7 +152,12 @@ func attachSavedObservationWhere() string {
      OR (o.address_kind='phone' AND COALESCE(member.phone_number,'')<>o.normalized_value))
    AND (EXISTS (
      SELECT 1 FROM delivery_source_policies dsp
+     JOIN sources dsp_src ON dsp_src.id=dsp.source_id
+     LEFT JOIN source_settings dsp_ss ON dsp_ss.source_id=dsp.source_id
      WHERE dsp.policy='` + string(DeliverySendAllowed) + `'
+       AND dsp_src.source_type='beeper'
+       AND dsp_ss.merged_into_source_id IS NULL
+       AND dsp_ss.retired_at IS NULL
    ) OR EXISTS (
      SELECT 1 FROM delivery_policies dp
      CROSS JOIN person_contact_points cp

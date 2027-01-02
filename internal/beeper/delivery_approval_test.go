@@ -782,7 +782,7 @@ func TestBeeperProfileChangeToDraftOnlyPhoneBlocksSendUnderAccountAllow(t *testi
 		require.NoError(err)
 
 		called := false
-		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-email-dm:example.test", func(context.Context) error {
+		states, err := st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-email-dm:example.test", func(context.Context) error {
 			called = true
 			return nil
 		})
@@ -790,7 +790,11 @@ func TestBeeperProfileChangeToDraftOnlyPhoneBlocksSendUnderAccountAllow(t *testi
 		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
 		require.True(ok, "expected delivery denial when email peer claims draft_only saved phone, got: %v", err)
 		assert.Equal("draft_required", admission.Code)
-		assert.Equal("draft_required", admission.Reason)
+		assert.Equal("chat_address_conflict", admission.Reason)
+		require.Len(states, 2)
+		assert.Equal(bob.VCardUID, states[1].PersonUID)
+		assert.Equal(store.DeliveryDraftOnly, states[1].EffectivePolicy)
+		assert.Equal("person_default", states[1].InheritanceSource)
 	})
 
 	t.Run("first direct chat with draft_only person blocks send", func(t *testing.T) {

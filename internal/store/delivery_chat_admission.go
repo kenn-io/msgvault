@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,21 +38,14 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 			return nil, nil, err
 		}
 		if len(otherUIDs) > 0 {
-			var stricter *DeliveryPolicyState
 			for _, otherUID := range otherUIDs {
 				otherState, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: otherUID}, false, false, cache)
 				if err != nil {
 					return nil, nil, err
 				}
 				states = append(states, *otherState)
-				if otherState.EffectivePolicy != DeliverySendAllowed && stricter == nil {
-					stricter = otherState
-				}
 			}
-			denyReason := "chat_address_conflict"
-			if stricter != nil {
-				denyReason = stricter.Reason
-			}
+			const denyReason = "chat_address_conflict"
 			states[0].EffectivePolicy, states[0].Reason = DeliveryDraftOnly, denyReason
 			return states, deliveryBlocked(ctx, denyReason, nil, nil), nil
 		}
@@ -70,11 +64,97 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 	})
 }
 
-const deliveryDirectChatForPersonSQL = `c.conversation_type = 'direct_chat' AND EXISTS (
-	SELECT 1 FROM conversation_participants cp
-	JOIN person_participants pp ON pp.participant_id = cp.participant_id
-	WHERE cp.conversation_id = c.id AND cp.left_at IS NULL AND pp.person_id = ?
-)`
+// deliveryDirectChatIDsForPersonTx returns direct chats that currently belong
+// exclusively to personID as a non-self recipient: valid single-chat route
+// evidence matches the active roster, at least one non-self member is bound to
+// personID, and no non-self member is unbound from personID.
+func (s *Store) deliveryDirectChatIDsForPersonTx(ctx context.Context, tx *loggedTx, personID int64) ([]int64, error) {
+	metadataBytes := s.routeMetadataBytesSQL()
+	// Start from person_participants so SQLite uses the person binding index
+	// without ANALYZE statistics; PostgreSQL plans the CTE as an ordinary join.
+	rows, err := tx.QueryContext(ctx, `WITH candidate_chats AS (
+		SELECT cp.conversation_id
+		FROM person_participants pp
+		CROSS JOIN conversation_participants cp
+		WHERE pp.person_id=? AND cp.participant_id=pp.participant_id AND cp.left_at IS NULL
+		GROUP BY cp.conversation_id
+	)
+	SELECT c.id,
+		CASE WHEN `+metadataBytes+`<=65536 THEN COALESCE(CAST(c.metadata AS TEXT),'') ELSE '' END,
+		COALESCE(`+metadataBytes+`,0)>65536
+	FROM candidate_chats cc
+	JOIN conversations c ON c.id=cc.conversation_id
+	WHERE c.conversation_type='direct_chat'
+	ORDER BY c.id`, personID)
+	if err != nil {
+		return nil, fmt.Errorf("read direct chats for delivery approval: %w", err)
+	}
+	type candidate struct {
+		id        int64
+		raw       string
+		oversized bool
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var cand candidate
+		if err := rows.Scan(&cand.id, &cand.raw, &cand.oversized); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan direct chat for delivery approval: %w", err)
+		}
+		candidates = append(candidates, cand)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("read direct chats for delivery approval: %w", err)
+	}
+	var eligible []int64
+	for _, cand := range candidates {
+		if cand.oversized || cand.raw == "" {
+			continue
+		}
+		var meta routeMetadata
+		if json.Unmarshal([]byte(cand.raw), &meta) != nil || meta.Route == nil || meta.MemberCountUnknown {
+			continue
+		}
+		e := meta.Route
+		if e.Merged || e.ProviderType != "single" || !e.MembershipComplete || e.Truncated || len(e.SelfParticipantIDs) > maxRouteEvidenceIDs {
+			continue
+		}
+		roster, bound, err := messagingRoster(ctx, tx, cand.id, personID)
+		if err != nil {
+			return nil, fmt.Errorf("read direct chat roster for delivery approval: %w", err)
+		}
+		if len(roster) > maxRouteEvidenceIDs {
+			continue
+		}
+		expected := slices.Clone(e.ParticipantIDs)
+		slices.Sort(expected)
+		if !slices.Equal(roster, expected) {
+			continue
+		}
+		hasNonSelfBound := false
+		for _, id := range bound {
+			if !slices.Contains(e.SelfParticipantIDs, id) {
+				hasNonSelfBound = true
+				break
+			}
+		}
+		if !hasNonSelfBound {
+			continue
+		}
+		hasUnboundRecipient := false
+		for _, id := range roster {
+			if !slices.Contains(e.SelfParticipantIDs, id) && !slices.Contains(bound, id) {
+				hasUnboundRecipient = true
+				break
+			}
+		}
+		if hasUnboundRecipient {
+			continue
+		}
+		eligible = append(eligible, cand.id)
+	}
+	return eligible, nil
+}
 
 // deliveryApprovalCoversChatTx reports whether conversationID was explicitly
 // snapshotted under personID's current person-wide send_allowed approval.
@@ -91,25 +171,32 @@ func (s *Store) deliveryApprovalCoversChatTx(ctx context.Context, tx *loggedTx, 
 }
 
 func (s *Store) hasUncoveredDeliveryChatsTx(ctx context.Context, tx *loggedTx, personID int64) (bool, error) {
-	var uncovered bool
-	// CROSS JOIN keeps SQLite starting from the person's bound participants
-	// without ANALYZE statistics; PostgreSQL plans it as an ordinary inner join.
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM person_participants pp
-		CROSS JOIN conversation_participants cp
-		CROSS JOIN conversations c
-		WHERE pp.person_id=? AND cp.participant_id = pp.participant_id
-		  AND cp.left_at IS NULL AND c.id = cp.conversation_id
-		  AND c.conversation_type = 'direct_chat'
-		  AND NOT EXISTS (
-			SELECT 1 FROM delivery_policy_approved_chats dpac
-			WHERE dpac.person_id=? AND dpac.conversation_id=c.id
-		  )
-	)`, personID, personID).Scan(&uncovered)
+	eligibleIDs, err := s.deliveryDirectChatIDsForPersonTx(ctx, tx, personID)
+	if err != nil || len(eligibleIDs) == 0 {
+		return false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM delivery_policy_approved_chats WHERE person_id=?`, personID)
 	if err != nil {
 		return false, fmt.Errorf("check uncovered direct chats for delivery approval: %w", err)
 	}
-	return uncovered, nil
+	approved := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return false, fmt.Errorf("scan approved chat for delivery approval: %w", err)
+		}
+		approved[id] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, fmt.Errorf("check uncovered direct chats for delivery approval: %w", err)
+	}
+	for _, id := range eligibleIDs {
+		if !approved[id] {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Store) replaceDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx, personID int64, snapshotCurrent bool) error {
@@ -119,29 +206,55 @@ func (s *Store) replaceDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx
 	if !snapshotCurrent {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
-		SELECT ?, c.id FROM person_participants pp
-		CROSS JOIN conversation_participants cp
-		CROSS JOIN conversations c
-		WHERE pp.person_id=? AND cp.participant_id = pp.participant_id
-		  AND cp.left_at IS NULL AND c.id = cp.conversation_id
-		  AND c.conversation_type = 'direct_chat'
-		GROUP BY c.id`, personID, personID)
+	eligibleIDs, err := s.deliveryDirectChatIDsForPersonTx(ctx, tx, personID)
 	if err != nil {
-		return fmt.Errorf("snapshot approved chats for delivery policy: %w", err)
+		return err
+	}
+	for _, conversationID := range eligibleIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO delivery_policy_approved_chats (person_id, conversation_id) VALUES (?, ?)`, personID, conversationID); err != nil {
+			return fmt.Errorf("snapshot approved chats for delivery policy: %w", err)
+		}
 	}
 	return nil
 }
 
 func (s *Store) pruneDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx, personID int64) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats
-		WHERE person_id=? AND NOT EXISTS (
-			SELECT 1 FROM conversations c
-			WHERE c.id = delivery_policy_approved_chats.conversation_id
-			  AND `+deliveryDirectChatForPersonSQL+`
-		)`, personID, personID)
+	eligibleIDs, err := s.deliveryDirectChatIDsForPersonTx(ctx, tx, personID)
 	if err != nil {
-		return fmt.Errorf("prune approved chats for delivery policy: %w", err)
+		return err
+	}
+	if len(eligibleIDs) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats WHERE person_id=?`, personID); err != nil {
+			return fmt.Errorf("prune approved chats for delivery policy: %w", err)
+		}
+		return nil
+	}
+	eligible := make(map[int64]bool, len(eligibleIDs))
+	for _, id := range eligibleIDs {
+		eligible[id] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM delivery_policy_approved_chats WHERE person_id=?`, personID)
+	if err != nil {
+		return fmt.Errorf("read approved chats for pruning: %w", err)
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan approved chat for pruning: %w", err)
+		}
+		if !eligible[id] {
+			stale = append(stale, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read approved chats for pruning: %w", err)
+	}
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats WHERE person_id=? AND conversation_id=?`, personID, id); err != nil {
+			return fmt.Errorf("prune approved chats for delivery policy: %w", err)
+		}
 	}
 	return nil
 }
@@ -204,7 +317,7 @@ func nonSecondaryBeeperObservationWhere() string {
  AND NOT EXISTS (
  SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
  WHERE src.id=o.source_id AND src.source_type='beeper'
-   AND ((o.address_kind='email' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value)
+   AND ((o.address_kind='email' AND COALESCE(LOWER(member.email_address),'')<>LOWER(o.normalized_value))
      OR (o.address_kind='phone' AND COALESCE(member.phone_number,'')<>o.normalized_value))
  )`
 }
@@ -318,6 +431,7 @@ func (s *Store) chatAddressOtherPeopleTx(ctx context.Context, tx *loggedTx, pers
 	if err := s.loadSaved(ctx, tx, &formatted, points); err != nil {
 		return nil, fmt.Errorf("load formatted chat address owners: %w", err)
 	}
+	var strongParticipants map[string][]contactOwner
 	otherIDs := map[int64]bool{}
 	resolved := map[int64][]int64{}
 	addParticipantOwners := func(participantID int64) error {
@@ -354,16 +468,30 @@ func (s *Store) chatAddressOtherPeopleTx(ctx context.Context, tx *loggedTx, pers
 			}
 		}
 		obsWhere := savedObservationWhere()
+		formattedParticipants := formatted.participants
 		if ownStrong {
 			obsWhere = nonSecondaryBeeperObservationWhere()
-		} else {
-			for _, owner := range formatted.participants[key] {
-				if err := addParticipantOwners(owner.id); err != nil {
-					return nil, err
+			if strongParticipants == nil {
+				// Preserve Beeper iMessage Cloud identifier phones and non-Beeper
+				// service-formatted observations while filtering secondary Beeper
+				// profile claims.
+				strongOwners := serviceFormattedContactOwners{participants: map[string][]contactOwner{}}
+				if err := strongOwners.loadWhere(ctx, tx, points, obsWhere, s.cardDAVIMessageCloudUserSQL()); err != nil {
+					return nil, fmt.Errorf("load strong formatted chat address owners: %w", err)
 				}
+				strongParticipants = strongOwners.participants
+			}
+			formattedParticipants = strongParticipants
+		}
+		for _, owner := range formattedParticipants[key] {
+			if err := addParticipantOwners(owner.id); err != nil {
+				return nil, err
 			}
 		}
 		curatedSQL, curatedArgs := personCreateCuratedMatch(point.kind, point.normalized)
+		if point.kind == ContactAddressEmail {
+			curatedSQL = `c.address_kind = ? AND LOWER(c.normalized_value) = ? AND c.active_until IS NULL AND c.superseded_at IS NULL`
+		}
 		valueMatch := `kind = ? AND value = ?`
 		matchArgs := []any{point.kind, point.normalized}
 		if point.kind == ContactAddressPhone {
@@ -384,7 +512,8 @@ func (s *Store) chatAddressOtherPeopleTx(ctx context.Context, tx *loggedTx, pers
 				LOWER(i.identifier_value)
 			FROM participant_identifiers i
 			UNION ALL
-			SELECT o.participant_id, o.address_kind, o.normalized_value
+			SELECT o.participant_id, o.address_kind,
+				CASE WHEN o.address_kind = 'email' THEN LOWER(o.normalized_value) ELSE o.normalized_value END
 			FROM participant_contact_observations o
 			WHERE o.address_kind IN ('email', 'phone')
 			  AND o.active_until IS NULL AND o.superseded_at IS NULL
