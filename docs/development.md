@@ -546,7 +546,9 @@ explains the format and how to audit it.
 [mise](https://mise.jdx.dev/) installs the tools that these checks need.
 `mise.toml` lists the tools for each task and `mise.lock` holds their versions
 and checksums. After editing the tools in `mise.toml`, run `mise lock` and
-commit both files.
+commit both files. A tool in your personal mise config that no lockfile covers
+stops every `mise run` in this repository, even if the tool is installed; run
+`mise settings set locked_scopes project` once to exempt your own tools.
 
 ```bash
 # Format code
