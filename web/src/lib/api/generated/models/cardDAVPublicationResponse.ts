@@ -15,5 +15,6 @@ export interface CardDAVPublicationResponse {
   /** @minimum 1 */
   person_id: number;
   state: CardDAVPublicationResponseState;
+  unsaved_card_details?: string[];
   [key: string]: unknown;
 }

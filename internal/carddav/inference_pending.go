@@ -113,7 +113,7 @@ func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID i
 	return s.executeMutation(ctx, pending)
 }
 
-func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *carddavrecord.Publication, expectedBookID int64) error {
+func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *carddavrecord.Publication, expectedBookID int64, discardUnsavedDetails bool) error {
 	if err := s.requireOwnBook(ctx, pending.AddressBookID); err != nil {
 		return err
 	}
@@ -130,5 +130,10 @@ func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *card
 	if err != nil {
 		return err
 	}
-	return s.mutateUnlocked(ctx, Mutation{PersonID: pending.PersonID, Desired: false, ExpectedAddressBookID: expectedBookID})
+	return s.mutateUnlocked(ctx, Mutation{
+		PersonID:              pending.PersonID,
+		Desired:               false,
+		ExpectedAddressBookID: expectedBookID,
+		DiscardUnsavedDetails: discardUnsavedDetails,
+	})
 }

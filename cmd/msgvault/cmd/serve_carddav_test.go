@@ -83,6 +83,9 @@ func (f *scheduledCardDAVFixture) PublishReviewedPerson(context.Context, int64, 
 func (f *scheduledCardDAVFixture) UnpublishPersonFromBook(context.Context, int64, int64) error {
 	return nil
 }
+func (f *scheduledCardDAVFixture) UnpublishPersonWithOptions(context.Context, int64, carddav.UnpublishOptions) error {
+	return nil
+}
 func (f *scheduledCardDAVFixture) ListConflictViews(context.Context) ([]carddav.ConflictListItem, error) {
 	return nil, nil
 }

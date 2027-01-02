@@ -166,6 +166,9 @@ func (l ListCardDAVBooksQuery) Validate() error {
 type UnpublishCardDAVPersonQuery struct {
 	// ExpectedAddressBookID Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
 	ExpectedAddressBookID *int64 `json:"expected_address_book_id,omitempty" validate:"omitempty,gte=1"`
+
+	// DiscardUnsavedDetails Confirm deleting synced card details that msgvault does not store in the person profile (required when unsaved_card_details is non-empty).
+	DiscardUnsavedDetails *bool `json:"discard_unsaved_details,omitempty"`
 }
 
 func (u UnpublishCardDAVPersonQuery) Validate() error {

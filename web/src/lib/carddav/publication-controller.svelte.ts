@@ -18,7 +18,12 @@ export type CardDAVPublicationBook = Pick<GeneratedBook, 'id' | 'name'>;
 export type CardDAVPublication = Pick<GeneratedPublication, 'person_id' | 'state' | 'desired'> &
   Partial<Pick<GeneratedPublication, 'pending_operation' | 'conflict_id'>> & {
     address_book?: CardDAVPublicationBook;
+    unsaved_card_details?: string[];
   };
+export type CardDAVUnpublishConfirmation = {
+  details: string[];
+  addressBookName?: string;
+};
 export type CardDAVPublicationOutcome =
   | {
       kind: 'confirmed';
@@ -38,6 +43,9 @@ export type CardDAVPublicationOutcome =
     }
   | {
       kind: 'review';
+    }
+  | {
+      kind: 'confirm_unpublish';
     }
   | {
       kind: 'ignored';
@@ -66,6 +74,7 @@ export class CardDAVPublicationController {
   loading = $state(false);
   pendingAction = $state<CardDAVPublicationAction | 'review'>();
   review = $state<CardDAVPublicationReview>();
+  unpublishConfirm = $state<CardDAVUnpublishConfirmation>();
   error = $state<string | null>(null);
   unavailable = $state(false);
   stateUnknown = $state(false);
@@ -100,6 +109,7 @@ export class CardDAVPublicationController {
     this.stateUnknown = false;
     this.announcement = null;
     this.review = undefined;
+    this.unpublishConfirm = undefined;
     await this.load();
   }
   async load(): Promise<void> {
@@ -114,7 +124,24 @@ export class CardDAVPublicationController {
     return await this.mutate('publish');
   }
   async unpublish(): Promise<CardDAVPublicationOutcome> {
+    if (!this.isActionAllowed('unpublish')) return { kind: 'ignored' };
+    const details = this.publication?.unsaved_card_details;
+    if (details && details.length > 0) {
+      this.error = null;
+      this.announcement = null;
+      this.unpublishConfirm = {
+        details: [...details],
+        addressBookName: this.publication?.address_book?.name,
+      };
+      return { kind: 'confirm_unpublish' };
+    }
     return await this.mutate('unpublish');
+  }
+  async confirmUnpublish(): Promise<CardDAVPublicationOutcome> {
+    return await this.mutate('unpublish', undefined, true);
+  }
+  cancelUnpublishConfirm(): void {
+    if (this.pendingAction === undefined) this.unpublishConfirm = undefined;
   }
   async approve(): Promise<CardDAVPublicationOutcome> {
     return await this.mutate('approve');
@@ -139,7 +166,11 @@ export class CardDAVPublicationController {
     this.readAbort = undefined;
     this.mutationAbort = undefined;
   }
-  private async mutate(action: CardDAVPublicationAction, retryChanged?: boolean): Promise<CardDAVPublicationOutcome> {
+  private async mutate(
+    action: CardDAVPublicationAction,
+    retryChanged?: boolean,
+    discardUnsavedDetails = false,
+  ): Promise<CardDAVPublicationOutcome> {
     const personID = this.personID;
     if (personID === undefined || !this.isActionAllowed(action)) return { kind: 'ignored' };
     const context = this.generation;
@@ -172,7 +203,7 @@ export class CardDAVPublicationController {
             )
           : await generatedUnpublishCardDAVPerson(
               { personId: personID },
-              undefined,
+              discardUnsavedDetails ? { discard_unsaved_details: true } : undefined,
               {
                 ...this.client,
                 signal: controller.signal,
@@ -182,6 +213,7 @@ export class CardDAVPublicationController {
       if (action === 'approve' && result.response.status === 409 && result.error?.error === 'carddav_review_stale')
         return await this.loadReview(personID, action, true, controller.signal, context, mutation);
       this.review = undefined;
+      this.unpublishConfirm = undefined;
       const confirmed = result.data ? safePublication(result.data) : undefined;
       if (confirmed?.person_id === personID) {
         this.applyConfirmed(confirmed, action);
@@ -193,6 +225,27 @@ export class CardDAVPublicationController {
       }
       if (result.response.status === 409 && result.error?.error === 'carddav_inference_review_required') {
         return await this.loadReview(personID, action, false, controller.signal, context, mutation);
+      }
+      if (
+        action === 'unpublish' &&
+        !discardUnsavedDetails &&
+        result.response.status === 409 &&
+        result.error?.error === 'carddav_unsaved_card_details'
+      ) {
+        const snapshot = await this.fetchState(personID, controller.signal);
+        if (!this.currentMutation(context, mutation, personID, controller.signal)) return { kind: 'ignored' };
+        if (snapshot.ok && snapshot.value.person_id === personID) {
+          this.publication = snapshot.value;
+          if (snapshot.value.unsaved_card_details?.length) {
+            this.unpublishConfirm = {
+              details: [...snapshot.value.unsaved_card_details],
+              addressBookName: snapshot.value.address_book?.name,
+            };
+            return { kind: 'confirm_unpublish' };
+          }
+        }
+        this.error = result.error.message || 'Unpublishing deletes card details msgvault does not keep in this profile.';
+        return { kind: 'error', action };
       }
       if (result.error?.message && (result.response.status === 413 ||
         result.error.error === 'carddav_resource_ambiguous')) {
@@ -366,6 +419,9 @@ function safePublication(value: GeneratedPublication): CardDAVPublication | unde
     value.conflict_id !== undefined && Number.isSafeInteger(value.conflict_id) && value.conflict_id > 0
       ? value.conflict_id
       : undefined;
+  const unsavedDetails = Array.isArray(value.unsaved_card_details)
+    ? value.unsaved_card_details.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0)
+    : [];
   return {
     person_id: value.person_id,
     state: value.state,
@@ -373,5 +429,6 @@ function safePublication(value: GeneratedPublication): CardDAVPublication | unde
     ...(addressBook ? { address_book: addressBook } : {}),
     ...(value.pending_operation !== undefined ? { pending_operation: value.pending_operation } : {}),
     ...(conflictID !== undefined ? { conflict_id: conflictID } : {}),
+    ...(unsavedDetails.length > 0 ? { unsaved_card_details: unsavedDetails } : {}),
   };
 }

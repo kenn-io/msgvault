@@ -2446,6 +2446,10 @@ components:
             - pending
             - conflict
           type: string
+        unsaved_card_details:
+          items:
+            type: string
+          type: array
       required:
         - person_id
         - state
@@ -22383,6 +22387,11 @@ paths:
             format: int64
             minimum: 1
             type: integer
+        - description: Confirm deleting synced card details that msgvault does not store in the person profile (required when unsaved_card_details is non-empty).
+          in: query
+          name: discard_unsaved_details
+          schema:
+            type: boolean
       responses:
         "200":
           content:

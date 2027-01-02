@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bufio"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -374,11 +376,13 @@ func newPersonCardDAVCommand(action string, publish bool) *cobra.Command {
 		direction = "to"
 	}
 	cmd := &cobra.Command{Use: action + " <person-id>", Short: strings.ToUpper(action[:1]) + action[1:] + " a person " + direction + " CardDAV", Args: cobra.ExactArgs(1)}
-	var preview bool
+	var preview, yes bool
 	var approvalToken string
 	if publish {
 		cmd.Flags().BoolVar(&preview, "preview", false, "Print the exact vCard and approval token as JSON without publishing")
 		cmd.Flags().StringVar(&approvalToken, "approve", "", "Approve a --preview token; conflicts also need explicit keep_local resolution")
+	} else {
+		cmd.Flags().BoolVar(&yes, "yes", false, "Confirm deleting card details that msgvault does not keep in the person profile")
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := cardDAVCLIPositiveID(cmd, args[0])
@@ -412,9 +416,7 @@ func newPersonCardDAVCommand(action string, publish bool) *cobra.Command {
 				return api.PublishCardDAVPersonWithResponse(cmd.Context(), &generated.PublishCardDAVPersonRequestOptions{PathParams: &generated.PublishCardDAVPersonPath{PersonID: id}})
 			})
 		default:
-			_, err = daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UnpublishCardDAVPersonResp, error) {
-				return api.UnpublishCardDAVPersonWithResponse(cmd.Context(), &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: id}})
-			})
+			return runPersonCardDAVUnpublish(cmd, client, id, yes)
 		}
 		if err == nil {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
@@ -422,6 +424,87 @@ func newPersonCardDAVCommand(action string, publish bool) *cobra.Command {
 		return err
 	}
 	return cmd
+}
+
+var cardDAVInputIsTerminal = func(r io.Reader) bool {
+	file, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	return isatty.IsTerminal(file.Fd()) || isatty.IsCygwinTerminal(file.Fd())
+}
+
+func runPersonCardDAVUnpublish(cmd *cobra.Command, client *daemonclient.Client, id int64, yes bool) error {
+	unpublish := func(discard bool) error {
+		opts := &generated.UnpublishCardDAVPersonRequestOptions{
+			PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: id},
+		}
+		if discard {
+			opts.Query = &generated.UnpublishCardDAVPersonQuery{DiscardUnsavedDetails: new(true)}
+		}
+		_, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UnpublishCardDAVPersonResp, error) {
+			return api.UnpublishCardDAVPersonWithResponse(cmd.Context(), opts)
+		})
+		return err
+	}
+	if yes {
+		if err := unpublish(true); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
+		return nil
+	}
+	err := unpublish(false)
+	if err == nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
+		return nil
+	}
+	apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+	if !ok || apiErr.Status != http.StatusConflict || apiErr.Code != "carddav_unsaved_card_details" {
+		return err
+	}
+	var details []string
+	if pub, pubErr := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetCardDAVPublicationResp, error) {
+		return api.GetCardDAVPublicationWithResponse(cmd.Context(), &generated.GetCardDAVPublicationRequestOptions{
+			PathParams: &generated.GetCardDAVPublicationPath{PersonID: id},
+		})
+	}); pubErr == nil && pub.JSON200 != nil {
+		details = pub.JSON200.UnsavedCardDetails
+	}
+	if !cardDAVInputIsTerminal(cmd.InOrStdin()) {
+		if len(details) > 0 {
+			return fmt.Errorf(
+				"person %d has CardDAV card details msgvault does not keep in the profile: %s; export them from your address book first, or rerun with --yes to delete them",
+				id, strings.Join(details, ", "),
+			)
+		}
+		return fmt.Errorf("%s (rerun with --yes to confirm)", apiErr.Message)
+	}
+	errOut := cmd.ErrOrStderr()
+	if len(details) > 0 {
+		_, _ = fmt.Fprintf(errOut, "Unpublishing person %d deletes card details msgvault does not keep in the profile: %s.\n", id, strings.Join(details, ", "))
+		_, _ = fmt.Fprintln(errOut, "Publishing again will not restore them. Export the contact from your address book first if you want to keep them.")
+	} else {
+		_, _ = fmt.Fprintln(errOut, textutil.SanitizeTerminal(apiErr.Message))
+	}
+	_, _ = fmt.Fprint(errOut, "Delete these card details and unpublish? [y/N]: ")
+	scanner := bufio.NewScanner(cmd.InOrStdin())
+	if !scanner.Scan() {
+		if scanErr := scanner.Err(); scanErr != nil {
+			return fmt.Errorf("read confirmation: %w", scanErr)
+		}
+		_, _ = fmt.Fprintln(errOut, "Cancelled.")
+		return nil
+	}
+	if !isYesAnswer(strings.TrimSpace(strings.ToLower(scanner.Text()))) {
+		_, _ = fmt.Fprintln(errOut, "Cancelled.")
+		return nil
+	}
+	if err := unpublish(true); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Person %d CardDAV publication updated\n", id)
+	return nil
 }
 
 func init() {

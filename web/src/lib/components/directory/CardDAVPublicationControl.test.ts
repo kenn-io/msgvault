@@ -429,4 +429,107 @@ describe('CardDAVPublicationControl', () => {
     expect(pendingToggle.checked).toBe(true);
     expect(pendingToggle.disabled).toBe(true);
   });
+
+  it('warns with unsaved card details before unpublishing and keeps the card on cancel or Escape', async () => {
+    const dismissals: Array<() => Promise<void>> = [
+      async () => { await fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); },
+      async () => { await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); }
+    ];
+    for (const dismiss of dismissals) {
+      const deletes: string[] = [];
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const request = input instanceof Request ? input : new Request(input);
+        if (request.method === 'DELETE') {
+          deletes.push(request.url);
+          return Response.json(state('unpublished'));
+        }
+        return Response.json(state('published', {
+          unsaved_card_details: ['birthday', 'address', 'photo', 'note']
+        }));
+      });
+      const { unmount } = render(CardDAVPublicationControl, {
+        client: createAPIClient(fetchFn), personID: 7
+      });
+
+      const toggle = await screen.findByRole('switch', { name: 'Remove person from CardDAV' }) as HTMLInputElement;
+      toggle.focus();
+      await fireEvent.click(toggle);
+
+      const dialog = await screen.findByRole('dialog', { name: 'Unpublish contact' });
+      expect(dialog.textContent).toContain('birthday, address, photo, and note');
+      expect(dialog.textContent).toContain('Publishing again will not restore them.');
+      expect(deletes).toEqual([]);
+
+      await dismiss();
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unpublish contact' })).toBeNull());
+      expect(toggle.checked).toBe(true);
+      await waitFor(() => expect(document.activeElement).toBe(toggle));
+      expect(deletes).toEqual([]);
+      unmount();
+    }
+  });
+
+  it('unpublishes with discard_unsaved_details=true only after confirmation', async () => {
+    const deletes: string[] = [];
+    const onAnnounce = vi.fn();
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.method === 'DELETE') {
+        deletes.push(new URL(request.url).search);
+        return Response.json(state('unpublished'));
+      }
+      return Response.json(state('published', {
+        unsaved_card_details: ['birthday', 'note']
+      }));
+    });
+    render(CardDAVPublicationControl, {
+      client: createAPIClient(fetchFn), personID: 7, onAnnounce
+    });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Remove person from CardDAV' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Unpublish contact' });
+    expect(dialog.textContent).toContain('birthday and note');
+    expect(deletes).toEqual([]);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove card' }));
+
+    const updated = await screen.findByRole('switch', { name: 'Publish person to CardDAV' });
+    expect(screen.queryByRole('dialog', { name: 'Unpublish contact' })).toBeNull();
+    expect(deletes).toEqual(['?discard_unsaved_details=true']);
+    await waitFor(() => expect(document.activeElement).toBe(updated));
+    expect(onAnnounce).toHaveBeenCalledWith('Removed this person from CardDAV in Synthetic contacts.');
+  });
+
+  it('opens the unpublish confirmation dialog when a background sync added unsaved details after load', async () => {
+    let reads = 0;
+    const deletes: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.method === 'DELETE') {
+        const search = new URL(request.url).search;
+        deletes.push(search);
+        if (search !== '?discard_unsaved_details=true') {
+          return Response.json({
+            error: 'carddav_unsaved_card_details',
+            message: 'Unpublishing deletes card details that msgvault does not keep in this profile: photo, note.'
+          }, { status: 409 });
+        }
+        return Response.json(state('unpublished'));
+      }
+      reads += 1;
+      return Response.json(state('published', reads === 1 ? {} : { unsaved_card_details: ['photo', 'note'] }));
+    });
+    render(CardDAVPublicationControl, {
+      client: createAPIClient(fetchFn), personID: 7
+    });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Remove person from CardDAV' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Unpublish contact' });
+    expect(dialog.textContent).toContain('photo and note');
+    expect(deletes).toEqual(['']);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove card' }));
+    expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
+    expect(deletes).toEqual(['', '?discard_unsaved_details=true']);
+  });
 });

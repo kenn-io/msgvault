@@ -44,7 +44,7 @@ type CardDAVOperations interface {
 	PublishPerson(ctx context.Context, personID int64) error
 	PreviewPublication(ctx context.Context, personID int64) (*carddav.PublicationPreview, error)
 	PublishReviewedPerson(ctx context.Context, personID int64, approvalToken string) error
-	UnpublishPersonFromBook(ctx context.Context, personID, expectedBookID int64) error
+	UnpublishPersonWithOptions(ctx context.Context, personID int64, options carddav.UnpublishOptions) error
 	ListConflictViews(ctx context.Context) ([]carddav.ConflictListItem, error)
 	GetConflictView(ctx context.Context, conflictID int64) (*carddav.ConflictDetail, error)
 	ResolveConflictAtRevision(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice, expectedRevision *int64) error
@@ -796,6 +796,9 @@ type CardDAVPublicationResponse struct {
 	// InferenceReviewRequired reports that inferred profile facts changed since
 	// the last approved export, so publishing needs a reviewed approval token.
 	InferenceReviewRequired bool `json:"inference_review_required,omitzero"`
+	// UnsavedCardDetails lists non-empty details on the synced card that
+	// msgvault does not store in the person profile and would lose on unpublish.
+	UnsavedCardDetails []string `json:"unsaved_card_details,omitempty" nullable:"false"`
 }
 type CardDAVAddressBookIdentityResponse struct {
 	ID   int64  `json:"id" minimum:"1"`
@@ -1278,9 +1281,13 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 	op := cardDAVIDOperation(operationID, method, path, parameter, summary)
 	if operationID == "unpublishCardDAVPerson" {
 		minimum := float64(1)
-		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: apiwire.QueryParamLocation,
-			Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
-			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum}})
+		op.Parameters = append(op.Parameters,
+			&huma.Param{Name: "expected_address_book_id", In: apiwire.QueryParamLocation,
+				Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
+				Schema:      &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum}},
+			apiwire.QueryBooleanParam("discard_unsaved_details",
+				"Confirm deleting synced card details that msgvault does not store in the person profile (required when unsaved_card_details is non-empty)."),
+		)
 	}
 	op.Responses = apiwire.JSONResponsesFor[Resp](api)
 	apiwire.AddErrorResponses(api, op.Responses, errorStatuses...)
@@ -1449,6 +1456,15 @@ func (s *Server) writeCardDAVOperationError(
 		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
+	case errors.Is(err, carddav.ErrCardDAVUnsavedCardDetails):
+		detailMsg := "Unpublishing deletes card details that msgvault does not keep in this profile. Export or copy them from your address book first, or retry with discard_unsaved_details=true."
+		if unsaved, ok := errors.AsType[*carddav.UnsavedCardDetailsError](err); ok && len(unsaved.Details) > 0 {
+			detailMsg = fmt.Sprintf(
+				"Unpublishing deletes card details that msgvault does not keep in this profile: %s. Export or copy them from your address book first, or retry with discard_unsaved_details=true.",
+				strings.Join(unsaved.Details, ", "),
+			)
+		}
+		apiwire.WriteError(w, http.StatusConflict, "carddav_unsaved_card_details", detailMsg)
 	case errors.Is(err, carddavrecord.ErrPublicationChanged):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_publication_changed", "CardDAV publication changed; read it again before retrying")
 	case errors.Is(err, store.ErrCardDAVPublishPolicyNeedsWriteTarget), errors.Is(err, store.ErrCardDAVInvalidPublishPolicy):
@@ -1681,6 +1697,7 @@ func publicationResponse(view *carddav.PublicationView) CardDAVPublicationRespon
 		PersonID: view.PersonID, State: view.State, Desired: view.Desired,
 		PendingOperation: view.PendingOperation, ConflictID: view.ConflictID,
 		InferenceReviewRequired: view.InferenceReviewRequired,
+		UnsavedCardDetails:      view.UnsavedCardDetails,
 	}
 	if view.AddressBook != nil {
 		book := addressBookIdentityResponse(*view.AddressBook)
@@ -1740,8 +1757,16 @@ func (s *Server) handleCardDAVUnpublish(w http.ResponseWriter, r *http.Request) 
 		}
 		expected = value
 	}
+	discardUnsaved, _, err := apiwire.QueryBool(r, "discard_unsaved_details")
+	if err != nil {
+		apiwire.RejectBadParam(w, err)
+		return
+	}
 	s.mutatePublication(w, r, func(svc CardDAVOperations, id int64) error {
-		return svc.UnpublishPersonFromBook(r.Context(), id, expected)
+		return svc.UnpublishPersonWithOptions(r.Context(), id, carddav.UnpublishOptions{
+			ExpectedAddressBookID: expected,
+			DiscardUnsavedDetails: discardUnsaved,
+		})
 	})
 }
 func (s *Server) handleCardDAVPublicationApprove(w http.ResponseWriter, r *http.Request) {

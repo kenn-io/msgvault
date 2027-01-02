@@ -8,4 +8,8 @@ export type UnpublishCardDAVPersonParams = {
    * @minimum 1
    */
   expected_address_book_id?: number;
+  /**
+   * Confirm deleting synced card details that msgvault does not store in the person profile (required when unsaved_card_details is non-empty).
+   */
+  discard_unsaved_details?: boolean;
 };

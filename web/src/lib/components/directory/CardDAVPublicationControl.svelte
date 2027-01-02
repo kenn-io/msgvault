@@ -60,7 +60,7 @@
   }
 
   async function settle(outcome: CardDAVPublicationOutcome): Promise<void> {
-    if (outcome.kind === 'review') {
+    if (outcome.kind === 'review' || outcome.kind === 'confirm_unpublish') {
       if (controller.announcement) onAnnounce(controller.announcement);
       return;
     }
@@ -77,6 +77,18 @@
     controller.cancelReview();
     await tick();
     root?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
+  }
+
+  async function cancelUnpublishConfirm(): Promise<void> {
+    controller.cancelUnpublishConfirm();
+    await tick();
+    root?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
+  }
+
+  function formatDetailList(details: string[]): string {
+    if (details.length <= 1) return details[0] ?? '';
+    if (details.length === 2) return `${details[0]} and ${details[1]}`;
+    return `${details.slice(0, -1).join(', ')}, and ${details.at(-1)}`;
   }
 
   function workingText(action: Exclude<typeof controller.pendingAction, 'approve' | undefined>): string {
@@ -148,7 +160,7 @@
           />
         {:else if publication.state === 'published'}
           <Toggle
-            checked={controller.pendingAction !== 'unpublish'}
+            checked={controller.pendingAction !== 'unpublish' && controller.unpublishConfirm === undefined}
             ariaLabel="Remove person from CardDAV"
             disabled={!controller.canUnpublish()}
             onchange={(checked) => void togglePublication(checked)}
@@ -206,6 +218,24 @@
   </Dialog>
 {/if}
 
+{#if controller.unpublishConfirm}
+  {@const confirm = controller.unpublishConfirm}
+  <Dialog
+    title="Unpublish contact"
+    primaryLabel="Remove card"
+    primaryTone="danger"
+    primaryDisabled={controller.pendingAction !== undefined}
+    busy={controller.pendingAction === 'unpublish'}
+    onclose={() => void cancelUnpublishConfirm()}
+    onprimary={() => void controller.confirmUnpublish().then(settle)}
+  >
+    <div class="unpublish-warning">
+      <p>This card has details msgvault does not keep in the profile: {formatDetailList(confirm.details)}.</p>
+      <p>Publishing again will not restore them. Export the contact from your address book first if you want to keep them.</p>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
   .publication, .publication-content, .state-copy { display: grid; gap: var(--space-3); min-width: 0; }
   .heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
@@ -215,8 +245,8 @@
   .working { display: flex; align-items: center; gap: var(--space-2); }
   .notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--border-default); border-radius: var(--radius-md); }
   .notice--error { border-color: var(--status-error-ink); background: var(--status-error-bg); color: var(--status-error-ink); }
-  .review { display: grid; gap: var(--space-3); min-width: 0; }
-  .review p { color: var(--text-muted); font-size: var(--font-size-sm); }
+  .review, .unpublish-warning { display: grid; gap: var(--space-3); min-width: 0; }
+  .review p, .unpublish-warning p { color: var(--text-muted); font-size: var(--font-size-sm); }
   .vcard { margin: 0; padding: var(--space-3); max-height: 16rem; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
   /* A long vCard line wraps with a hanging indent, so its continuation never reads as another line. */
   .vcard span { display: block; padding-left: 2ch; text-indent: -2ch; }

@@ -1374,6 +1374,52 @@ func TestPublishPromotedPersonIncludesBoundContacts(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(recreated, "+12025550100"))
 }
 
+func TestUnpublishRefusesUnsavedCardDetailsUntilConfirmed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+	require.NoError(t, err)
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+	// Simulate phone-added details pulled by a subsequent sync.
+	fixture.etag = `"remote-phone-edit"`
+	fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"),
+		[]byte("BDAY:19850412\r\nADR;TYPE=home:;;123 Main St;Austin;TX;78701;US\r\nPHOTO;MEDIATYPE=image/jpeg:https://photos.example.test/ann.jpg\r\nNOTE:Met in Austin\r\nEND:VCARD"), 1)
+	_, err = service.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+
+	view, err := service.PublicationView(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, PublicationPublished, view.State)
+	assert.Equal(t, []string{"birthday", "address", "photo", "note"}, view.UnsavedCardDetails)
+
+	// Unpublishing without confirmation fails closed and leaves the remote card intact.
+	err = service.UnpublishPerson(ctx, person.ID)
+	var unsavedErr *UnsavedCardDetailsError
+	require.ErrorAs(t, err, &unsavedErr)
+	require.ErrorIs(t, err, ErrCardDAVUnsavedCardDetails)
+	assert.Equal(t, []string{"birthday", "address", "photo", "note"}, unsavedErr.Details)
+	assert.Equal(t, 0, fixture.deletes)
+	assert.NotEmpty(t, fixture.body)
+
+	// Confirming discards the unsaved details and removes the remote card.
+	require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{DiscardUnsavedDetails: true}))
+	assert.Equal(t, 1, fixture.deletes)
+	assert.Empty(t, fixture.body)
+
+	after, err := service.PublicationView(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, PublicationUnpublished, after.State)
+	assert.Empty(t, after.UnsavedCardDetails)
+}
+
 func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
 	const tel = "TEL:+12025550100\r\n"
 	for _, tc := range []struct {

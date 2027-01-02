@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -13,6 +14,33 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/internal/vcardmap"
 )
+
+// ErrCardDAVUnsavedCardDetails indicates that unpublishing would delete synced
+// card details that msgvault does not store in the person profile.
+var ErrCardDAVUnsavedCardDetails = errors.New("CardDAV card has details not saved in the person profile")
+
+// UnsavedCardDetailsError names the unsaved card details that unpublishing
+// would delete unless the caller explicitly confirms discarding them.
+type UnsavedCardDetailsError struct {
+	Details []string
+}
+
+func (e *UnsavedCardDetailsError) Error() string {
+	if len(e.Details) == 0 {
+		return ErrCardDAVUnsavedCardDetails.Error()
+	}
+	return fmt.Sprintf("%s: %s", ErrCardDAVUnsavedCardDetails.Error(), strings.Join(e.Details, ", "))
+}
+
+func (e *UnsavedCardDetailsError) Unwrap() error {
+	return ErrCardDAVUnsavedCardDetails
+}
+
+// UnpublishOptions configures explicit CardDAV unpublication.
+type UnpublishOptions struct {
+	ExpectedAddressBookID int64
+	DiscardUnsavedDetails bool
+}
 
 type Mutation struct {
 	// autoPublishBookID pins new automatic publications to the book just pulled.
@@ -24,6 +52,9 @@ type Mutation struct {
 	// existing publication. For an unpublished person, record an exclusion
 	// from automatic publication.
 	ExpectedAddressBookID int64
+	// DiscardUnsavedDetails confirms deleting card details not kept in the
+	// person profile when unpublishing.
+	DiscardUnsavedDetails bool
 }
 
 func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
@@ -31,13 +62,24 @@ func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
 }
 
 func (s *Service) UnpublishPerson(ctx context.Context, personID int64) error {
-	return s.UnpublishPersonFromBook(ctx, personID, 0)
+	return s.UnpublishPersonWithOptions(ctx, personID, UnpublishOptions{})
 }
 
 // UnpublishPersonFromBook unpublishes only from expectedBookID when it is
 // nonzero; zero keeps UnpublishPerson's behavior.
 func (s *Service) UnpublishPersonFromBook(ctx context.Context, personID, expectedBookID int64) error {
-	return s.mutate(ctx, Mutation{PersonID: personID, Desired: false, ExpectedAddressBookID: expectedBookID})
+	return s.UnpublishPersonWithOptions(ctx, personID, UnpublishOptions{ExpectedAddressBookID: expectedBookID})
+}
+
+// UnpublishPersonWithOptions unpublishes a person with optional target-book
+// fencing and explicit confirmation for discarding unsaved card details.
+func (s *Service) UnpublishPersonWithOptions(ctx context.Context, personID int64, options UnpublishOptions) error {
+	return s.mutate(ctx, Mutation{
+		PersonID:              personID,
+		Desired:               false,
+		ExpectedAddressBookID: options.ExpectedAddressBookID,
+		DiscardUnsavedDetails: options.DiscardUnsavedDetails,
+	})
 }
 
 // ReconcilePublications runs in person-ID order. A person's failure does not
@@ -216,7 +258,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		}
 		if existing.Desired != mutation.Desired {
 			if !mutation.Desired && existing.PendingOperation == carddavrecord.MutationCreate {
-				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID)
+				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID, mutation.DiscardUnsavedDetails)
 			}
 			return carddavrecord.ErrPublicationPending
 		}
@@ -290,6 +332,17 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	}
 	if resource != nil {
 		href = resource.Href
+	}
+	if !mutation.Desired && !mutation.DiscardUnsavedDetails && resource != nil &&
+		publicationErr == nil && existing.AddressBookID == book.ID {
+		envelope, envErr := s.store.GetVCardResourceEnvelopeContext(operationCtx, fmt.Sprintf("carddav:%d", book.ID), href)
+		if envErr == nil && envelope != nil {
+			if details := vcard.UnsavedCardDetails(envelope.ResourceEnvelope); len(details) > 0 {
+				return &UnsavedCardDetailsError{Details: details}
+			}
+		} else if envErr != nil && !errors.Is(envErr, store.ErrVCardResourceNotFound) {
+			return envErr
+		}
 	}
 	plan := store.CardDAVPublicationPlan{
 		PersonID: mutation.PersonID, Desired: mutation.Desired,

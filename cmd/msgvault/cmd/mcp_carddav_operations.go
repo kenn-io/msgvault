@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -83,6 +85,7 @@ type cardDAVArguments struct {
 	Expected               *generated.CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	ExpectedReviewRevision *int64                                 `json:"expected_review_revision,omitempty"`
 	ExpectedAddressBookID  *int64                                 `json:"expected_address_book_id,omitempty"`
+	DiscardUnsavedDetails  *bool                                  `json:"discard_unsaved_details,omitempty"`
 }
 
 func cardDAVRoleRefusal(code string) bool {
@@ -127,6 +130,8 @@ func cardDAVRefusalText(code, choice string) string {
 		return code + ": CardDAV publication review is stale; preview the publication and approve it again before retrying."
 	case "carddav_inference_review_required":
 		return code + ": Inferred profile changes need review; preview the publication and approve it with the returned token before retrying."
+	case "carddav_unsaved_card_details":
+		return code + ": Unpublishing deletes card details msgvault does not keep in this profile; read get_carddav_publication for unsaved_card_details and retry with discard_unsaved_details=true after confirmation."
 	default:
 		return ""
 	}
@@ -198,8 +203,8 @@ func (b *daemonMCPOperations) executeCardDAVOperation(ctx context.Context, name 
 		}, uncertain, 200)
 		applyCardDAVRefusalText(result, a.Choice)
 	case "unpublish_carddav_person":
-		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID}}, func(code string) bool {
-			return code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy"
+		result, err = readMCPOperationJSONWithUncertainCodes[generated.CardDAVPublicationResponse](ctx, b.client, "DELETE", "/api/v1/carddav/publications/{person_id}", &generated.UnpublishCardDAVPersonRequestOptions{PathParams: &generated.UnpublishCardDAVPersonPath{PersonID: a.PersonID}, Query: &generated.UnpublishCardDAVPersonQuery{ExpectedAddressBookID: a.ExpectedAddressBookID, DiscardUnsavedDetails: a.DiscardUnsavedDetails}}, func(code string) bool {
+			return code == "carddav_unavailable" || code == "carddav_paused_for_upgrade" || code == "server_busy" || code == "carddav_unsaved_card_details"
 		}, cardDAVUncertainRefusals(), 200)
 		applyCardDAVRefusalText(result, "")
 	}
@@ -217,6 +222,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 	bookID := a.BookID
 	var current any
 	var reviewRevision, publicationBook int64
+	var unsavedDetails []string
 	switch name {
 	case "resolve_carddav_conflict":
 		r, _, e := b.executeCardDAVOperation(ctx, "get_carddav_conflict", map[string]any{"conflict_id": a.ConflictID})
@@ -237,7 +243,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 		if !ok || v.AddressBook == nil {
 			return "", true, &mcpserver.OperationRefusalError{Code: operationContextUnavailable}
 		}
-		bookID, current, publicationBook = v.AddressBook.ID, v, v.AddressBook.ID
+		bookID, current, publicationBook, unsavedDetails = v.AddressBook.ID, v, v.AddressBook.ID, v.UnsavedCardDetails
 	}
 	r, _, e := b.executeCardDAVOperation(ctx, "list_carddav_books", nil)
 	if e != nil || r == nil || r.IsError {
@@ -274,7 +280,11 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 			if a.Choice == "keep_remote" {
 				resolveEffect = "resolve the conflict by keeping the remote version; this can change the local person"
 			}
-			effect := map[string]string{"update_carddav_book_roles": "replace all three address book roles; setting the write target releases the previous target; removing subscription or lookup can demote or remove local CardDAV resource mappings; removing subscription can delete untouched imported local people", "resolve_carddav_conflict": resolveEffect, "unpublish_carddav_person": "unpublish the person; this can remove a remote contact while retaining the local person"}[name]
+			unpublishEffect := "unpublish the person; this can remove a remote contact while retaining the local person"
+			if len(unsavedDetails) > 0 {
+				unpublishEffect = fmt.Sprintf("unpublish the person; this removes the remote contact and permanently deletes card details msgvault does not keep in the profile (%s) while retaining the local person", strings.Join(unsavedDetails, ", "))
+			}
+			effect := map[string]string{"update_carddav_book_roles": "replace all three address book roles; setting the write target releases the previous target; removing subscription or lookup can demote or remove local CardDAV resource mappings; removing subscription can delete untouched imported local people", "resolve_carddav_conflict": resolveEffect, "unpublish_carddav_person": unpublishEffect}[name]
 			data, e := json.Marshal(struct {
 				Operation     string         `json:"operation"`
 				Connection    string         `json:"connection"`

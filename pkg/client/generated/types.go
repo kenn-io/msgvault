@@ -2244,6 +2244,7 @@ type CardDAVPublicationResponse struct {
 	PendingOperation        *CardDAVPublicationResponsePendingOperation `json:"pending_operation,omitempty"`
 	PersonID                int64                                       `json:"person_id" validate:"gte=1"`
 	State                   CardDAVPublicationResponseState             `json:"state" validate:"required"`
+	UnsavedCardDetails      []string                                    `json:"unsaved_card_details,omitempty"`
 }
 
 func (c CardDAVPublicationResponse) Validate() error {

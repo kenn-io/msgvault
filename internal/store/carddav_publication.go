@@ -45,6 +45,7 @@ type CardDAVPublicationStateSource struct {
 	ConflictID              int64
 	ProspectiveBookID       int64
 	ProspectiveName         string
+	UnsavedCardDetails      []string
 }
 
 type CardDAVCanonicalMutation struct {
@@ -452,6 +453,26 @@ func (s *Store) GetCardDAVPublicationStateSourceContext(
 				current.AddressBookID, publicationHref).Scan(&current.ConflictID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("get CardDAV publication conflict: %w", err)
+			}
+			if current.Desired {
+				envelopeHref := publicationHref
+				var resourceHref string
+				resErr := tx.QueryRowContext(ctx, `SELECT href FROM carddav_resources
+					WHERE address_book_id = ? AND person_id = ?`,
+					current.AddressBookID, personID).Scan(&resourceHref)
+				if resErr == nil && resourceHref != "" {
+					envelopeHref = resourceHref
+				} else if resErr != nil && !errors.Is(resErr, sql.ErrNoRows) {
+					return fmt.Errorf("get CardDAV publication resource href: %w", resErr)
+				}
+				if envelopeHref != "" {
+					envelope, envErr := s.findVCardResourceEnvelopeTx(ctx, tx, fmt.Sprintf("carddav:%d", current.AddressBookID), envelopeHref)
+					if envErr == nil && envelope != nil {
+						current.UnsavedCardDetails = vcard.UnsavedCardDetails(envelope.ResourceEnvelope)
+					} else if envErr != nil && !errors.Is(envErr, ErrVCardResourceNotFound) {
+						return fmt.Errorf("get CardDAV publication envelope: %w", envErr)
+					}
+				}
 			}
 			source = current
 			return s.loadCardDAVPublicationReviewRequiredTx(ctx, tx, current)
