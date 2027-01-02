@@ -479,6 +479,17 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			version:    personenrichment.EmailNormalizationV1,
 			normalized: "o'connor@example.test",
 		},
+		{
+			name: "slash-joined embedded emails in display name",
+			identity: personenrichment.Identity{
+				Name:           "Alex first@example.test/opted-out@example.test",
+				CurrentCompany: "Example Labs",
+				Email:          "primary@example.test",
+			},
+			class:      personenrichment.SuppressionEmail,
+			version:    personenrichment.EmailNormalizationV1,
+			normalized: "opted-out@example.test",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := []string{}

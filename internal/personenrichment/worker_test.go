@@ -3898,7 +3898,7 @@ func TestWorkerPreUpgradePendingPollGlobalOptOut(t *testing.T) {
 		// Simulate a pre-upgrade pending attempt that only bound provider-scoped
 		// identifiers and has no global ("all") rows in person_enrichment_attempt_identifiers.
 		delRes, err := f.store.DB().ExecContext(t.Context(),
-			`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			f.store.Rebind(`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`),
 			personenrichment.GlobalSuppressionNamespace)
 		requirements.NoError(err)
 		deletedRows, err := delRes.RowsAffected()
@@ -3989,7 +3989,7 @@ func TestWorkerPreUpgradePendingPollGlobalOptOut(t *testing.T) {
 
 		// Simulate a pre-upgrade pending attempt lacking global ("all") rows.
 		delRes, err := f.store.DB().ExecContext(t.Context(),
-			`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			f.store.Rebind(`DELETE FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`),
 			personenrichment.GlobalSuppressionNamespace)
 		requirements.NoError(err)
 		deletedRows, err := delRes.RowsAffected()
@@ -4017,7 +4017,7 @@ func TestWorkerPreUpgradePendingPollGlobalOptOut(t *testing.T) {
 
 		var boundGlobalRows int64
 		requirements.NoError(f.store.DB().QueryRowContext(t.Context(),
-			`SELECT COUNT(*) FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`,
+			f.store.Rebind(`SELECT COUNT(*) FROM person_enrichment_attempt_identifiers WHERE provider_namespace = ?`),
 			personenrichment.GlobalSuppressionNamespace).Scan(&boundGlobalRows))
 		checks.Positive(boundGlobalRows, "AuthorizeAttemptPoll must persist global suppression identifiers onto pre-upgrade pending attempts")
 

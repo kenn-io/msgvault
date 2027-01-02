@@ -237,7 +237,7 @@ func ExtractEmbeddedEmails(raw string) []string {
 		add(addr.Address)
 	}
 	for token := range strings.FieldsFuncSeq(normalized, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(`<>()[]{},;:"`, r)
+		return unicode.IsSpace(r) || strings.ContainsRune("<>()[]{},;:\"/|\\\u2013\u2014", r)
 	}) {
 		token = strings.Trim(token, ".,;:!?'")
 		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {

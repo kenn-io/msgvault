@@ -624,6 +624,8 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex alex@example.test.",
 		"Alex alex\uff20example.test",
 		"Alex o'connor@example.test",
+		"Alex a@example.test/b@example.test",
+		"a@example.test|b@example.test",
 		"Alex 202-555-0100 — 202-555-0101",
 		"Alex 202-555-0100—202-555-0101",
 		"Alex 202—555—0100—202—555—0101",
@@ -731,8 +733,14 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		assert.Equal(t, "alex@example.com", request.Identity.Name)
 	})
 
-	t.Run("extracts apostrophe email intact", func(t *testing.T) {
+	t.Run("extracts apostrophe and slash-separated emails intact", func(t *testing.T) {
 		assert.Equal(t, []string{"o'connor@example.test"},
 			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/b@example.test"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("a@example.test|b@example.test"))
+		assert.Equal(t, []string{"a@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/work"))
 	})
 }
