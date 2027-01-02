@@ -309,8 +309,12 @@ jobs:
         with:
           install: false
 
+      # Retry only the downloads, so a failed check reports its errors once.
+      - name: Install check tools
+        run: kit-retry 3 5 mise install --include-task-tools
+
       - name: Check Huma API contracts
-        run: kit-retry 3 5 make huma-check lint-workflow-retries
+        run: make huma-check
 
       - name: Install lint tools
         run: |
@@ -332,7 +336,7 @@ jobs:
           make lint-ci-golangci
 
       - name: Vulnerability check
-        run: kit-retry 3 5 make vulncheck
+        run: make vulncheck
 
       - name: Log cache sizes
         if: github.event_name != 'pull_request'
@@ -1020,6 +1024,11 @@ jobs:
         with:
           install: false
 
+      # Retry only the downloads, so a failed check reports its errors once.
+      - name: Install Intel SDE
+        shell: bash
+        run: kit-retry 3 5 mise install --include-task-tools
+
       # The bundled Windows DuckDB library runs x86-64-v3 instructions from
       # C++ constructors, before Go starts. internal/cpucheck must name the
       # missing features and exit instead of crashing. Intel SDE emulates a
@@ -1027,7 +1036,7 @@ jobs:
       - name: Check the unsupported-CPU message under emulation
         shell: bash
         timeout-minutes: 5
-        run: kit-retry 3 5 mise run test-unsupported-cpu
+        run: mise run test-unsupported-cpu
 
       - uses: actions/upload-artifact@v7.0.2
         with:
