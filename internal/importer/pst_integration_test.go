@@ -1539,9 +1539,8 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 	}
 }
 
-// TestImportPst_32BitPST verifies that a 32-bit format PST is handled
-// gracefully. go-pst may fail to read sub-folder metadata in 32-bit files;
-// the importer skips those branches and completes without error.
+// TestImportPst_32BitPST verifies that a 32-bit ANSI PST (Outlook 97-2002)
+// traverses subfolders cleanly without unreadable-folder errors.
 func TestImportPst_32BitPST(t *testing.T) {
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "32-bit.pst")
@@ -1551,13 +1550,11 @@ func TestImportPst_32BitPST(t *testing.T) {
 		NoResume:   true,
 	})
 	require.NoError(t, err, "ImportPst")
-	// 32-bit.pst has no readable email messages, and go-pst can't read either subfolder entry.
-	assert.Equal(t, int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(t, summary.HardErrors, "HardErrors")
-	assert.Equal(t, []string{
-		"32-bit.pst › ROOT_FOLDER › subfolder 1: couldn't read the folder",
-		"32-bit.pst › ROOT_FOLDER › subfolder 2: couldn't read the folder",
-	}, summary.NotImported)
+	assert.Zero(t, summary.Errors, "Errors")
+	assert.Empty(t, summary.NotImported, "32-bit ANSI subfolders must not be reported as unreadable")
+	assert.Equal(t, 1, summary.FoldersImported, "Calendar folder with 1 appointment must be visited")
+	assert.Equal(t, int64(0), summary.MessagesProcessed, "Calendar appointment in 32-bit.pst is skipped as non-email")
 }
 
 // A cancel that lands after an existing message's header repair commits
@@ -2513,4 +2510,74 @@ func TestImportPst_FailedExistenceCheckKeepsThreads(t *testing.T) {
 	var conversations int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
 	require.Equal(1, conversations)
+}
+
+func TestImportPst_EmbeddedEmailDeduplicatesAcrossExports(t *testing.T) {
+	keepPstEmails(t, pstDraft)
+	assert := assert.New(t)
+	require := require.New(t)
+	st := openIntegrationStore(t)
+
+	// Simulate an embedded email attachment built fresh on each export via BuildRFC5322,
+	// containing both text+HTML and a nested attachment.
+	prevRead := readPstAttachments
+	t.Cleanup(func() { readPstAttachments = prevRead })
+	readPstAttachments = func(*pstlib.Message, int64) ([]pstreader.AttachmentEntry, error) {
+		raw, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{
+			Subject:     "Nested Report",
+			SenderName:  "Alice",
+			SenderEmail: "alice@example.com",
+			MessageID:   "<nested-report@example.com>",
+			BodyText:    "Plain report text.",
+			BodyHTML:    "<p>HTML report text.</p>",
+		}, []pstreader.AttachmentEntry{{
+			Filename: "numbers.csv",
+			MIMEType: "text/csv",
+			Content:  []byte("a,b\n1,2\n"),
+		}})
+		if err != nil {
+			return nil, err
+		}
+		return []pstreader.AttachmentEntry{{
+			Filename: "Nested Report.eml",
+			MIMEType: "message/rfc822",
+			Content:  raw,
+			Size:     int32(len(raw)), // #nosec G115 -- Small test payload.
+		}}, nil
+	}
+
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	export2 := filepath.Join(t.TempDir(), "support-copy.pst")
+	data, err := os.ReadFile(pstPath)
+	require.NoError(err)
+	require.NoError(os.WriteFile(export2, data, 0600))
+
+	opts := PstImportOptions{
+		Identifier:     "owner@example.com",
+		AttachmentsDir: t.TempDir(),
+		NoResume:       true,
+	}
+	first, err := ImportPst(t.Context(), st, pstPath, opts)
+	require.NoError(err)
+	require.Equal(int64(1), first.MessagesAdded)
+
+	second, err := ImportPst(t.Context(), st, export2, opts)
+	require.NoError(err)
+	assert.Zero(second.MessagesAdded, "matching export with embedded email attachment must deduplicate")
+	assert.Equal(int64(1), second.MessagesSkipped)
+
+	var msgCount, attCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&msgCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&attCount))
+	assert.Equal(1, msgCount)
+	assert.Equal(1, attCount)
+}
+
+func TestPstAttachmentFailure_MixedEmbeddedReadAndLimit(t *testing.T) {
+	mixedErr := errors.Join(
+		errors.New("embedded message attachment 0: read attachment 0 (\"chart.ole\"): unsupported embedded OLE object"),
+		pstreader.ErrAttachmentsOverLimit,
+	)
+	assert.Equal(t, "pst_attachments_mixed", pstAttachmentFailure(mixedErr))
+	assert.Equal(t, "pst_attachments_too_large", pstAttachmentFailure(errors.Join(pstreader.ErrAttachmentsOverLimit)))
 }

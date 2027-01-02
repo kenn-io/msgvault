@@ -815,7 +815,7 @@ func importPstWithBatchSize(
 			labelID = lid
 		}
 
-		msgIter, err := folder.GetMessageIterator()
+		msgIter, err := pstreader.NewMessageIterator(folder)
 		if err != nil {
 			omit(pstFolderItemID(folderPrefix, entry, ""), "pst_folder_unreadable", folderWhere(entry.Path))
 			log.Warn("get message iterator failed", "path", entry.Path, "error", err)

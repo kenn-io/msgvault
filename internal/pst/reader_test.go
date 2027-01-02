@@ -11,6 +11,7 @@ import (
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	pstreader "go.kenn.io/msgvault/internal/pst"
 )
 
@@ -26,11 +27,47 @@ func bit32PST(t *testing.T) string {
 	return filepath.Join(testdataDir, "32-bit.pst")
 }
 
-// TestOpen_32BitPST verifies that a 32-bit PST file opens without error.
+// TestOpen_32BitPST verifies that a 32-bit ANSI PST file opens, walks all
+// folders without skipping String8 subfolder names, and iterates items cleanly.
 func TestOpen_32BitPST(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
 	f, err := pstreader.Open(bit32PST(t))
-	require.NoError(t, err, "Open")
+	require.NoError(err, "Open")
 	defer func() { _ = f.Close() }()
+
+	var folders []string
+	var skipped int
+	var nonEmails int
+	err = f.WalkFoldersReportingSkips(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+		folders = append(folders, entry.Path)
+		iter, iterErr := pstreader.NewMessageIterator(folder)
+		if errors.Is(iterErr, pstlib.ErrMessagesNotFound) {
+			return nil
+		}
+		require.NoError(iterErr, "NewMessageIterator(%s)", entry.Path)
+		for iter.Next() {
+			_, extErr := pstreader.ExtractMessage(iter.Value(), entry.Path, 0)
+			if errors.Is(extErr, pstreader.ErrNotEmail) {
+				nonEmails++
+				continue
+			}
+			require.NoError(extErr)
+		}
+		return iter.Err()
+	}, func(_ pstreader.FolderEntry, _ int, _ error) {
+		skipped++
+	})
+	require.NoError(err, "WalkFoldersReportingSkips")
+	assert.Zero(skipped, "32-bit ANSI subfolders must not be skipped")
+	assert.Equal([]string{
+		"ROOT_FOLDER",
+		"ROOT_FOLDER/Top of Personal Folders",
+		"ROOT_FOLDER/Top of Personal Folders/Deleted Items",
+		"ROOT_FOLDER/Top of Personal Folders/Calendar",
+		"ROOT_FOLDER/Search Root",
+	}, folders)
+	assert.Equal(1, nonEmails, "Calendar appointment in 32-bit.pst must be classified as non-email")
 }
 
 // TestWalkFolders_SkipsSearchFolders_SupportPST verifies that real search
@@ -299,4 +336,59 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestBuildRFC5322_EmbeddedMessageRoundTrip(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	inner, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{
+		Subject:     "Original Notice",
+		SenderName:  "Alice",
+		SenderEmail: "alice@example.com",
+		DisplayTo:   "Bob <bob@example.com>",
+		MessageID:   "<inner@example.com>",
+		BodyText:    "Attached email body.\n",
+	}, []pstreader.AttachmentEntry{{
+		Filename: "notes.txt",
+		MIMEType: "text/plain",
+		Content:  []byte("inner attachment bytes"),
+	}})
+	require.NoError(err)
+
+	outer, err := pstreader.BuildRFC5322(&pstreader.MessageEntry{
+		Subject:     "Fwd: Original Notice",
+		SenderName:  "Bob",
+		SenderEmail: "bob@example.com",
+		DisplayTo:   "Carol <carol@example.com>",
+		MessageID:   "<outer@example.com>",
+		BodyText:    "See attached email.\n",
+	}, []pstreader.AttachmentEntry{{
+		Filename: "Original Notice.eml",
+		MIMEType: "message/rfc822",
+		Size:     int32(len(inner)),
+		Content:  inner,
+	}})
+	require.NoError(err)
+
+	parsed, err := mime.Parse(outer)
+	require.NoError(err)
+	assert.Equal("Fwd: Original Notice", parsed.Subject)
+	assert.Contains(parsed.BodyText, "See attached email.")
+	require.Len(parsed.Attachments, 1)
+	assert.Equal("Original Notice.eml", parsed.Attachments[0].Filename)
+	assert.Equal("message/rfc822", parsed.Attachments[0].ContentType)
+
+	// Re-parse the attached .eml to prove full round-trip fidelity including its nested attachment.
+	innerParsed, err := mime.Parse(parsed.Attachments[0].Content)
+	require.NoError(err)
+	assert.Equal("Original Notice", innerParsed.Subject)
+	assert.Equal("<inner@example.com>", innerParsed.MessageID)
+	assert.Contains(innerParsed.BodyText, "Attached email body.")
+	require.Len(innerParsed.Attachments, 1)
+	assert.Equal("notes.txt", innerParsed.Attachments[0].Filename)
+	assert.Equal([]byte("inner attachment bytes"), innerParsed.Attachments[0].Content)
+
+	linkage := mime.ExtractEmailLinkage(outer)
+	assert.Equal([]string{"inner@example.com"}, linkage.AttachedOriginals)
 }
