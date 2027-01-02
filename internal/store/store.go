@@ -90,6 +90,11 @@ type Store struct {
 	conversationPolicyLockPath string
 
 	planner sqliteplanner.Pool
+	// ingestPlannerMu serializes mid-import SQLite planner refreshes.
+	ingestPlannerMu          sync.Mutex
+	ingestMessagesPending    atomic.Int64
+	ingestPlannerNextCheck   atomic.Int64
+	ingestStatsReloadPending atomic.Bool
 	// syncOptimizeMu guards lastSyncOptimize, which throttles the planner
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
@@ -98,10 +103,13 @@ type Store struct {
 	// oversized-WAL truncation so a long-lived reader does not stall every sync.
 	walTruncateMu          sync.Mutex
 	lastWALTruncateAttempt time.Time
-	// syncOptimizeNow, walTruncateNow, walTruncateThreshold, and
-	// checkpointRetryBackoff are test seams, nil/zero in production.
+	// syncOptimizeNow, walTruncateNow, walTruncateThreshold,
+	// checkpointRetryBackoff, ingestPlannerMinGrowth, and ingestPlannerHook
+	// are test seams, nil/zero in production.
 	syncOptimizeNow        func() time.Time
 	syncOptimizeHook       func()
+	ingestPlannerMinGrowth int64
+	ingestPlannerHook      func()
 	walTruncateNow         func() time.Time
 	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
@@ -741,10 +749,146 @@ func (s *Store) optimizeSQLite(ctx context.Context) error {
 // optimizeSQLiteWithin is optimizeSQLite with a caller-chosen budget covering
 // the pool reservation and sampled refresh. Full message analysis has its own budget.
 func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration, full bool) error {
-	if s.IsPostgreSQL() || s.readOnly {
+	root := s.withoutSyncScope()
+	if root.IsPostgreSQL() || root.readOnly {
 		return nil
 	}
-	return s.planner.Optimize(ctx, s.db.DB, timeout, full)
+	err := root.planner.Optimize(ctx, root.db.DB, timeout, full)
+	if err == nil {
+		root.ingestMessagesPending.Store(0)
+		root.ingestPlannerNextCheck.Store(0)
+		root.ingestStatsReloadPending.Store(false)
+	}
+	return err
+}
+
+const (
+	// defaultIngestPlannerMinGrowth is the minimum number of newly inserted
+	// messages before ingest checks whether SQLite planner statistics are stale.
+	defaultIngestPlannerMinGrowth int64 = 500
+	// ingestPlannerGrowthMultiplier triggers a sampled refresh once new
+	// messages since the last refresh reach 3x the analyzed row count (4x total).
+	ingestPlannerGrowthMultiplier int64 = 3
+)
+
+func (s *Store) ingestMinGrowth() int64 {
+	if s.ingestPlannerMinGrowth > 0 {
+		return s.ingestPlannerMinGrowth
+	}
+	return defaultIngestPlannerMinGrowth
+}
+
+// recordSQLiteIngestMessages tracks newly inserted SQLite messages and runs a
+// bounded sampled ANALYZE when the archive grows several times past its stored
+// sqlite_stat1 row count, keeping concurrent searches fast during large imports.
+func (s *Store) recordSQLiteIngestMessages(ctx context.Context, count int) {
+	if count <= 0 {
+		return
+	}
+	root := s.withoutSyncScope()
+	if root.IsPostgreSQL() || root.readOnly {
+		return
+	}
+	pending := root.ingestMessagesPending.Add(int64(count))
+	threshold := root.ingestPlannerNextCheck.Load()
+	if threshold <= 0 {
+		threshold = root.ingestMinGrowth()
+	}
+	if pending < threshold {
+		return
+	}
+	root.maybeRefreshSQLitePlannerDuringIngest(ctx)
+}
+
+func (s *Store) maybeRefreshSQLitePlannerDuringIngest(ctx context.Context) {
+	if !s.ingestPlannerMu.TryLock() {
+		return
+	}
+	defer s.ingestPlannerMu.Unlock()
+
+	minGrowth := s.ingestMinGrowth()
+	pending := s.ingestMessagesPending.Load()
+	threshold := s.ingestPlannerNextCheck.Load()
+	if threshold <= 0 {
+		threshold = minGrowth
+	}
+	if pending < threshold {
+		return
+	}
+
+	if s.ingestStatsReloadPending.Load() {
+		skipped, reloadErr := s.planner.Reload(ctx, s.db.DB, sqliteplanner.Timeout)
+		if reloadErr != nil {
+			sqliteplanner.LogError("ingest reload", reloadErr)
+			s.ingestPlannerNextCheck.Store(pending + minGrowth)
+			return
+		}
+		if skipped {
+			s.ingestPlannerNextCheck.Store(pending + minGrowth)
+			return
+		}
+		s.ingestStatsReloadPending.Store(false)
+	}
+
+	statRows, _, err := s.sqliteMessagesStatRows(ctx)
+	if err != nil {
+		sqliteplanner.LogError("ingest refresh", err)
+		s.ingestPlannerNextCheck.Store(pending + minGrowth)
+		return
+	}
+	needed := max(minGrowth, statRows*ingestPlannerGrowthMultiplier)
+	if pending < needed {
+		s.ingestPlannerNextCheck.Store(needed)
+		return
+	}
+
+	if s.ingestPlannerHook != nil {
+		s.ingestPlannerHook()
+	}
+	committed, refreshErr := s.planner.RefreshSampled(ctx, s.db.DB, sqliteplanner.Timeout)
+	if !committed {
+		if refreshErr != nil {
+			sqliteplanner.LogError("ingest refresh", refreshErr)
+		}
+		s.ingestPlannerNextCheck.Store(pending + minGrowth)
+		return
+	}
+	s.ingestMessagesPending.Store(0)
+	s.ingestPlannerNextCheck.Store(0)
+	if refreshErr != nil {
+		// Statistics committed to disk, but a busy connection could not be
+		// reloaded yet. Retry a lightweight reload on a later batch.
+		s.ingestStatsReloadPending.Store(true)
+		sqliteplanner.LogError("ingest refresh", refreshErr)
+		return
+	}
+	s.ingestStatsReloadPending.Store(false)
+}
+
+// sqliteMessagesStatRows returns the row count SQLite's planner currently
+// records for the messages table in sqlite_stat1. Using MAX across all indexes
+// on messages ignores partial indexes whose subset count is smaller than the
+// table's total row count.
+func (s *Store) sqliteMessagesStatRows(ctx context.Context) (rows int64, present bool, err error) {
+	var hasStat1 bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sqlite_stat1')`,
+	).Scan(&hasStat1); err != nil {
+		return 0, false, err
+	}
+	if !hasStat1 {
+		return 0, false, nil
+	}
+	var maxRows sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(CAST(stat AS INTEGER)) FROM sqlite_stat1 WHERE tbl = 'messages' AND stat IS NOT NULL`,
+	).Scan(&maxRows); err != nil {
+		return 0, false, err
+	}
+	if !maxRows.Valid {
+		return 0, false, nil
+	}
+	return maxRows.Int64, true, nil
 }
 
 // ReloadSQLitePlannerStatistics loads committed statistics on every serving connection.

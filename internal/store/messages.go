@@ -1969,7 +1969,9 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		return 0, false, err
 	}
 	var id int64
+	var insertedCount int
 	err := s.withAttributionPolicyRetryTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
+		insertedCount = 0
 		if s.dialect.DriverName() != postgresDriverName {
 			// Reserve the writer before upsertMessageWith reads prior journal state.
 			if _, err := tx.ExecContext(ctx, `UPDATE embedding_change_clock SET sequence = sequence WHERE singleton = 1`); err != nil {
@@ -1994,10 +1996,16 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		}
 		if (!inserted && (IsEmailMessageType(priorType) || priorType == messageTypeCalendarEvent)) ||
 			IsEmailMessageType(msg.MessageType) || msg.MessageType == messageTypeCalendarEvent {
-			return s.refreshAccountAttributionAfterWriteTx(ctx, tx, id, deliveryInput{})
+			if err := s.refreshAccountAttributionAfterWriteTx(ctx, tx, id, deliveryInput{}); err != nil {
+				return err
+			}
 		}
+		insertedCount = tx.insertedMessages
 		return nil
 	})
+	if err == nil && insertedCount > 0 {
+		s.recordSQLiteIngestMessages(ctx, insertedCount)
+	}
 	return id, inserted, err
 }
 
@@ -2139,6 +2147,7 @@ func (s *Store) upsertMessageWith(ctx context.Context, tx *loggedTx, msg *Messag
 		}
 	}
 	if !prior.found {
+		tx.insertedMessages++
 		if err := markConversationPolicyActivitySinceWith(q, msg.ConversationID, id); err != nil {
 			return 0, false, "", err
 		}
@@ -3027,9 +3036,11 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 	if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 		txCtx = withPGManualTxContext(ctx)
 	}
+	var insertedCount int
 	err := s.withAttributionPolicyRetryTxContext(txCtx, lock, func(tx *loggedTx) error {
 		clear(ids)
 		clear(calendarRaws)
+		insertedCount = 0
 		if s.IsPostgreSQL() && canBatchPersistMessagesPG(batch) {
 			batchIDs, handled, err := s.persistMessagesBatchPG(ctx, tx, batch)
 			if err != nil {
@@ -3049,6 +3060,7 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 			}
 			ids[i], calendarRaws[i] = id, emailCalendarRaw(data)
 		}
+		insertedCount = tx.insertedMessages
 		return nil
 	})
 	if err != nil {
@@ -3058,6 +3070,9 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 		if raw != nil {
 			s.deriveEmailCalendarAfterCommit(ctx, ids[i], raw)
 		}
+	}
+	if insertedCount > 0 {
+		s.recordSQLiteIngestMessages(ctx, insertedCount)
 	}
 	return ids, nil
 }
@@ -3223,15 +3238,26 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 		calendarRaw = emailCalendarRaw(data)
 		return nil
 	}
+	var insertedCount int
 	err := s.withAttributionPolicyRetryTxContext(ctx, lock, func(tx *loggedTx) error {
+		insertedCount = 0
 		var err error
 		messageID, err = s.persistMessageWithParticipantsTx(
 			ctx, tx, beforeParticipants, participants, build, prepare, wrappedAfterPersist,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		insertedCount = tx.insertedMessages
+		return nil
 	})
-	if err == nil && calendarRaw != nil {
-		s.deriveEmailCalendarAfterCommit(ctx, messageID, calendarRaw)
+	if err == nil {
+		if calendarRaw != nil {
+			s.deriveEmailCalendarAfterCommit(ctx, messageID, calendarRaw)
+		}
+		if insertedCount > 0 {
+			s.recordSQLiteIngestMessages(ctx, insertedCount)
+		}
 	}
 	return messageID, err
 }

@@ -198,6 +198,10 @@ type loggedTx struct {
 	// conversationPolicyExclusive is set when this transaction holds the
 	// exclusive conversation policy fence and exclusive identity lock.
 	conversationPolicyExclusive bool
+	// insertedMessages counts newly inserted message rows within this
+	// transaction so post-commit ingest maintenance can refresh SQLite
+	// planner statistics once the table grows substantially.
+	insertedMessages int
 }
 
 // callerTransaction never opens a connection or changes transaction ownership.
