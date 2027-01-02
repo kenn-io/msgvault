@@ -21,7 +21,7 @@ const localizedCodeCues = `bestätigungscode|sicherheitscode|code de vérificati
 
 // Alternatives share leading literals; regexp scans every first literal at each byte.
 const englishCodeCues = `\b(?:(c(?:ode|onfirmation pin)|p(?:asscode|in is)|o(?:tp|ne[- ]time (?:password|pin))|2fa|temporary password|verification (?:password|number|pin)|(?:security|login|sign[ -]in|authentication) (?:password|pin)|your pin)\b|pin:)`
-const englishQualifiedCodeCues = `\b(?:(?:verification|security|login|sign[ -]in|confirmation|authentication|one[- ]time) (?:code|pin|password|number)|temporary password|passcode|otp|2fa)\b`
+const englishQualifiedCodeCues = `\b(?:(?:verification|security|login|sign[ -]in|confirmation|authentication|one[- ]time) (?:code|pin|password|number)|steam guard code|temporary password|passcode|otp|2fa)\b`
 
 type Content struct {
 	Subject, Snippet, Title, Text, HTML string
@@ -36,14 +36,14 @@ var (
 	linkCue                 = regexp.MustCompile(`(?i)\b(sign[ -]in|log in|login link|magic link|reset (your )?password|password reset|verif(y|ication)( your email| link)|confirm (your )?(email|account|subscription)|activate your account)\b`)
 	qualifiedCodeCue        = regexp.MustCompile(`(?i)` + localizedCodeCues + `|` + englishQualifiedCodeCues)
 	englishQualifiedCodeCue = regexp.MustCompile(`(?i)` + englishQualifiedCodeCues)
-	credentialCodeCue       = regexp.MustCompile(`(?i)\b(?:(?:verification|security|login|sign[ -]in|authentication|one[- ]time) (?:code|pin|password)|temporary password|otp|passcode|2fa)\b`)
+	credentialCodeCue       = regexp.MustCompile(`(?i)\b(?:(?:verification|security|login|sign[ -]in|authentication|one[- ]time) (?:code|pin|password)|steam guard code|temporary password|otp|passcode|2fa)\b`)
 	ordinaryCodePrefix      = regexp.MustCompile(`(?i)\b(?:promo|coupon|discount|voucher|referral|gift|zip|postal|area|tracking|order|invoice|product|project)\s+$`)
 
 	compactCode = strings.NewReplacer("-", "", " ", "", "\u00a0", "", "\u202f", "", "\u2009", "", "\n", "")
 	codeToken   = regexp.MustCompile(`[0-9]+(?:[ \x{00a0}\x{202f}\x{2009}][0-9]+)+|[0-9](?:\n+[0-9]){3,}|[A-Za-z]*[0-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|[A-Z0-9]+(?:-[A-Z0-9]+)*`)
 	codeGap     = regexp.MustCompile(`(?i)^[\s\x{00a0}]*(?:(?:is|est|ist|es|è|lautet|war|was|:|：|は|是|为|-|your|the|verification|security|to verify|this|below|[#*_\x60"'“”‘’\[\](){}<>])[\s\x{00a0}]*)*$`)
-	introGap    = regexp.MustCompile(`(?i)^[\s\x{00a0}]*(?:\([^()\n]{0,30}\)[\s\x{00a0}]*)?(?:\pL[\pL'’-]*[\s\x{00a0}]*(?:\([^()\n]{0,30}\)[\s\x{00a0}]*)?){0,6}(?:is[\s\x{00a0}]*:?|:|=)[\s\x{00a0}]*$`)
-	reverseGap  = regexp.MustCompile(`(?i)^\s+(?:is|as) (?:your |the )?(?:[a-z]+ ){0,3}$`)
+	introGap    = regexp.MustCompile(`(?i)^[\s\x{00a0}]*(?:\([^()\n]{0,30}\)[\s\x{00a0}]*)?(?:\pL[\pL0-9_'’-]*[\s\x{00a0}]*(?:\([^()\n]{0,30}\)[\s\x{00a0}]*)?){0,8}(?:is[\s\x{00a0}]*:?|:|=)[\s\x{00a0}]*$`)
+	reverseGap  = regexp.MustCompile(`(?i)^\s+(?:is|as) (?:your |the )?(?:[a-z]+(?:-[a-z]+)* ){0,3}$`)
 	signInAfter = regexp.MustCompile(`(?i)^\s+(?:to (?:sign[ -]in|log in|verify your (?:account|identity|email|login))|(?:on the [a-z]+ app )?to confirm it's you)\b`)
 	useBefore   = regexp.MustCompile(`(?i)\b(?:use|enter|type)\s+$`)
 	link        = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
@@ -54,10 +54,11 @@ var (
 // message so callers can mask individual fields without retaining message
 // bodies.
 type FieldChecker struct {
-	failClosed  bool
-	codes       map[string]bool
-	trailingCue bool
-	linkContext bool
+	failClosed            bool
+	codes                 map[string]bool
+	trailingCue           bool
+	trailingCredentialCue bool
+	linkContext           bool
 }
 
 // Is fails closed for oversized fields. Cue distance is at most 60 runes.
@@ -76,9 +77,10 @@ func Analyze(c Content) FieldChecker {
 // Merge combines two checkers so a field is withheld if either checker withholds it.
 func (f FieldChecker) Merge(other FieldChecker) FieldChecker {
 	out := FieldChecker{
-		failClosed:  f.failClosed || other.failClosed,
-		trailingCue: f.trailingCue || other.trailingCue,
-		linkContext: f.linkContext || other.linkContext,
+		failClosed:            f.failClosed || other.failClosed,
+		trailingCue:           f.trailingCue || other.trailingCue,
+		trailingCredentialCue: f.trailingCredentialCue || other.trailingCredentialCue,
+		linkContext:           f.linkContext || other.linkContext,
 	}
 	if len(f.codes) > 0 || len(other.codes) > 0 {
 		out.codes = make(map[string]bool, len(f.codes)+len(other.codes))
@@ -98,11 +100,11 @@ func (f FieldChecker) Withholds(target string) bool {
 	if f.failClosed || Is(Content{Subject: target}) {
 		return true
 	}
-	if len(f.codes) == 0 && !f.trailingCue && !f.linkContext {
+	if len(f.codes) == 0 && !f.trailingCue && !f.trailingCredentialCue && !f.linkContext {
 		return false
 	}
 	normalized := normalizeField(target)
-	if len(f.codes) > 0 || f.trailingCue {
+	if len(f.codes) > 0 || f.trailingCue || f.trailingCredentialCue {
 		for offset := 0; offset < len(normalized); {
 			loc := codeToken.FindStringIndex(normalized[offset:])
 			if loc == nil {
@@ -113,15 +115,22 @@ func (f FieldChecker) Withholds(target string) bool {
 			if start > 0 && asciiAlnum(normalized[start-1]) || end < len(normalized) && asciiAlnum(normalized[end]) {
 				continue
 			}
-			value, digits, ok := candidateCodeToken(normalized[start:end])
+			raw := normalized[start:end]
+			value, digits, ok := candidateCodeToken(raw)
 			if !ok {
 				continue
 			}
 			if f.codes[strings.ToLower(value)] {
 				return true
 			}
-			if f.trailingCue && (len(value) != 4 || value < "1900" || value > "2099") && (digits == len(value) || len(value) >= 6 && digits >= 3) {
-				return true
+			if len(value) != 4 || value < "1900" || value > "2099" {
+				grouped := isGroupedUpperCode(raw)
+				if f.trailingCue && (digits == len(value) || grouped || len(value) >= 6 && digits >= 3) {
+					return true
+				}
+				if f.trailingCredentialCue && (digits > 0 || grouped) {
+					return true
+				}
 			}
 		}
 	}
@@ -163,6 +172,36 @@ func candidateCodeToken(raw string) (string, int, bool) {
 	return value, digits, true
 }
 
+// isGroupedUpperCode reports whether raw consists of 2+ equal-length hyphenated
+// groups of 2-4 uppercase ASCII letters or digits, such as "DWM-PTX" or "K7M2-9QXA".
+func isGroupedUpperCode(raw string) bool {
+	if !strings.ContainsRune(raw, '-') {
+		return false
+	}
+	parts := strings.Split(raw, "-")
+	if len(parts) < 2 {
+		return false
+	}
+	groupLen := len(parts[0])
+	if groupLen < 2 || groupLen > 4 {
+		return false
+	}
+	total := 0
+	for _, part := range parts {
+		if len(part) != groupLen {
+			return false
+		}
+		for i := range len(part) {
+			b := part[i]
+			if (b < 'A' || b > 'Z') && (b < '0' || b > '9') {
+				return false
+			}
+		}
+		total += len(part)
+	}
+	return total >= 6 && total <= 10
+}
+
 func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	fields := []string{c.Subject, c.Snippet, c.Text, c.HTML, c.Title}
 	fields = append(fields, c.Filenames...)
@@ -184,10 +223,12 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 		fields[i] = normalizeField(field)
 	}
 	cueFields := make([]bool, len(fields))
+	credentialCueFields := make([]bool, len(fields))
 	codeFields := make([]bool, len(fields))
 	useFields := make([]bool, len(fields))
 	localizedFields := make([]bool, len(fields))
 	cueCount := 0
+	credentialCueCount := 0
 	linkContext := false
 	for i, field := range fields {
 		// Match regexp's Unicode simple folding, including the long s.
@@ -205,17 +246,22 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 		if localizedFields[i] {
 			qualified = qualifiedCodeCue
 		}
-		qualifiedPossible := localizedFields[i] || containsAny(lower, "verification", "security", "login", "sign", "confirmation", "authentication", "one", "temporary", "passcode", "otp", "2fa")
+		qualifiedPossible := localizedFields[i] || containsAny(lower, "verification", "security", "login", "sign", "confirmation", "authentication", "one", "steam guard", "temporary", "passcode", "otp", "2fa")
 		cueFields[i] = qualifiedPossible && trailingCue(field, qualified.FindAllStringIndex(field, -1))
 		if cueFields[i] {
 			cueCount++
 		}
+		credentialCueFields[i] = qualifiedPossible && trailingCue(field, credentialCodeCue.FindAllStringIndex(field, -1))
+		if credentialCueFields[i] {
+			credentialCueCount++
+		}
 		linkContext = linkContext || containsAny(lower, "sign", "log", "magic", "reset", "password", "verif", "confirm", "activate") && linkCue.MatchString(field)
 	}
-	checker := FieldChecker{trailingCue: cueCount > 0, linkContext: linkContext}
+	checker := FieldChecker{trailingCue: cueCount > 0, trailingCredentialCue: credentialCueCount > 0, linkContext: linkContext}
 	matched := false
 	for i, field := range fields {
 		separateCue := cueCount > 1 || cueCount == 1 && !cueFields[i]
+		separateCredentialCue := credentialCueCount > 1 || credentialCueCount == 1 && !credentialCueFields[i]
 		if !separateCue && !codeFields[i] && !useFields[i] {
 			continue
 		}
@@ -249,7 +295,8 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 					continue
 				}
 			}
-			value, digits, ok := candidateCodeToken(field[start:end])
+			raw := field[start:end]
+			value, digits, ok := candidateCodeToken(raw)
 			if !ok {
 				continue
 			}
@@ -267,9 +314,14 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 				right += n
 			}
 			tokenMatched := false
+			grouped := digits != len(value) && isGroupedUpperCode(raw)
 			if len(value) == 4 && value >= "1900" && value <= "2099" {
 				tokenMatched = codeFields[i] && nearCue(field, left, start, true, cueMatches)
-			} else if digits != len(value) && nearCue(field, left, start, true, credentialMatches) || (digits == len(value) || len(value) >= 6 && digits >= 3) && (separateCue || codeFields[i] && (nearCue(field, left, start, true, cueMatches) || nearCue(field, end, right, false, cueMatches)) || useFields[i] && useBefore.MatchString(field[left:start]) && signInAfter.MatchString(field[end:right])) {
+			} else if useFields[i] && useBefore.MatchString(field[left:start]) && signInAfter.MatchString(field[end:right]) {
+				tokenMatched = true
+			} else if digits != len(value) && (nearCue(field, left, start, true, credentialMatches) || nearCue(field, end, right, false, credentialMatches) || (digits > 0 || grouped) && separateCredentialCue) {
+				tokenMatched = true
+			} else if (digits == len(value) || grouped || len(value) >= 6 && digits >= 3) && (separateCue || codeFields[i] && (nearCue(field, left, start, true, cueMatches) || nearCue(field, end, right, false, cueMatches))) {
 				tokenMatched = true
 			}
 			if tokenMatched {

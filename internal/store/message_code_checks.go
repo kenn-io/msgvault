@@ -20,7 +20,7 @@ import (
 const (
 	// messageCodeCheckVersion must change with the rules that recognize sign-in
 	// codes, so that every message is checked again.
-	messageCodeCheckVersion = "1"
+	messageCodeCheckVersion = "2"
 	messageCodeCheckKey     = "message_code_check"
 )
 

@@ -96,6 +96,28 @@ func CodeFreeCondition(message string) string {
 		AND NOT code_check.has_code AND code_check.content_changed_at = ` + message + `.content_changed_at)`
 }
 
+type calendarEventsKey struct{}
+
+// WithoutCalendarEvents marks a read by a caller who must not see calendar events.
+func WithoutCalendarEvents(ctx context.Context) context.Context {
+	return context.WithValue(ctx, calendarEventsKey{}, true)
+}
+
+// HidesCalendarEvents reports whether the caller must not see calendar events.
+func HidesCalendarEvents(ctx context.Context) bool {
+	return ctx.Value(calendarEventsKey{}) != nil
+}
+
+// CalendarEventFreeCondition excludes archived calendar_event rows. alias may
+// be empty or a table alias such as "m".
+func CalendarEventFreeCondition(alias string) string {
+	column := "message_type"
+	if alias != "" {
+		column = alias + "." + column
+	}
+	return "COALESCE(" + column + ", '') <> 'calendar_event'"
+}
+
 // WithSourceIDs installs a copied source set. An explicit nil or empty set
 // authorizes no sources; absence of the value leaves a request unrestricted.
 func WithSourceIDs(ctx context.Context, ids []int64) context.Context {
