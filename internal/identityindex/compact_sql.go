@@ -203,14 +203,14 @@ ORDER BY canonical_id, event_date`,
 	)
 }
 
-func activityRelation(path string, hivePartitioning bool) string {
+func activityRelation(path string, unionByName bool) string {
 	trimmed := strings.TrimSpace(path)
 	if strings.HasPrefix(trimmed, "read_parquet(") || strings.HasPrefix(trimmed, "(") {
 		return path
 	}
-	options := ""
-	if hivePartitioning {
-		options = ", hive_partitioning=true, union_by_name=true"
+	options := ", hive_partitioning=false"
+	if unionByName {
+		options = ", hive_partitioning=false, union_by_name=true"
 	}
 	return "read_parquet('" + quoteSQLString(path) + "'" + options + ")"
 }
@@ -223,8 +223,8 @@ WITH canon AS (
 	       trim(coalesce(p.display_name, ''))::VARCHAR AS display_name,
 	       trim(coalesce(p.phone_number, ''))::VARCHAR AS phone_number,
 	       trim(coalesce(p.email_address, ''))::VARCHAR AS email_address
-	FROM read_parquet('%s') p
-	LEFT JOIN read_parquet('%s') c ON c.participant_id = p.id
+	FROM read_parquet('%s', hive_partitioning=false) p
+	LEFT JOIN read_parquet('%s', hive_partitioning=false) c ON c.participant_id = p.id
 ), members AS (
 	SELECT canonical_id, list(participant_id ORDER BY participant_id) AS member_ids
 	FROM canon
@@ -244,7 +244,7 @@ WITH canon AS (
 	SELECT c.canonical_id, c.participant_id, pn.person_id,
 	       NULLIF(trim(pn.display_name), '') AS display_name
 	FROM canon c
-	JOIN read_parquet('%s') pn ON pn.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) pn ON pn.participant_id = c.participant_id
 	WHERE trim(coalesce(pn.display_name, '')) != ''
 ), person_named AS (
 	SELECT canonical_id, display_name FROM (
@@ -270,7 +270,7 @@ WITH canon AS (
 	       coalesce(nullif(trim(pi.display_value), ''),
 	                trim(pi.identifier_value))
 	FROM canon c
-	JOIN read_parquet('%s') pi ON pi.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) pi ON pi.participant_id = c.participant_id
 	WHERE c.participant_id = c.canonical_id
 	  AND coalesce(nullif(trim(pi.display_value), ''),
 	               trim(pi.identifier_value)) != ''
@@ -298,12 +298,12 @@ WITH canon AS (
 	UNION
 	SELECT c.canonical_id, lower(trim(pi.identifier_value))
 	FROM canon c
-	JOIN read_parquet('%s') pi ON pi.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) pi ON pi.participant_id = c.participant_id
 	WHERE trim(coalesce(pi.identifier_value, '')) != ''
 	UNION
 	SELECT c.canonical_id, lower(trim(pi.display_value))
 	FROM canon c
-	JOIN read_parquet('%s') pi ON pi.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) pi ON pi.participant_id = c.participant_id
 	WHERE trim(coalesce(pi.display_value, '')) != ''
 	UNION
 	SELECT canonical_id, lower(display_name) FROM person_display_names
@@ -339,7 +339,7 @@ WITH canon AS (
 	       coalesce(nullif(lower(trim(pi.identifier_type)), ''),
 	                'observed')::VARCHAR AS source
 	FROM canon c
-	JOIN read_parquet('%s') pi ON pi.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) pi ON pi.participant_id = c.participant_id
 	WHERE trim(coalesce(pi.identifier_value, '')) != ''
 	UNION ALL
 	SELECT canonical_id, participant_id, 'name', lower(display_name), display_name, 'person'
@@ -363,7 +363,7 @@ WITH canon AS (
 ), owners AS (
 	SELECT DISTINCT c.canonical_id
 	FROM canon c
-	JOIN read_parquet('%s') o ON o.participant_id = c.participant_id
+	JOIN read_parquet('%s', hive_partitioning=false) o ON o.participant_id = c.participant_id
 )
 SELECT m.canonical_id,
        coalesce(pnm.display_name, n.display_name, f.display_label,

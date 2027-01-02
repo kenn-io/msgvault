@@ -495,17 +495,18 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 			pids = append(pids, pid)
 		}
 	}
+	var aciIdentity *store.ParticipantIdentityContext
 	if p.aci != "" {
 		aciPID, _, err = pr.st.ParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci)
 		if err != nil {
 			return nil, 0, nil, 0, nil, 0, false, false, false, err
 		}
 		if aciPID != 0 {
-			identity, err := pr.st.GetParticipantIdentityContext(ctx, []int64{aciPID})
+			aciIdentity, err = pr.st.GetParticipantIdentityContext(ctx, []int64{aciPID})
 			if err != nil {
 				return nil, 0, nil, 0, nil, 0, false, false, false, err
 			}
-			aciTokens = collectIdentityTokens(identity)
+			aciTokens = collectIdentityTokens(aciIdentity)
 			addPID(aciPID)
 		}
 	}
@@ -524,6 +525,10 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 			if curPID == aciPID {
 				currentPhonePID = curPID
 				phoneTokens = aciTokens
+			} else if aciPID != 0 && aciIdentity.HasPhoneOrEmail(aciPID) {
+				// Both contacts already exist with their own phone or email
+				// (e.g., a recycled number from another source). Keep them separate.
+				phoneConflict = true
 			} else {
 				identity, err := pr.st.GetParticipantIdentityContext(ctx, []int64{curPID})
 				if err != nil {
@@ -602,6 +607,12 @@ func (pr *peerResolver) compatibleParticipants(ctx context.Context, p peer, clai
 							break
 						}
 					}
+				}
+				// Never combine an independently established PNI owner (for
+				// example one owning a conflicted phone) with a distinct ACI
+				// contact that already has its own phone or email.
+				if !pniConflict && aciPID != 0 && identity.HasPhoneOrEmail(rawPNIPID) && (phoneConflict || aciIdentity.HasPhoneOrEmail(aciPID)) {
+					pniConflict = true
 				}
 				if !pniConflict && (!ambiguousPNI || rawPNIPID == currentPhonePID) {
 					pniPID = rawPNIPID
@@ -702,6 +713,12 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 					return nil
 				}
 			}
+			// Never merge two independently established contacts (for example,
+			// an email-backed ACI contact and a phone-backed PNI owner on a
+			// conflicted number).
+			if identity.HasPhoneOrEmail(existing) && identity.HasPhoneOrEmail(target) {
+				return nil
+			}
 			if err := mergeInto(existing, target); err != nil {
 				return err
 			}
@@ -739,6 +756,32 @@ func resolveParticipant(ctx context.Context, st *store.Store, p peer, selfPhone 
 				}
 				pid, err := st.EnsureParticipantByIdentifierContext(ctx, signalandroid.PNIIdentifierType, p.pni, p.name)
 				return pid, merged, err
+			}
+		}
+		existingPhonePID, err := st.ParticipantByPhoneContext(ctx, p.phone)
+		if err != nil {
+			return 0, false, err
+		}
+		if p.aci != "" && existingPhonePID != 0 {
+			existingACIPID, _, err := st.ParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci)
+			if err != nil {
+				return 0, false, fmt.Errorf("look up Signal ACI: %w", err)
+			}
+			if existingACIPID != 0 && existingACIPID != existingPhonePID {
+				aciIdentity, err := st.GetParticipantIdentityContext(ctx, []int64{existingACIPID})
+				if err != nil {
+					return 0, false, err
+				}
+				if aciIdentity.HasPhoneOrEmail(existingACIPID) {
+					if _, err := recordConflict(p.phone, existingPhonePID); err != nil {
+						return 0, false, err
+					}
+					aciPID, err := st.EnsureParticipantByIdentifierContext(ctx, signalandroid.ACIIdentifierType, p.aci, p.name)
+					if err != nil {
+						return 0, false, err
+					}
+					return aciPID, merged, bindPNI(aciPID, p.pni, p.aci, "")
+				}
 			}
 		}
 		pid, err := st.EnsureParticipantByPhone(ctx, p.phone, "", signalandroid.SourceType)

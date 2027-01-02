@@ -49,29 +49,46 @@ func (out archiveOutput) Write(p []byte) (int, error) {
 }
 
 func (a *storeAPIAdapter) RunCLIRepairMessage(ctx context.Context, req api.CLIRepairMessageRequest, emit func(api.CLIRepairMessageEvent) error) error {
+	emitFailed := false
 	stream := func(name string) archiveOutput {
 		return func(data string) error {
 			if emit == nil {
 				return nil
 			}
-			return emit(api.CLIRepairMessageEvent{Type: name, Data: data})
+			err := emit(api.CLIRepairMessageEvent{Type: name, Data: data})
+			if err != nil {
+				emitFailed = true
+			}
+			return err
 		}
 	}
 	out := stream(cliStreamStdout)
 	if req.Audit {
 		encoder := jsontext.NewEncoder(out, jsontext.EscapeForHTML(false))
-		return syncer.New(nil, a.store, nil).AuditGmailMessages(ctx, req.SourceID, func(result syncer.RepairAuditResult) error {
+		err := syncer.New(nil, a.store, nil).AuditGmailMessages(ctx, req.SourceID, func(result syncer.RepairAuditResult) error {
 			if req.JSON {
 				return json.MarshalEncode(encoder, result, json.Deterministic(true))
 			}
 			return writeRepairAuditHuman(out, result)
 		})
+		if err != nil && emit != nil && !emitFailed && ctx.Err() == nil {
+			if diagnostic := classifyCLIError(nil, err); diagnostic.ExitCode > 0 {
+				_ = emit(api.CLIRepairMessageEvent{Type: "exit_code", Data: strconv.Itoa(diagnostic.ExitCode)})
+			}
+		}
+		return err
 	}
 	ctx = a.invocationContext(ctx)
 	if invocationFromContext(ctx).cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	return a.repairGmailMessage(ctx, a.gmailArchive(ctx, stream(cliStreamStderr)), req, out)
+	err := a.repairGmailMessage(ctx, a.gmailArchive(ctx, stream(cliStreamStderr)), req, out)
+	if err != nil && emit != nil && !emitFailed && ctx.Err() == nil {
+		if diagnostic := classifyCLIError(nil, err); diagnostic.ExitCode > 0 {
+			_ = emit(api.CLIRepairMessageEvent{Type: "exit_code", Data: strconv.Itoa(diagnostic.ExitCode)})
+		}
+	}
+	return err
 }
 
 func (a *storeAPIAdapter) repairGmailMessage(ctx context.Context, archive syncer.GmailArchive, req api.CLIRepairMessageRequest, out io.Writer) error {
@@ -94,27 +111,36 @@ func (a *storeAPIAdapter) RunCLIVerify(ctx context.Context, req api.CLIVerifyReq
 	if invocationFromContext(ctx).cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
+	emitFailed := false
 	out := archiveOutput(func(data string) error {
 		if emit == nil {
 			return nil
 		}
-		return emit(api.CLIVerifyEvent{Type: cliStreamStdout, Data: data})
+		err := emit(api.CLIVerifyEvent{Type: cliStreamStdout, Data: data})
+		if err != nil {
+			emitFailed = true
+		}
+		return err
 	})
 	progress := verifyOutput{email: req.Email, out: out}
 	if req.JSON {
 		progress.out = func(string) error { return nil }
 	}
 	result, err := a.gmailArchive(ctx, io.Discard).Verify(ctx, req.Email, req.SampleSize, req.SkipDBCheck, progress)
-	if result == nil {
-		return err
-	}
-	if req.JSON {
-		if writeErr := clioutput.WriteIndentedJSON(out, result); writeErr != nil {
-			return writeErr
+	if result != nil {
+		if req.JSON {
+			if writeErr := clioutput.WriteIndentedJSON(out, result); writeErr != nil {
+				return writeErr
+			}
+		} else if result.ArchiveAccountFound {
+			if writeErr := progress.complete(result); writeErr != nil {
+				return writeErr
+			}
 		}
-	} else if result.ArchiveAccountFound {
-		if writeErr := progress.complete(result); writeErr != nil {
-			return writeErr
+	}
+	if err != nil && emit != nil && !emitFailed && ctx.Err() == nil {
+		if diagnostic := classifyCLIError(nil, err); diagnostic.ExitCode > 0 {
+			_ = emit(api.CLIVerifyEvent{Type: "exit_code", Data: strconv.Itoa(diagnostic.ExitCode)})
 		}
 	}
 	return err

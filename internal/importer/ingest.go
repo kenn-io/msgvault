@@ -40,7 +40,7 @@ func IngestRawMessage(
 	return ingestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil, "", rules)
 }
 
-// IngestRawMessageWithSentState saves the provider’s send state with the MIME it describes.
+// IngestRawMessageWithSentState saves the provider's send state with the MIME it describes.
 func IngestRawMessageWithSentState(
 	ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string,
@@ -48,8 +48,9 @@ func IngestRawMessageWithSentState(
 	raw []byte, fallbackDate time.Time,
 	log *slog.Logger, rules []mime.RelayedSenderRule,
 	sent sql.NullBool,
+	replaceRFCMessageID bool,
 ) error {
-	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil, "", false, false, rules, sent)
+	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil, "", false, false, rules, sent, replaceRFCMessageID)
 }
 
 type rawMessageIngestFunc func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error
@@ -62,7 +63,7 @@ func rawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderR
 
 func strictRawMessageIngester(images *remoteimage.Fetcher, rules []mime.RelayedSenderRule) rawMessageIngestFunc {
 	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
-		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules, sql.NullBool{})
+		return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, images, "", true, true, rules, sql.NullBool{}, false)
 	}
 }
 
@@ -155,7 +156,7 @@ func ingestRawMessage(
 	log *slog.Logger, images *remoteimage.Fetcher, threadID string, rules []mime.RelayedSenderRule,
 ) error {
 	return ingestRawMessageWithCompletion(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules, sql.NullBool{})
+		sourceMsgID, rawHash, raw, fallbackDate, log, images, threadID, false, false, rules, sql.NullBool{}, false)
 }
 
 // ingestRawMessageWithCompletion reports, when strict, attachment storage and
@@ -167,13 +168,14 @@ func ingestRawMessage(
 func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	sourceID int64, identifier, attachmentsDir string, labelIDs []int64,
 	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule, sent sql.NullBool,
+	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule, sent sql.NullBool, replaceRFCMessageID bool,
 ) error {
 	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, threadID, strict, rules)
 	if err != nil {
 		return err
 	}
 	data.Message.IsSent = sent
+	data.Message.ReplaceRFC822MessageID = replaceRFCMessageID
 	messageID, err := st.PersistMessageContext(ctx, data)
 	if err != nil {
 		return err

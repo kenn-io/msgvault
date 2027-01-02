@@ -77,7 +77,7 @@ func (s *Service) PreviewPublication(ctx context.Context, personID int64) (*Publ
 	return &PublicationPreview{
 		PersonID: personID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName),
 		Kind: PublicationReviewCurrent, VCard: string(plan.OutgoingBody), ApprovalToken: token,
-		ReviewRequired: source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID),
+		ReviewRequired: source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID, fence.PublicationVersion),
 	}, nil
 }
 

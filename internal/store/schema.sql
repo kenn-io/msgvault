@@ -392,6 +392,7 @@ CREATE TABLE IF NOT EXISTS person_carddav_inference_state (
         CHECK (approved_revision >= 0 AND approved_revision <= inference_revision),
     approved_connection_generation INTEGER,
     approved_address_book_id INTEGER REFERENCES carddav_address_books(id) ON DELETE SET NULL,
+    approved_vcard_version TEXT,
     CHECK ((approved_connection_generation IS NULL) = (approved_address_book_id IS NULL))
 );
 

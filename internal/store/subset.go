@@ -179,8 +179,11 @@ func CopySubsetWithOptions(
 	}
 
 	// Phase 2: re-open with foreign keys OFF for bulk copy
-	dsn := dstDBPath +
-		"?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=OFF"
+	dsn, _, err := sqliteutil.ResolveDSN(dstDBPath +
+		"?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=OFF")
+	if err != nil {
+		return nil, fmt.Errorf("resolve destination database path: %w", err)
+	}
 	db, err := sql.Open(sqliteutil.DriverName(), dsn)
 	if err != nil {
 		return nil, fmt.Errorf("reopen database: %w", err)

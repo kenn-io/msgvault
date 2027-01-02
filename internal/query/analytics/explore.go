@@ -98,7 +98,7 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 			}
 		}
 		queryText = buildExploreFastListingSQL(conditions, candidateRankExpression,
-			e.ParquetPath(parquetviews.DatasetParticipantClusters), e.ParquetPath(parquetviews.DatasetOwnerParticipants), shareFilteredPopulation,
+			parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)), parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetOwnerParticipants)), shareFilteredPopulation,
 			exploreEntryOrder(request, "", "occurred_at"))
 		if !shareFilteredPopulation {
 			args = append(args, conditionArgs...) // membership rescan
@@ -106,7 +106,7 @@ func (e *Engine) Explore(ctx context.Context, request query.ExploreRequest) (*qu
 		}
 	} else {
 		queryText = buildExploreSQL(conditions, candidateRankExpression,
-			e.ParquetPath(parquetviews.DatasetParticipantClusters), e.ParquetPath(parquetviews.DatasetOwnerParticipants), exploreEntryOrder(request, "", "occurred_at"))
+			parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetParticipantClusters)), parquetviews.QuotePath(e.ParquetPath(parquetviews.DatasetOwnerParticipants)), exploreEntryOrder(request, "", "occurred_at"))
 	}
 
 	rows, err := e.DB().QueryContext(ctx, withCounterpartLabel(queryText, exploreEntryOrder(request, "page_rows.", "occurred_at")), args...)
@@ -348,7 +348,7 @@ func duckDBExploreDialect() exploreConditionDialect {
 }
 
 func (e *Engine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
-	members := `read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetDomainMembers)) + `')`
+	members := `read_parquet('` + parquetviews.QuotePath(e.ParquetPath(identityindex.DatasetDomainMembers)) + `', hive_partitioning=false)`
 	return identityindex.DomainMessagesSQL(query, members, "messages", value)
 }
 
@@ -657,9 +657,9 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
 ), page_senders AS (
     %s
 ), clusters AS (
-    SELECT participant_id, canonical_id FROM read_parquet('%s')
+    SELECT participant_id, canonical_id FROM read_parquet('%s', hive_partitioning=false)
 ), owners AS (
-    SELECT DISTINCT participant_id FROM read_parquet('%s')
+    SELECT DISTINCT participant_id FROM read_parquet('%s', hive_partitioning=false)
 ), canon AS (
     %s
 ), owner_canon AS (
@@ -855,9 +855,9 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
         WHERE %s
     )
 ), clusters AS (
-    SELECT participant_id, canonical_id FROM read_parquet('%s')
+    SELECT participant_id, canonical_id FROM read_parquet('%s', hive_partitioning=false)
 ), owners AS (
-    SELECT DISTINCT participant_id FROM read_parquet('%s')
+    SELECT DISTINCT participant_id FROM read_parquet('%s', hive_partitioning=false)
 ), canon AS (
     %s
 ), owner_canon AS (

@@ -36,6 +36,31 @@ func TestMCPPostgresCatalogWithoutSQL(t *testing.T) {
 	testMCPStartupCatalog(t, api.AnalyticsModePostgres)
 }
 
+func TestMCPRefusesRemoteClientKeyAtStartup(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/health":
+			_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, api.APISchemaVersion)
+		case "/api/v1/mcp/capabilities":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"forbidden","message":"Operation is not available to remote clients"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(daemon.Close)
+
+	client, _, err := openMCPHTTPStore(configureRemoteSyncTest(t, daemon.URL), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+	_, err = daemonMCPServeOptionsE(t.Context(), client, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Operation is not available to remote clients")
+	assert.Equal(t, 7, ExitCode(err))
+}
+
 func testMCPStartupCatalog(t *testing.T, analyticsEngine string) {
 	t.Helper()
 	require := require.New(t)

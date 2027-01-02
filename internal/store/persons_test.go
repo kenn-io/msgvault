@@ -565,3 +565,53 @@ func TestChangedMessagesRejectsUnboundedSnapshot(t *testing.T) {
 	_, err = f.Store.ListChangedMessages(ctx, store.ChangedMessagesFrom(time.Time{}), 10)
 	require.ErrorContains(t, err, "no captured bounds")
 }
+
+func TestDeletePersonReportsConcreteReferences(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	personRefDefInput := storetest.PersonTextDefinition("sponsor")
+	personRefDefInput.ValueType = store.AttributeValueRecordReference
+	personRefDefInput.FieldType = store.AttributeFieldPerson
+	personRefDefInput.RecordTarget = new("person")
+	personRefDef, err := st.CreateAttributeDefinitionContext(ctx, personRefDefInput)
+	require.NoError(err)
+
+	orgRefDefInput := storetest.PersonTextDefinition("founder")
+	orgRefDefInput.ObjectType = store.AttributeObjectOrganization
+	orgRefDefInput.ValueType = store.AttributeValueRecordReference
+	orgRefDefInput.FieldType = store.AttributeFieldPerson
+	orgRefDefInput.RecordTarget = new("person")
+	orgRefDef, err := st.CreateAttributeDefinitionContext(ctx, orgRefDefInput)
+	require.NoError(err)
+
+	target := storetest.MustPromotedPerson(ctx, t, st, "target@example.test", "Target Person")
+	holder := storetest.MustPromotedPerson(ctx, t, st, "holder@example.test", "Holder Person")
+	org := storetest.MustOrganization(t, st, "Example Corp")
+
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: holder.ID, DefinitionSlug: personRefDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &target.ID},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetOrganizationAttributeValueContext(ctx, store.OrganizationAttributeValueInput{
+		OrganizationID: org.ID, DefinitionSlug: orgRefDef.Slug,
+		Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &target.ID},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+
+	err = st.DeletePersonContext(ctx, target.ID, target.Revision)
+	require.ErrorIs(err, store.ErrPersonReferenced)
+	assert.NotContains(err.Error(), "Holder Person", "Error() must not leak private names into logs")
+	assert.NotContains(err.Error(), "sponsor", "Error() must not leak field slugs into logs")
+	var refErr *store.PersonReferencedError
+	require.ErrorAs(err, &refErr)
+	assert.Equal(2, refErr.Total)
+	detail := refErr.DetailMessage()
+	assert.Contains(detail, fmt.Sprintf("person %d (\"Holder Person\") field \"sponsor\"", holder.ID))
+	assert.Contains(detail, fmt.Sprintf("organization %d (\"Example Corp\") field \"founder\"", org.ID))
+}

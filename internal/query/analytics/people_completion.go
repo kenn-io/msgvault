@@ -57,7 +57,7 @@ func (e *Engine) CompletePeople(
 			               ELSE false
 			           END
 			       )) AS primitive
-			FROM read_parquet('`+directory+`') d, params
+			FROM read_parquet('`+directory+`', hive_partitioning=false) d, params
 		), candidates AS (
 			SELECT d.canonical_id AS participant_id,
 			       d.display_label,

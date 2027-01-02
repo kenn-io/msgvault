@@ -52,6 +52,7 @@ type ImportSummary struct {
 	ParticipantsResolved      int
 	AttachmentsStored         int
 	AttachmentsMissing        int
+	ReactionsAdded            int
 	WasResumed                bool
 	LimitReached              bool
 }
@@ -242,8 +243,14 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 			return lastFlushedID, errLimitReached
 		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
-		// A superseded revision must not fill a missing media slot.
-		if edit := edits[m.ID]; edit != nil && (edit != m || m.olderThan(stored[key].Raw)) {
+		// A superseded or unverified revision (including an unedited export or
+		// a local-only edit without comparable edited_unixtime) must not
+		// overwrite text, reactions, or media slots.
+		if edit := edits[m.ID]; edit != nil && edit != m {
+			summary.MessagesSkipped++
+			continue
+		}
+		if m.RawFormat == exportRawFormat && m.rejectedBy(stored[key].Raw) {
 			summary.MessagesSkipped++
 			continue
 		}
@@ -262,9 +269,13 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 				return lastFlushedID, err
 			}
 		}
-		fromMe := sender != 0 && sender == ownerPID
+		fromMe := m.Out || (sender != 0 && sender == ownerPID)
 		id, exists := existing[key]
-		writes, err := mediaWrites(ctx, st, id, m, opts, summary)
+		writes, err := mediaWrites(ctx, st, id, m, stored[key].Raw, opts, summary)
+		if err != nil {
+			return lastFlushedID, err
+		}
+		reactions, err := resolveMessageReactions(resolve, m)
 		if err != nil {
 			return lastFlushedID, err
 		}
@@ -274,17 +285,43 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 					return lastFlushedID, err
 				}
 			}
-			for _, write := range writes {
-				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
-					return lastFlushedID, err
+			if len(reactions) > 0 {
+				archivedRx, err := st.MessageReactionsBatchContext(ctx, []int64{id})
+				if err != nil {
+					return lastFlushedID, fmt.Errorf("telegram: load reactions: %w", err)
+				}
+				type rxKey struct {
+					pid        int64
+					typ, value string
+				}
+				present := make(map[rxKey]bool, len(archivedRx[id]))
+				for _, r := range archivedRx[id] {
+					present[rxKey{pid: r.ParticipantID, typ: r.Type, value: r.Value}] = true
+				}
+				for _, r := range reactions {
+					if present[rxKey{pid: r.ParticipantID, typ: r.Type, value: r.Value}] {
+						continue
+					}
+					if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+						return lastFlushedID, fmt.Errorf("telegram: upsert reaction: %w", err)
+					}
+					summary.ReactionsAdded++
 				}
 			}
 			if data := m.exportUpdate(sourceID, key, stored[key]); data != nil {
+				// Persist edit text and new/filled attachment slots atomically
+				// so cancellation cannot leave old text paired with new bytes.
+				data.Attachments = writes
 				pendingUpdates++
 				if err := queue(m.ID, data); err != nil {
 					return lastFlushedID, err
 				}
 				continue
+			}
+			for _, write := range writes {
+				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
+					return lastFlushedID, err
+				}
 			}
 			summary.MessagesSkipped++
 			if len(pending) == 0 && m.ID > lastFlushedID {
@@ -342,6 +379,11 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		data.Metadata = &sql.NullString{String: string(encoded), Valid: true}
 		data.Recipients = recipients
 		data.MIMEAttachmentReplacement = replacement(writes)
+		if len(reactions) > 0 {
+			r := reactions
+			data.Reactions = &r
+			summary.ReactionsAdded += len(r)
+		}
 		if err := queue(m.ID, data); err != nil {
 			return lastFlushedID, err
 		}
@@ -375,6 +417,10 @@ func (m *Message) exportUpdate(sourceID int64, key string, prior store.StoredMes
 	if prior.ID == 0 {
 		return nil
 	}
+	backfillBlank := !prior.Snippet.Valid && prior.SizeEstimate == 0 && strings.TrimSpace(m.Text) != ""
+	if !m.edited() && !backfillBlank {
+		return nil
+	}
 	data := m.persistData(sourceID, key)
 	data.Message.ConversationID = prior.ConversationID
 	data.Message.SenderID = prior.SenderID
@@ -388,33 +434,113 @@ func (m *Message) exportUpdate(sourceID int64, key string, prior store.StoredMes
 	return data
 }
 
-// Keep even empty conversations, but load raw only for archived export edits.
+// resolveMessageReactions converts Telegram Desktop export reactions into
+// store.ReactionRef rows using each recent actor's peer ID.
+func resolveMessageReactions(resolve func(string, string) (int64, error), m *Message) ([]store.ReactionRef, error) {
+	if len(m.Reactions) == 0 {
+		return nil, nil
+	}
+	type dedupKey struct {
+		pid        int64
+		typ, value string
+	}
+	seen := make(map[dedupKey]bool)
+	var refs []store.ReactionRef
+	for _, r := range m.Reactions {
+		reactionType := "emoji"
+		value := strings.TrimSpace(r.Emoji)
+		if value == "" && r.Type == "paid" {
+			value = "⭐"
+		}
+		if value == "" && strings.TrimSpace(r.DocumentID) != "" {
+			reactionType = "custom_emoji"
+			value = strings.TrimSpace(r.DocumentID)
+		}
+		if value == "" {
+			continue
+		}
+		for _, rec := range r.Recent {
+			if rec.FromID == "" || !peerID.MatchString(rec.FromID) {
+				continue
+			}
+			pid, err := resolve(rec.FromID, rec.From)
+			if err != nil {
+				return nil, err
+			}
+			if pid == 0 {
+				continue
+			}
+			dk := dedupKey{pid: pid, typ: reactionType, value: value}
+			if seen[dk] {
+				continue
+			}
+			seen[dk] = true
+			refs = append(refs, store.ReactionRef{
+				ParticipantID: pid,
+				Type:          reactionType,
+				Value:         value,
+				CreatedAt:     parseReactionTime(rec),
+			})
+		}
+	}
+	return refs, nil
+}
+
+// parseReactionTime returns a reaction's exact UTC timestamp when the export
+// supplies date_unixtime or an offset-qualified RFC3339 date. Telegram Desktop
+// exports reaction "date" as naive local wall time without an IANA timezone or
+// Unix time, so leaving naive times unknown avoids ±1h DST shifts and prevents
+// fabricating reaction timestamps from the parent message's send time.
+func parseReactionTime(rec ExportReactionRecent) time.Time {
+	if unix, err := strconv.ParseInt(rec.DateUnixtime, 10, 64); err == nil && unix > 0 {
+		return time.Unix(unix, 0).UTC()
+	}
+	if rec.Date != "" {
+		if t, err := time.Parse(time.RFC3339, rec.Date); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+// Keep even empty conversations, and load raw payloads only for already-archived
+// export messages that need revision comparison, media slot inspection, or
+// structured checklist/invoice backfill — skipping raw reads for ordinary
+// unedited text messages.
 func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat, edits map[int64]*Message) (map[string]int64, map[string]store.StoredMessage, error) {
 	if _, err := st.EnsureConversationWithTypeContext(ctx, sourceID, peer, chat.ConvType(), chat.Name); err != nil {
 		return nil, nil, fmt.Errorf("telegram: ensure conversation %s: %w", peer, err)
 	}
 	ids := make([]string, 0, len(chat.Messages))
-	edited := make([]string, 0, len(edits))
+	needRaw := make(map[string]bool)
 	for i := range chat.Messages {
 		m := &chat.Messages[i]
 		if !m.supported() {
 			continue
 		}
+		if edit := edits[m.ID]; edit != nil && edit != m {
+			continue
+		}
 		key := fmt.Sprintf("%s:%d", peer, m.ID)
-		if edit := edits[m.ID]; edit == nil {
-			ids = append(ids, key)
-		} else if edit == m {
-			edited = append(edited, key)
+		ids = append(ids, key)
+		if m.RawFormat == exportRawFormat && (m.edited() || m.hasMedia() || m.hasStructuredText() || len(m.Reactions) > 0) {
+			needRaw[key] = true
 		}
 	}
 	existing, err := st.MessageExistsBatchContext(ctx, sourceID, ids)
-	if err != nil || len(edited) == 0 {
-		return existing, nil, err
+	if err != nil {
+		return nil, nil, err
 	}
-	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, edited)
-	for key, row := range prior {
-		existing[key] = row.ID
+	var existingNeedRaw []string
+	for key := range existing {
+		if needRaw[key] {
+			existingNeedRaw = append(existingNeedRaw, key)
+		}
 	}
+	if len(existingNeedRaw) == 0 {
+		return existing, nil, nil
+	}
+	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, existingNeedRaw)
 	return existing, prior, err
 }
 

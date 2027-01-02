@@ -347,6 +347,25 @@ func TestSenderRelationshipsHistoryBudgetIsExplicit(t *testing.T) {
 	assertions.Nil(got, "partial evidence must not escape as a definitive result")
 }
 
+func TestSenderRelationshipsSingleAddressPaginatesPastBroadcasts(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	f := storetest.New(t)
+	target := "target@example.com"
+	// Oldest message is a direct 1:1 send; newer messages (> first batch of 8) are broadcasts.
+	senderRelationshipMessage(t, f, true, "to", target)
+	broadcastRecipients := []string{target}
+	for i := range 30 {
+		broadcastRecipients = append(broadcastRecipients, fmt.Sprintf("bulk%d@example.com", i))
+	}
+	for range 10 {
+		senderRelationshipMessage(t, f, true, "to", broadcastRecipients...)
+	}
+	got, err := f.Store.SenderRelationships(t.Context(), []string{target}, nil)
+	requirements.NoError(err)
+	assertions.Equal(store.SenderRelationshipEvidence{Relationship: "known", SeenInArchive: true}, got[target])
+}
+
 func TestSenderRelationshipsMissingFromAndChatSnapshotsCannotFollowMerge(t *testing.T) {
 	for _, kind := range []string{"from", "chat"} {
 		t.Run(kind, func(t *testing.T) {

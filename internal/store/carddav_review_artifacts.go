@@ -89,6 +89,20 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 			return err
 		}
 		if !current.HasExactBodyApproval() {
+			var hasConflict bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM carddav_conflicts
+				WHERE address_book_id = ? AND href = ? AND status = ?)`,
+				current.AddressBookID, current.Href, carddavrecord.ConflictUnresolved).Scan(&hasConflict); err != nil {
+				return err
+			}
+			if hasConflict {
+				// A pending keep_local create cannot be approved through
+				// PreviewPendingCreate (which rejects conflicts) or
+				// PreviewConflictPublication (which rejects pending operations).
+				// Treat canonical absence as stale so recovery releases the
+				// pending request and restores the mapping revision for review.
+				return ErrCardDAVReviewStale
+			}
 			return ErrCardDAVInferenceReviewRequired
 		}
 		handles, err := s.loadPersonVCardChatHandlesTx(ctx, tx, current.PersonID, current.AddressBookID, current.Href, nil)
@@ -134,8 +148,10 @@ func (s *Store) ApprovePendingCardDAVCreateContext(ctx context.Context, plan Car
 		if current.ApprovedInferenceRevision != nil {
 			approvedInferenceRevision = *current.ApprovedInferenceRevision
 		}
-		if current.LocalHash == source.Snapshot.Fingerprint {
-			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, source.ConnectionGeneration, source.Book.ID); err != nil {
+		pendingVersion := cardDAVBodyVCardVersion(current.OutgoingBody, current.OutgoingEnvelopeMetadata)
+		if current.LocalHash == source.Snapshot.Fingerprint &&
+			pendingVersion != "" && pendingVersion == source.PublicationVersion() {
+			if err := s.approveCardDAVInferenceTx(ctx, tx, source.Inference, source.ConnectionGeneration, source.Book.ID, pendingVersion); err != nil {
 				return err
 			}
 			approvedInferenceRevision = source.Inference.InferenceRevision

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,14 +12,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper/desktop"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -455,4 +459,136 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 			assert.Equal("invalid_args", classifyCLIError(nil, err).Code)
 		}
 	})
+}
+
+func TestClassifyCLIErrorMissingFileNotUnavailable(t *testing.T) {
+	missing := fmt.Errorf("open archive: %w", &os.PathError{Op: "lstat", Path: "missing.zip", Err: syscall.ENOENT})
+	got := classifyCLIError(&cobra.Command{Use: "import-tiktok"}, missing)
+	assert.Equal(t, 4, got.ExitCode)
+	assert.Equal(t, "not_found", got.Code)
+	assert.Empty(t, got.Hint)
+
+	denied := &os.PathError{Op: "open", Path: "secret.zip", Err: syscall.EACCES}
+	gotDenied := classifyCLIError(&cobra.Command{Use: "import-tiktok"}, denied)
+	assert.NotEqual(t, 7, gotDenied.ExitCode)
+	assert.NotEqual(t, "unavailable", gotDenied.Code)
+
+	personNotFound := &daemonclient.APIError{Status: http.StatusNotFound, Code: "person_not_found", Message: "Person profile not found"}
+	assert.Equal(t, 4, ExitCode(personNotFound))
+}
+
+func TestProxiedChildPreservesExitCode(t *testing.T) {
+	t.Run("exit_code stream event", func(t *testing.T) {
+		server, _ := newDaemonCLIRunnerTestServer(t, nil,
+			`{"type":"stderr","data":"{\"error\":{\"code\":\"not_found\",\"message\":\"open archive: lstat missing.zip: no such file or directory\",\"exit_code\":4}}\n"}`,
+			`{"type":"exit_code","data":"4"}`,
+			`{"type":"error","error":"`+cliSubprocessExitSentinel+`"}`,
+		)
+		dataDir := t.TempDir()
+		writeStatsHTTPDaemonRuntime(t, dataDir, server)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+		var stderr bytes.Buffer
+		cmd := newImportTikTokCmd(forwardImport)
+		cmd.SetContext(ctx)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"someone", "missing.zip", "--json"})
+		err := cmd.Execute()
+		require.ErrorIs(t, err, errCLISubprocessProxied)
+		assert.Equal(t, 4, ExitCode(err))
+		var payload struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(stderr.Bytes(), &payload))
+		assert.Equal(t, payload.Error.ExitCode, ExitCode(err))
+	})
+
+	t.Run("fallback to json stderr from older daemon", func(t *testing.T) {
+		server, _ := newDaemonCLIRunnerTestServer(t, nil,
+			`{"type":"stderr","data":"{\"error\":{\"code\":\"validation\",\"message\":\"bad flag\",\"exit_code\":3}}\n"}`,
+			`{"type":"error","error":"`+cliSubprocessExitSentinel+`"}`,
+		)
+		dataDir := t.TempDir()
+		writeStatsHTTPDaemonRuntime(t, dataDir, server)
+		cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+		var stderr bytes.Buffer
+		cmd := newImportTikTokCmd(forwardImport)
+		cmd.SetContext(ctx)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{"someone", "missing.zip", "--json"})
+		err := cmd.Execute()
+		require.ErrorIs(t, err, errCLISubprocessProxied)
+		assert.Equal(t, 3, ExitCode(err))
+	})
+}
+
+func TestClassifyUnixSocketNotExistAsUnavailable(t *testing.T) {
+	t.Parallel()
+	sockErr := &net.OpError{
+		Op:  "dial",
+		Net: "unix",
+		Err: &os.SyscallError{Syscall: "connect", Err: syscall.ENOENT},
+	}
+	got := classifyCLIError(nil, sockErr)
+	assert.Equal(t, 7, got.ExitCode)
+	assert.Equal(t, "unavailable", got.Code)
+}
+
+func TestSyncHTTPPreservesDaemonExitCodeWithoutDuplicateError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		full bool
+		path string
+	}{
+		{name: "sync", full: false, path: "/api/v1/cli/sync"},
+		{name: "sync-full", full: true, path: "/api/v1/cli/sync-full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+				Service: daemonService,
+				Version: Version,
+			}))
+			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.4.0"}`))
+			})
+			mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"accounts":[]}`))
+			})
+			mux.HandleFunc(tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = fmt.Fprintln(w, `{"type":"stderr","data":"Error: source 999999 not found\n"}`)
+				_, _ = fmt.Fprintln(w, `{"type":"exit_code","data":"4"}`)
+				_, _ = fmt.Fprintf(w, "{\"type\":\"error\",\"error\":%q}\n", cliSubprocessExitSentinel)
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			dataDir := t.TempDir()
+			writeStatsHTTPDaemonRuntime(t, dataDir, server)
+			cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+			ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+
+			var stderr bytes.Buffer
+			cmd := &cobra.Command{Use: tc.name}
+			cmd.SetContext(ctx)
+			cmd.SetErr(&stderr)
+
+			err := runSyncHTTP(cmd, daemonclient.CLISyncRequest{
+				Full:        tc.full,
+				SourceID:    999999,
+				SourceIDSet: true,
+			})
+			require.ErrorIs(t, err, errCLISubprocessProxied)
+			assert.Equal(t, 4, ExitCode(err))
+			assert.True(t, cmd.SilenceErrors, "proxied sync error must silence duplicate cobra error output")
+			assert.Contains(t, stderr.String(), "source 999999 not found")
+			assert.NotContains(t, stderr.String(), cliSubprocessExitSentinel)
+		})
+	}
 }
