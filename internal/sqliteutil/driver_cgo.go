@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 	"go.kenn.io/kit/search/textmatch"
+	"go.kenn.io/msgvault/internal/sqldialect"
 )
 
 // Available reports whether this build includes the SQLite driver.
@@ -63,7 +64,35 @@ func RegisterFunctions(conn *sqlite3.SQLiteConn) error {
 	if err := conn.RegisterFunc(TimestampKeyFunction, timestampKey, true); err != nil {
 		return fmt.Errorf("register %s: %w", TimestampKeyFunction, err)
 	}
+	if err := conn.RegisterFunc(FTSSegmentFunction, ftsSegment, true); err != nil {
+		return fmt.Errorf("register %s: %w", FTSSegmentFunction, err)
+	}
+	if err := conn.RegisterFunc(FTSHasUnspacedFunction, ftsHasUnspaced, true); err != nil {
+		return fmt.Errorf("register %s: %w", FTSHasUnspacedFunction, err)
+	}
 	return nil
+}
+
+func ftsSegment(value any) any {
+	switch v := value.(type) {
+	case string:
+		return sqldialect.SegmentSQLiteFTSText(v)
+	case []byte:
+		return sqldialect.SegmentSQLiteFTSText(string(v))
+	default:
+		return value
+	}
+}
+
+func ftsHasUnspaced(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return sqldialect.HasUnspacedText(v)
+	case []byte:
+		return sqldialect.HasUnspacedText(string(v))
+	default:
+		return false
+	}
 }
 
 // DriverName returns a go-sqlite3 driver whose every connection configures

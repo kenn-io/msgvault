@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/sqldialect"
 )
 
 // Limit the text and recipient data used for one comparison. Oversized input
@@ -318,7 +320,11 @@ func (s *Store) diagnoseFTSMessage(ctx context.Context, id int64) (FTSDiagnostic
 			doc.CcAddrs += "\n" + doc.voice
 		}
 		err = q.QueryRow(`SELECT COALESCE(subject,'') = ? AND COALESCE(body,'') = ? AND COALESCE(from_addr,'') = ? AND COALESCE(to_addr,'') = ? AND COALESCE(cc_addr,'') = ?, COALESCE(message_id = ?, FALSE) FROM messages_fts WHERE rowid = ?`,
-			doc.Subject, doc.Body, doc.FromAddr, doc.ToAddrs, doc.CcAddrs, id, id).Scan(&content, &auxiliary)
+			sqldialect.SegmentSQLiteFTSText(doc.Subject),
+			sqldialect.SegmentSQLiteFTSText(doc.Body),
+			sqldialect.SegmentSQLiteFTSText(doc.FromAddr),
+			sqldialect.SegmentSQLiteFTSText(doc.ToAddrs),
+			sqldialect.SegmentSQLiteFTSText(doc.CcAddrs), id, id).Scan(&content, &auxiliary)
 	}
 	if s.dialect.IsFTSValueTooLargeError(err) {
 		// If even the expected search data is too large, we cannot establish

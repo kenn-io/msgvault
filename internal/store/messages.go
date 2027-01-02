@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/emailattribution"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 	"go.kenn.io/msgvault/internal/store/docbank/ledger"
@@ -5636,6 +5637,11 @@ func (s *Store) RebuildFTSContext(
 		return 0, err
 	}
 	if maxID == 0 {
+		if !s.IsPostgreSQL() {
+			if err := s.setSQLiteFTSIndexingVersionContext(ctx, CurrentFTSIndexingVersion); err != nil {
+				return 0, fmt.Errorf("record FTS indexing version: %w", err)
+			}
+		}
 		s.setFTS5Available(true)
 		return 0, nil
 	}
@@ -5643,6 +5649,11 @@ func (s *Store) RebuildFTSContext(
 	indexed, err := s.backfillFTSRangeContext(ctx, s.dialect.FTSBackfillBatchSQL(), minID, maxID, progress)
 	if err != nil {
 		return indexed, err
+	}
+	if !s.IsPostgreSQL() {
+		if err := s.setSQLiteFTSIndexingVersionContext(ctx, CurrentFTSIndexingVersion); err != nil {
+			return indexed, fmt.Errorf("record FTS indexing version: %w", err)
+		}
 	}
 	s.setFTS5Available(true)
 	return indexed, nil
@@ -9662,7 +9673,8 @@ func (s *Store) indexSQLiteBeeperSenders(ctx context.Context, tx *loggedTx, from
 		if err := rows.Scan(&id, &raw, &compression, &stored); err != nil {
 			return fmt.Errorf("read Beeper sender: %w", err)
 		}
-		if sender := beeperFTSSender(raw, compression, stored); sender != stored {
+		plainStored := sqldialect.StripSQLiteFTSSeparator(stored)
+		if sender := sqldialect.SegmentSQLiteFTSText(beeperFTSSender(raw, compression, plainStored)); sender != stored {
 			senders[id] = sender
 		}
 	}

@@ -9,10 +9,12 @@ import (
 )
 
 const (
-	driverName           = "msgvault_sqlite3"
-	importDriverName     = "msgvault_sqlite3_import"
-	FoldFunction         = "msgvault_fold"
-	UnicodeLowerFunction = "msgvault_unicode_lower"
+	driverName             = "msgvault_sqlite3"
+	importDriverName       = "msgvault_sqlite3_import"
+	FoldFunction           = "msgvault_fold"
+	UnicodeLowerFunction   = "msgvault_unicode_lower"
+	FTSSegmentFunction     = "msgvault_fts_segment"
+	FTSHasUnspacedFunction = "msgvault_fts_has_unspaced"
 )
 
 var skipDiskSync atomic.Bool

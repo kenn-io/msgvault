@@ -14,7 +14,7 @@ import (
 func newFTSProbeDB(tb testing.TB, columnsizeZero bool) *sql.DB {
 	tb.Helper()
 	req := require.New(tb)
-	db, err := sql.Open("sqlite3", filepath.Join(tb.TempDir(), "probe.db"))
+	db, err := sql.Open((&SQLiteDialect{}).DriverName(), filepath.Join(tb.TempDir(), "probe.db"))
 	req.NoError(err)
 	tb.Cleanup(func() { req.NoError(db.Close()) })
 	_, err = db.ExecContext(tb.Context(), "CREATE TABLE messages (id INTEGER PRIMARY KEY)")

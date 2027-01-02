@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
@@ -16,7 +17,7 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 92
+const SchemaVersion = 93
 
 // TextFoldVersion identifies the text folding behind the stored folded copies:
 // the metadata FTS indexes, the people directory, and filename suggestions.
@@ -122,7 +123,89 @@ func (s *Store) ensureSQLiteFTSSchemaContext(ctx context.Context) (bool, error) 
 	return available, nil
 }
 
-const ftsRebuildRequiredMetadataKey = "fts_rebuild_required"
+const (
+	ftsRebuildRequiredMetadataKey = "fts_rebuild_required"
+	ftsIndexingVersionMetadataKey = "fts_indexing_version"
+)
+
+func (s *Store) sqliteFTSIndexingVersionContext(ctx context.Context) (int, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`, ftsIndexingVersionMetadataKey).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	v, err := strconv.Atoi(val)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid FTS indexing version %q", val)
+	}
+	return v, nil
+}
+
+func (s *Store) setSQLiteFTSIndexingVersionContext(ctx context.Context, version int) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO archive_metadata (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+		ftsIndexingVersionMetadataKey, strconv.Itoa(version),
+	)
+	return err
+}
+
+// upgradeSQLiteFTSUnspacedContext re-segments pre-existing SQLite FTS5 rows
+// that contain unspaced scripts (CJK, Thai, Lao, Khmer, Myanmar) in committed
+// batches so unicode61 indexes searchable clusters instead of whole sentences.
+func (s *Store) upgradeSQLiteFTSUnspacedContext(ctx context.Context) error {
+	if s.IsPostgreSQL() {
+		return nil
+	}
+	version, err := s.sqliteFTSIndexingVersionContext(ctx)
+	if err != nil {
+		return fmt.Errorf("read FTS indexing version: %w", err)
+	}
+	if version >= CurrentFTSIndexingVersion {
+		return nil
+	}
+	var minID, maxID int64
+	err = s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MIN(id), 0), COALESCE(MAX(id), 0) FROM messages_fts_docsize`,
+	).Scan(&minID, &maxID)
+	if s.dialect.IsNoSuchTableError(err) {
+		err = s.db.QueryRowContext(ctx,
+			`SELECT COALESCE(MIN(rowid), 0), COALESCE(MAX(rowid), 0) FROM messages_fts`,
+		).Scan(&minID, &maxID)
+	}
+	if err != nil {
+		return fmt.Errorf("get FTS rowid range: %w", err)
+	}
+	const batchSize = 5000
+	if maxID > 0 {
+		updateSQL := fmt.Sprintf(`UPDATE messages_fts SET
+			subject = %[1]s(subject),
+			body = %[1]s(body),
+			from_addr = %[1]s(from_addr),
+			to_addr = %[1]s(to_addr),
+			cc_addr = %[1]s(cc_addr)
+			WHERE rowid >= ? AND rowid < ?
+			  AND (%[2]s(subject) OR %[2]s(body) OR %[2]s(from_addr) OR %[2]s(to_addr) OR %[2]s(cc_addr))`,
+			sqliteutil.FTSSegmentFunction, sqliteutil.FTSHasUnspacedFunction)
+		for cursor := minID; cursor <= maxID; cursor += batchSize {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := s.withTxContext(ctx, func(tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, updateSQL, cursor, cursor+batchSize)
+				return err
+			}); err != nil {
+				return fmt.Errorf("upgrade SQLite FTS segmentation batch [%d, %d): %w", cursor, cursor+batchSize, err)
+			}
+		}
+	}
+	if err := s.setSQLiteFTSIndexingVersionContext(ctx, CurrentFTSIndexingVersion); err != nil {
+		return fmt.Errorf("record FTS indexing version: %w", err)
+	}
+	return nil
+}
 
 func (s *Store) ftsRebuildRequiredContext(ctx context.Context) (bool, error) {
 	var val string
@@ -213,10 +296,17 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 	// defer the completeness scan plus backfill/rebuild so daemon startup stays
 	// non-blocking.
 	s.setFTS5Available(true)
-	if !ftsCreatedNow && !needsMetadata && !rebuildRequired {
+	ftsVersion, err := s.sqliteFTSIndexingVersionContext(ctx)
+	if err != nil {
+		return fmt.Errorf("read FTS indexing version: %w", err)
+	}
+	needsFTSUpgrade := ftsVersion < CurrentFTSIndexingVersion
+	if !ftsCreatedNow && !needsMetadata && !rebuildRequired && !needsFTSUpgrade {
 		return nil
 	}
-	s.setFTSSearchReady(false)
+	if ftsCreatedNow || needsMetadata || rebuildRequired {
+		s.setFTSSearchReady(false)
+	}
 	reconcile := func(ctx context.Context) error {
 		if rebuildRequired {
 			s.setFTSSearchReady(false)
@@ -227,15 +317,24 @@ func (s *Store) reconcileSQLiteFTSCapabilityContext(ctx context.Context, deferre
 				return fmt.Errorf("clear FTS rebuild marker: %w", err)
 			}
 			rebuildRequired = false
+			needsFTSUpgrade = false
 		} else {
-			needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
-			if err != nil {
-				return fmt.Errorf("probe FTS backfill state: %w", err)
-			}
-			if needsFTSBackfill {
-				if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
-					return fmt.Errorf("backfill full-text search index: %w", err)
+			if ftsCreatedNow || needsMetadata {
+				needsFTSBackfill, err := s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
+				if err != nil {
+					return fmt.Errorf("probe FTS backfill state: %w", err)
 				}
+				if needsFTSBackfill {
+					if _, err := s.backfillFTSMissingContext(ctx, nil); err != nil {
+						return fmt.Errorf("backfill full-text search index: %w", err)
+					}
+				}
+			}
+			if needsFTSUpgrade {
+				if err := s.upgradeSQLiteFTSUnspacedContext(ctx); err != nil {
+					return fmt.Errorf("upgrade full-text search segmentation: %w", err)
+				}
+				needsFTSUpgrade = false
 			}
 			s.setFTSSearchReady(true)
 		}

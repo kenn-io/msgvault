@@ -10,10 +10,11 @@ import (
 	"go.kenn.io/msgvault/internal/store/dbschema"
 )
 
-// CurrentFTSIndexingVersion identifies the PostgreSQL search format.
-// Version 3 normalizes punctuation before building the weighted vector.
+// CurrentFTSIndexingVersion identifies the full-text search index format.
+// Version 4 segments unspaced scripts (CJK, Thai, Lao, Khmer, Myanmar) into
+// searchable clusters on both SQLite FTS5 and PostgreSQL tsvector.
 const (
-	CurrentFTSIndexingVersion = 3
+	CurrentFTSIndexingVersion = 4
 	postgresDriverName        = "pgx"
 )
 

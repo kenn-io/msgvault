@@ -499,12 +499,15 @@ func (tdb *TestDB) EnableFTS() {
 		tdb.T.Skipf("FTS5 not available in this SQLite build: %v", err)
 	}
 
+	seg := func(expr string) string {
+		return sqliteutil.FTSSegmentFunction + "(" + expr + ")"
+	}
 	_, err = tdb.DB.ExecContext(tdb.T.Context(), `
 		INSERT INTO messages_fts (rowid, message_id, subject, body, from_addr, to_addr, cc_addr)
-		SELECT m.id, m.id, COALESCE(m.subject, ''), COALESCE(mb.body_text, ''),
-			COALESCE((SELECT p.email_address FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), ''),
-			COALESCE((SELECT GROUP_CONCAT(p.email_address, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'to'), ''),
-			COALESCE((SELECT GROUP_CONCAT(p.email_address, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'cc'), '')
+		SELECT m.id, m.id, `+seg("COALESCE(m.subject, '')")+`, `+seg("COALESCE(mb.body_text, '')")+`,
+			`+seg("COALESCE((SELECT p.email_address FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), '')")+`,
+			`+seg("COALESCE((SELECT GROUP_CONCAT(p.email_address, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'to'), '')")+`,
+			`+seg("COALESCE((SELECT GROUP_CONCAT(p.email_address, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = 'cc'), '')")+`
 		FROM messages m
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
 	`)

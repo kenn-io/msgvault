@@ -38,6 +38,16 @@ func TestSQLiteBuildFTSTerm(t *testing.T) {
 			terms:   []string{"a*b"},
 			wantArg: `"ab"*`,
 		},
+		{
+			name:    "unspaced script segmented without trailing wildcard",
+			terms:   []string{"東京"},
+			wantArg: "\"東\x1f京\"",
+		},
+		{
+			name:    "unspaced script followed by latin keeps prefix wildcard",
+			terms:   []string{"東京exam"},
+			wantArg: "\"東\x1f京\x1fexam\"*",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

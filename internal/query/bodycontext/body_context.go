@@ -196,7 +196,7 @@ func sqliteSearchableBodyContextTerms(ctx context.Context, terms []string) ([]st
 		// querydialect.SQLite removes embedded '*' before quoting the MATCH
 		// phrase, so probe the same literal text rather than tokenizing '*' as
 		// a separator here.
-		args = append(args, i+1, i, strings.ReplaceAll(term, "*", ""))
+		args = append(args, i+1, i, sqldialect.SegmentSQLiteFTSText(strings.ReplaceAll(term, "*", "")))
 	}
 	if _, err := scratch.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO term_probe(rowid, term_id, body) VALUES %s
@@ -331,18 +331,21 @@ func (e *Reader) Extract(
 		if !ok {
 			return fmt.Errorf("message %d body context references an unknown chunk", item.messageID)
 		}
-		searchChunk := chunk
+		searchBody := chunk.body
 		var offsets []int
-		if e.Dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
-			searchChunk.body, offsets = sqldialect.FoldFTSText(chunk.body)
+		switch e.Dialect.BodyContextBackend() {
+		case querydialect.BodyContextPostgreSQL:
+			searchBody, offsets = sqldialect.FoldFTSText(chunk.body)
+		case querydialect.BodyContextSQLite:
+			searchBody, offsets = sqldialect.SegmentSQLiteFTSTextWithOffsets(chunk.body)
 		}
 		fragmentStart := bodyContextFragmentStart(
-			searchChunk, plain, spans, states[item.messageID],
+			chunk, searchBody, offsets, plain, spans, states[item.messageID],
 		)
 		if fragmentStart < 0 {
 			return fmt.Errorf("message %d backend-native body context does not align with its source chunk", item.messageID)
 		}
-		if e.Dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
+		if offsets != nil {
 			start := offsets[fragmentStart]
 			end := offsets[fragmentStart+len(plain)]
 			for i := range spans {
@@ -614,7 +617,7 @@ func (e *Reader) canonicalBodyContextMatches(
 		args := make([]any, 0, 3*len(ids))
 		for i, messageID := range ids {
 			values[i] = "(?, ?, ?)"
-			args = append(args, i+1, messageID, bodies[messageID])
+			args = append(args, i+1, messageID, sqldialect.SegmentSQLiteFTSText(bodies[messageID]))
 		}
 		if _, err := scratch.ExecContext(ctx, fmt.Sprintf(`
 			INSERT INTO canonical_bodies(rowid, message_id, body) VALUES %s
@@ -652,7 +655,7 @@ func (e *Reader) canonicalBodyContextMatches(
 	queryValues := make([]string, len(terms))
 	for group, term := range terms {
 		queryValues[group] = fmt.Sprintf("(%d, ?::text)", group)
-		args = append(args, sqldialect.CanonicalFTSText(term))
+		args = append(args, sqldialect.PostgreSQLCanonicalPattern(term))
 	}
 	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
 		WITH
@@ -661,7 +664,7 @@ func (e *Reader) canonicalBodyContextMatches(
 		SELECT b.message_id, q.group_id
 		FROM canonical_bodies b
 		CROSS JOIN query_groups q
-		WHERE strpos(' ' || b.body, ' ' || q.query) > 0
+		WHERE strpos(' ' || b.body || ' ', q.query) > 0
 	`, strings.Join(sourceValues, ", "), strings.Join(queryValues, ", ")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query PostgreSQL canonical body-context probe: %w", err)
@@ -760,18 +763,20 @@ func (item parsedBodyContext) spanInChunk(span bodyContextSpan) bodyContextSpan 
 // so any safe occurrence is equivalent for context purposes.
 func bodyContextFragmentStart(
 	chunk bodyContextChunk,
+	searchBody string,
+	offsets []int,
 	plain string,
 	spans []bodyContextSpan,
 	state bodyContextSourceState,
 ) int {
-	if plain == "" || len(spans) == 0 || len(plain) > len(chunk.body) {
+	if plain == "" || len(spans) == 0 || len(plain) > len(searchBody) {
 		return -1
 	}
 	first := -1
 	searchFrom := 0
 	outer := bodyContextSpan{start: spans[0].start, end: spans[len(spans)-1].end}
-	for searchFrom <= len(chunk.body)-len(plain) {
-		relative := strings.Index(chunk.body[searchFrom:], plain)
+	for searchFrom <= len(searchBody)-len(plain) {
+		relative := strings.Index(searchBody[searchFrom:], plain)
 		if relative < 0 {
 			break
 		}
@@ -779,9 +784,15 @@ func bodyContextFragmentStart(
 		if first < 0 {
 			first = offset
 		}
+		spanStart := offset + outer.start
+		spanEnd := offset + outer.end
+		if offsets != nil {
+			spanStart = offsets[spanStart]
+			spanEnd = offsets[spanEnd]
+		}
 		if bodyContextSpanIsSafe(chunk, bodyContextSpan{
-			start: offset + outer.start,
-			end:   offset + outer.end,
+			start: spanStart,
+			end:   spanEnd,
 		}, state) {
 			return offset
 		}
@@ -818,7 +829,7 @@ func (e *Reader) sqliteBodyContexts(
 	args := make([]any, 0, 4*len(chunks))
 	for i, chunk := range chunks {
 		values[i] = "(?, ?, ?, ?)"
-		args = append(args, chunk.id, chunk.messageID, chunk.id, chunk.body)
+		args = append(args, chunk.id, chunk.messageID, chunk.id, sqldialect.SegmentSQLiteFTSText(chunk.body))
 	}
 	if _, err := scratch.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO body_chunks(rowid, message_id, chunk_id, body) VALUES %s
@@ -880,13 +891,13 @@ func (e *Reader) postgresBodyContexts(
 			continue
 		}
 		queryValues = append(queryValues, fmt.Sprintf("(%d, to_tsquery('simple', ?), ?::text)", group))
-		args = append(args, arg, sqldialect.CanonicalFTSText(term))
+		args = append(args, arg, sqldialect.PostgreSQLCanonicalPattern(term))
 	}
 	if len(queryValues) == 0 {
 		return nil, errors.New("message body context query has no searchable terms")
 	}
 	options := fmt.Sprintf(
-		"StartSel=%s, StopSel=%s, MaxWords=64, MinWords=1, MaxFragments=1, FragmentDelimiter=%s",
+		"StartSel=%s, StopSel=%s, MaxWords=64, MinWords=1, ShortWord=0, MaxFragments=1, FragmentDelimiter=%s",
 		markers.start, markers.end, markers.ellipsis,
 	)
 	args = append(args, options)
@@ -898,7 +909,7 @@ func (e *Reader) postgresBodyContexts(
 			ts_headline('simple', c.body, q.query, ?) AS marked
 		FROM chunks c
 		CROSS JOIN query_groups q
-		WHERE strpos(' ' || c.canonical, ' ' || q.pattern) > 0
+		WHERE strpos(' ' || c.canonical || ' ', q.pattern) > 0
 		ORDER BY c.message_id, q.group_id, c.chunk_id
 	`, strings.Join(chunkValues, ", "), strings.Join(queryValues, ", ")), args...)
 	if err != nil {
@@ -958,7 +969,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 			}
 			continue
 		}
-		queryArg := sqldialect.CanonicalFTSText(terms[item.group])
+		queryArg := sqldialect.PostgreSQLCanonicalPattern(terms[item.group])
 		foundBudget := false
 		for start := range item.spans {
 			for width := 1; width <= lexemeCount && start+width <= len(item.spans); width++ {
@@ -1013,7 +1024,7 @@ func (e *Reader) validatePostgresBodyContextCandidates(
 		WITH candidates(candidate_id, fragment, query_text) AS (VALUES %s)
 		SELECT candidate_id
 		FROM candidates
-		WHERE strpos(' ' || fragment, ' ' || query_text) > 0
+		WHERE strpos(' ' || fragment || ' ', query_text) > 0
 		ORDER BY candidate_id
 	`, strings.Join(values, ", ")), args...)
 	if err != nil {
