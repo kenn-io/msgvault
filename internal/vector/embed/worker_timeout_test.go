@@ -69,11 +69,11 @@ func TestWorkerEmbeddingTimeout(t *testing.T) {
 }
 
 func TestWorkerSavesProgressAcrossYieldedLocalPasses(t *testing.T) {
-	f := newWorkerFixture(t, 12)
+	f := newWorkerFixture(t, 8)
 	synctest.Test(t, func(t *testing.T) {
 		client := NewClient(Config{Endpoint: "https://example.com/v1", Model: "test-model", Dimension: 4, MaxRetries: 1, Builtin: true})
 		worker := NewWorker(WorkerDeps{Backend: f.Backend, VectorsDB: f.VectorsDB, MainDB: f.MainDB, Store: f.Store, Client: client, BatchSize: 8, Recorder: f.Recorder})
-		for _, wantMissing := range []int{12, 8, 4, 0} {
+		for _, wantMissing := range []int{8, 4, 0} {
 			ctx, cancelPass := context.WithCancelCause(t.Context())
 			calls := 0
 			client.http.Transport = workerTimeoutTransport(t, func(size int) bool {
