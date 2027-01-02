@@ -115,7 +115,8 @@ mise, compiles the pinned DuckDB native library, and caches the library under
 `%LOCALAPPDATA%\msgvault\build-cache`; subsequent builds reuse both. Set
 `MSGVAULT_BUILD_CACHE` to use another location for the library, or pass
 `-RebuildDuckDB` to rebuild it. The toolchain stays in mise's own data
-directory, so you can delete an old `build-cache\toolchains` directory.
+directory, so you can delete an old `toolchains` directory from the msgvault
+build cache.
 
 ### Container builds
 
@@ -546,9 +547,12 @@ explains the format and how to audit it.
 [mise](https://mise.jdx.dev/) installs the tools that these checks need.
 `mise.toml` lists the tools for each task and `mise.lock` holds their versions
 and checksums. After editing the tools in `mise.toml`, run `mise lock` and
-commit both files. A tool in your personal mise config that no lockfile covers
-stops every `mise run` in this repository, even if the tool is installed; run
-`mise settings set locked_scopes project` once to exempt your own tools.
+commit both files.
+
+If your personal mise config lists a tool with no lockfile entry, every
+`mise run` here fails, even if the tool is installed. To exempt your own tools,
+run `mise settings set locked_scopes project` once. This changes your global mise
+settings, so it applies in every repository.
 
 ```bash
 # Format code
