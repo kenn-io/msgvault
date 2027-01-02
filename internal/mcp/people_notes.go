@@ -32,7 +32,7 @@ type NamedPersonPromoter interface {
 var namedPromotionDefinition = sync.OnceValue(func() toolDefinition {
 	definition := promotePersonDefinition(nil)
 	definition.outputSchema = operationalOutputSchema(definition.outputSchema)
-	definition.description += " Optional display_name seeds a new profile; omitted or null uses observed names, empty leaves the name unset, and re-promotion preserves the existing name. A string name, including empty, requires confirmation."
+	definition.description += " Optional display_name seeds a new profile; omitted or null uses observed names, empty leaves the name unset, and re-promotion preserves the existing name. An explicit string name uses enrichment provenance, so CardDAV publication requires review. A string name, including empty, requires confirmation."
 	definition.inputSchema = closedObject(map[string]*jsonschema.Schema{
 		contract.ArgParticipantID: safeIDSchema("Observed participant ID to promote"),
 		"display_name":            {Types: []string{"string", "null"}, Description: "Optional initial name; null uses the observed name, empty leaves it unset"},

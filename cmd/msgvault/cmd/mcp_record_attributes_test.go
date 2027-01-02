@@ -180,24 +180,29 @@ func TestMCPAttributeProvenance(t *testing.T) {
 		require.NoError(err)
 		return result
 	}
-	// MCP fills blank provenance.
-	for _, tc := range []struct{ source, actor, wantSource, wantActor, supplied string }{
-		{"", "", "enrichment", "mcp", ""},
-		{" ", "  \t ", "enrichment", "mcp", ""},
-		{"user", "", "user", "mcp", `"supplied_by_assistant":["source"]`},
-		{"", "owner", "enrichment", "owner", `"supplied_by_assistant":["actor"]`},
-		{"user", "owner", "user", "owner", `"supplied_by_assistant":["source","actor"]`},
+	// MCP always writes enrichment provenance and rejects caller-supplied source.
+	for _, source := range []any{"user", "enrichment", "", " ", nil} {
+		args := map[string]any{"person_id": person, "slug": store.AttributeSlugPrimaryChannel, "value": map[string]any{"type": "text", "text": "email"}, "source": source}
+		assert.True(call("set_person_attribute", args).IsError, "source=%v", source)
+		_, err := b.OperationDisclosure(t.Context(), "set_person_attribute", args)
+		attributeRefused(t, err, "invalid_arguments")
+		attributeError(t, attributeOperation(t, b, "set_person_attribute", args), "invalid_arguments")
+	}
+	assert.Empty(approvals)
+	assert.Empty(attributeValues(t, st, person, store.AttributeSlugPrimaryChannel))
+
+	for _, tc := range []struct{ actor, wantActor, supplied string }{
+		{"", "mcp", ""},
+		{"  \t ", "mcp", ""},
+		{"owner", "owner", `"supplied_by_assistant":["actor"]`},
 	} {
 		args := map[string]any{"person_id": person, "slug": store.AttributeSlugPrimaryChannel, "value": map[string]any{"type": "text", "text": "email"}}
-		if tc.source != "" {
-			args["source"] = tc.source
-		}
 		if tc.actor != "" {
 			args["actor"] = tc.actor
 		}
 		require.False(call("set_person_attribute", args).IsError)
 		assert.Contains(approvals[len(approvals)-1], fmt.Sprintf(`"actor":%q`, tc.wantActor))
-		assert.Contains(approvals[len(approvals)-1], fmt.Sprintf(`"source":%q`, tc.wantSource))
+		assert.Contains(approvals[len(approvals)-1], `"source":"enrichment"`)
 		if tc.supplied == "" {
 			assert.NotContains(approvals[len(approvals)-1], `"supplied_by_assistant"`)
 		} else {
@@ -205,9 +210,26 @@ func TestMCPAttributeProvenance(t *testing.T) {
 		}
 		values := attributeValues(t, st, person, store.AttributeSlugPrimaryChannel)
 		require.Len(values, 1)
-		assert.Equal(store.Provenance(tc.wantSource), values[0].Source)
+		assert.Equal(store.ProvenanceEnrichment, values[0].Source)
 		assert.Equal(tc.wantActor, *values[0].Actor)
 	}
+
+	// Setting a vCard-mapped attribute over MCP advances CardDAV inference review state.
+	vcardProp := "X-MCP-FAVORITE"
+	_, err := st.CreateAttributeDefinitionContext(t.Context(), store.AttributeDefinitionInput{
+		UniversalID: "a1c9a03d-5cf0-4d3b-a029-4248d56ef3c1", ObjectType: store.AttributeObjectPerson,
+		Slug: "mcp_favorite", Label: "MCP favorite",
+		ValueType: store.AttributeValueText, FieldType: store.AttributeFieldText,
+		Ownership: store.AttributeOwnershipUser, APIMutable: true, IsDeletable: true,
+		VCardProperty: &vcardProp,
+	})
+	require.NoError(err)
+	require.False(call("set_person_attribute", map[string]any{
+		"person_id": person, "slug": "mcp_favorite", "value": map[string]any{"type": "text", "text": "oolong"},
+	}).IsError)
+	var inferenceRev int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), person).Scan(&inferenceRev))
+	assert.Positive(inferenceRev)
 }
 
 func TestMCPAttributePersonDefinitions(t *testing.T) {

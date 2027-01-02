@@ -748,6 +748,24 @@ func (c CreateCommunicationServiceRequestScopePolicy) Validate() error {
 	}
 }
 
+// CreatePersonRequestSource Provenance of an explicit display_name; defaults to user
+type CreatePersonRequestSource string
+
+const (
+	Enrichment CreatePersonRequestSource = "enrichment"
+	User       CreatePersonRequestSource = "user"
+)
+
+// Validate checks if the CreatePersonRequestSource value is valid
+func (c CreatePersonRequestSource) Validate() error {
+	switch c {
+	case Enrichment, User:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CreatePersonRequestSource value, got: %v", c))
+	}
+}
+
 type DecidePersonMergeCandidateRequestDecision string
 
 const (
@@ -828,19 +846,19 @@ func (d DraftRequestOperation) Validate() error {
 type EmploymentBodySource string
 
 const (
-	ArchiveObservation EmploymentBodySource = "archive_observation"
-	CarddavImport      EmploymentBodySource = "carddav_import"
-	Enrichment         EmploymentBodySource = "enrichment"
-	Extraction         EmploymentBodySource = "extraction"
-	System             EmploymentBodySource = "system"
-	User               EmploymentBodySource = "user"
-	VcardImport        EmploymentBodySource = "vcard_import"
+	ArchiveObservation             EmploymentBodySource = "archive_observation"
+	CarddavImport                  EmploymentBodySource = "carddav_import"
+	EmploymentBodySourceEnrichment EmploymentBodySource = "enrichment"
+	EmploymentBodySourceUser       EmploymentBodySource = "user"
+	Extraction                     EmploymentBodySource = "extraction"
+	System                         EmploymentBodySource = "system"
+	VcardImport                    EmploymentBodySource = "vcard_import"
 )
 
 // Validate checks if the EmploymentBodySource value is valid
 func (e EmploymentBodySource) Validate() error {
 	switch e {
-	case ArchiveObservation, CarddavImport, Enrichment, Extraction, System, User, VcardImport:
+	case ArchiveObservation, CarddavImport, EmploymentBodySourceEnrichment, EmploymentBodySourceUser, Extraction, System, VcardImport:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EmploymentBodySource value, got: %v", e))
@@ -2604,6 +2622,24 @@ func (p ParticipantCompletionHTTPRowKind) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ParticipantCompletionHTTPRowKind value, got: %v", p))
+	}
+}
+
+// PatchPersonRequestSource Provenance of the display_name change; defaults to user
+type PatchPersonRequestSource string
+
+const (
+	PatchPersonRequestSourceEnrichment PatchPersonRequestSource = "enrichment"
+	PatchPersonRequestSourceUser       PatchPersonRequestSource = "user"
+)
+
+// Validate checks if the PatchPersonRequestSource value is valid
+func (p PatchPersonRequestSource) Validate() error {
+	switch p {
+	case PatchPersonRequestSourceEnrichment, PatchPersonRequestSourceUser:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PatchPersonRequestSource value, got: %v", p))
 	}
 }
 

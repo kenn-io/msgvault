@@ -4047,6 +4047,12 @@ components:
         participant_id:
           format: int64
           type: integer
+        source:
+          description: Provenance of an explicit display_name; defaults to user
+          enum:
+            - user
+            - enrichment
+          type: string
       required:
         - participant_id
       type: object
@@ -12232,6 +12238,12 @@ components:
           x-oapi-codegen-extra-tags:
             validate: omitempty
           x-omitempty: false
+        source:
+          description: Provenance of the display_name change; defaults to user
+          enum:
+            - user
+            - enrichment
+          type: string
       required:
         - display_name
       type: object

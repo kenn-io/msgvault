@@ -3782,6 +3782,24 @@ func (c CreatePersonRelationshipRequest) Validate() error {
 type CreatePersonRequest struct {
 	DisplayName   *string `json:"display_name,omitzero"`
 	ParticipantID int64   `json:"participant_id"`
+
+	// Source Provenance of an explicit display_name; defaults to user
+	Source *CreatePersonRequestSource `json:"source,omitempty"`
+}
+
+func (c CreatePersonRequest) Validate() error {
+	var errors runtime.ValidationErrors
+	if c.Source != nil {
+		if v, ok := any(c.Source).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Source", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CreateRelationshipTypeRequest struct {
@@ -11926,10 +11944,29 @@ type PatchPersonRelationshipRequest struct {
 
 type PatchPersonRequest struct {
 	DisplayName *string `json:"display_name" validate:"omitempty"`
+
+	// Source Provenance of the display_name change; defaults to user
+	Source *PatchPersonRequestSource `json:"source,omitempty"`
 }
 
 func (p PatchPersonRequest) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+	var errors runtime.ValidationErrors
+	if p.DisplayName != nil {
+		if err := typesValidator.Var(p.DisplayName, "required"); err != nil {
+			errors = errors.Append("DisplayName", err)
+		}
+	}
+	if p.Source != nil {
+		if v, ok := any(p.Source).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Source", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type PatchRelationshipTypeRequest struct {
