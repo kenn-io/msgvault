@@ -307,11 +307,12 @@ jobs:
       - name: Check store imports
         run: make store-imports-check
 
-      - name: Fetch Go checkers
-        run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make huma-check lint-workflow-retries
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
 
       - name: Check Huma API contracts
-        run: make huma-check
+        run: kit-retry 3 5 make huma-check lint-workflow-retries
 
       - name: Install lint tools
         run: |
@@ -1087,23 +1088,25 @@ jobs:
 
       - name: Install SQLite development headers
         shell: bash
-        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
+        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-make mingw-w64-x86_64-sqlite3
 
-      # Build the same custom linter as `make custom-gcl` from PowerShell.
+      - uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
+
       # Two runs lost their runner inside this work with no log. GitHub still
       # records when each step starts, so separate steps show whether the
       # runner went silent while building or while linting.
+      # Use the native Windows make. MSYS2's own make has a different runtime from
+      # Git Bash, and most environment variables are lost between the two.
       - name: Build custom linter
-        shell: pwsh
+        shell: bash
         env: &windows-lint-env
           CGO_ENABLED: "1"
           CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
-        run: |
-          $version = (Select-String -Path Makefile -Pattern '^FASTGCL_VERSION := (\S+)').Matches[0].Groups[1].Value
-          bash -c 'kit-retry 3 5 go run "go.kenn.io/fastgcl@$1" -destination "$2" -name custom-gcl' -- "$version" "$env:RUNNER_TEMP"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: kit-retry 3 5 C:/msys64/mingw64/bin/mingw32-make.exe custom-gcl CI_TOOLS_BIN="$(cygpath -m "$RUNNER_TEMP")"
 
       - name: Lint
         shell: pwsh
