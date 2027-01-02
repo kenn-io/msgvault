@@ -309,10 +309,6 @@ jobs:
         with:
           install: false
 
-      # Retry only the tool downloads, so a failed check reports its errors once.
-      - name: Install check tools
-        run: kit-retry 3 5 mise install --include-task-tools
-
       - name: Check Huma API contracts
         run: make huma-check
 
@@ -1023,12 +1019,6 @@ jobs:
       - uses: jdx/mise-action@v5.6.2
         with:
           install: false
-
-      # Installs the tools of every task, including Intel SDE. Retry only the
-      # downloads, so a failed check reports its errors once.
-      - name: Install task tools
-        shell: bash
-        run: kit-retry 3 5 mise install --include-task-tools
 
       # The bundled Windows DuckDB library runs x86-64-v3 instructions from
       # C++ constructors, before Go starts. internal/cpucheck must name the
