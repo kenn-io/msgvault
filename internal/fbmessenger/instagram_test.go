@@ -858,14 +858,24 @@ func TestImportInstagramRequestStrangerSeparatedFromFriend(t *testing.T) {
 	assert.Equal(1, bobContacts)
 	assert.NotZero(bobSender)
 
-	// Re-importing when a previously unaccepted request is moved to inbox promotes it cleanly.
+	// Re-importing when a previously unaccepted request is moved to inbox keeps
+	// its history (and new messages in that thread) on its saved profile instead
+	// of moving them onto a friend with the same display name.
 	require.NoError(os.RemoveAll(filepath.Join(root, "your_instagram_activity", "messages", "message_requests", "ann_stranger_2")))
-	writeThread("inbox", "ann_stranger_2", "Ann Lee", "Ann Lee", "From stranger request", 1730500060000)
+	pAccepted := filepath.Join(root, "your_instagram_activity", "messages", "inbox", "ann_stranger_2", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pAccepted), 0755))
+	require.NoError(os.WriteFile(pAccepted, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730500060000,"content":"From stranger request","type":"Generic"},
+		{"sender_name":"Ann Lee","timestamp_ms":1730500180000,"content":"Follow-up after accept","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"inbox/ann_stranger_2"}`), 0600))
 	_, err = ImportInstagram(t.Context(), st, opts)
 	require.NoError(err)
-	var promotedSender int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'From stranger request'`).Scan(&promotedSender))
-	assert.Equal(friendSender, promotedSender)
+	var afterAcceptSender, followUpSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'From stranger request'`).Scan(&afterAcceptSender))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Follow-up after accept'`).Scan(&followUpSender))
+	assert.Equal(strangerSender, afterAcceptSender, "accepting a request must keep its history on its saved profile")
+	assert.Equal(strangerSender, followUpSender, "follow-up messages in an accepted request must stay on the same saved profile")
+	assert.NotEqual(friendSender, afterAcceptSender, "accepting a request must not move history to a same-named friend")
 }
 
 func TestImportInstagramDefaultIdentityCountsReceivedAsInbound(t *testing.T) {
@@ -1184,5 +1194,139 @@ func TestImportInstagramRequestEdgeCases(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Friend msg'`).Scan(&friendSender))
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Dup-key request stranger'`).Scan(&strangerSender))
 		assert.NotEqual(friendSender, strangerSender, "conflicting inbox directories must not promote stranger into friend")
+	})
+}
+
+func TestImportInstagramOlderRequestReplayBeforeOwnerReplyKeepsSavedProfile(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Step 1: Import an accepted inbox conversation before the owner has replied
+	// (and clear metadata to match a pre-metadata archive).
+	inboxRoot := t.TempDir()
+	pInbox := filepath.Join(inboxRoot, "your_instagram_activity", "messages", "inbox", "ann_no_reply_1", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pInbox), 0755))
+	require.NoError(os.WriteFile(pInbox, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730800000000,"content":"Accepted without owner reply","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"inbox/ann_no_reply_1"}`), 0600))
+	opts := InstagramImportOptions{RootDir: inboxRoot, Account: "orbit.example", SelfName: "Nova Example"}
+	_, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET metadata = NULL`)
+	require.NoError(err)
+
+	var savedSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Accepted without owner reply'`).Scan(&savedSender))
+
+	// Step 2: Replay an older message_requests export for the same thread.
+	reqRoot := t.TempDir()
+	pReq := filepath.Join(reqRoot, "your_instagram_activity", "messages", "message_requests", "ann_no_reply_1", "message_1.json")
+	require.NoError(os.MkdirAll(filepath.Dir(pReq), 0755))
+	require.NoError(os.WriteFile(pReq, []byte(`{"participants":[{"name":"Nova Example"},{"name":"Ann Lee"}],"messages":[
+		{"sender_name":"Ann Lee","timestamp_ms":1730800000000,"content":"Accepted without owner reply","type":"Generic"}
+	],"title":"Ann Lee","thread_path":"message_requests/ann_no_reply_1"}`), 0600))
+	_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: reqRoot, Account: "orbit.example", SelfName: "Nova Example"})
+	require.NoError(err)
+
+	var afterSender int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'Accepted without owner reply'`).Scan(&afterSender))
+	assert.Equal(savedSender, afterSender, "replaying an older message request before the owner replied must keep the saved inbox profile")
+}
+
+func TestImportInstagramOwnerProfileRenameAndSavedIdentitySurvival(t *testing.T) {
+	t.Run("owner profile rename does not mark incoming messages from old name as owner", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// Step 1: Initial export with owner named "Nova Old".
+		export1 := t.TempDir()
+		p1 := filepath.Join(export1, "your_instagram_activity", "messages", "inbox", "friend_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p1), 0755))
+		require.NoError(os.WriteFile(p1, []byte(`{"participants":[{"name":"Nova Old"},{"name":"Friend Example"}],"messages":[
+			{"sender_name":"Nova Old","timestamp_ms":1730900000000,"content":"Owner before rename","type":"Generic"},
+			{"sender_name":"Friend Example","timestamp_ms":1730900060000,"content":"Friend before rename","type":"Generic"}
+		],"title":"Friend Example","thread_path":"inbox/friend_1"}`), 0600))
+		_, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export1, Account: "orbit.example", SelfName: "Nova Old"})
+		require.NoError(err)
+		assert.Equal(activityrecord.DirectionOutbound, testutil.MessageDirection(t, st, "Owner before rename"))
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Friend before rename"))
+
+		// Step 2: Owner renames profile to "Nova New". Another user named
+		// "Nova Old" sends an incoming message, and Friend sends a new reply.
+		export2 := t.TempDir()
+		p2Friend := filepath.Join(export2, "your_instagram_activity", "messages", "inbox", "friend_1", "message_1.json")
+		p2Other := filepath.Join(export2, "your_instagram_activity", "messages", "inbox", "other_old_name", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p2Friend), 0755))
+		require.NoError(os.MkdirAll(filepath.Dir(p2Other), 0755))
+		require.NoError(os.WriteFile(p2Friend, []byte(`{"participants":[{"name":"Nova New"},{"name":"Friend Example"}],"messages":[
+			{"sender_name":"Friend Example","timestamp_ms":1730900060000,"content":"Friend before rename","type":"Generic"},
+			{"sender_name":"Friend Example","timestamp_ms":1730900120000,"content":"Friend after rename","type":"Generic"}
+		],"title":"Friend Example","thread_path":"inbox/friend_1"}`), 0600))
+		require.NoError(os.WriteFile(p2Other, []byte(`{"participants":[{"name":"Nova New"},{"name":"Nova Old"}],"messages":[
+			{"sender_name":"Nova Old","timestamp_ms":1730900180000,"content":"Incoming from someone named Nova Old","type":"Generic"}
+		],"title":"Nova Old","thread_path":"inbox/other_old_name"}`), 0600))
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export2, Account: "orbit.example", SelfName: "Nova New"})
+		require.NoError(err)
+
+		var incomingFromMe, oldOutgoingFromMe bool
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Incoming from someone named Nova Old'`).Scan(&incomingFromMe))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Owner before rename'`).Scan(&oldOutgoingFromMe))
+		assert.False(incomingFromMe, "incoming message from another contact with the owner's old name must not count as from me")
+		assert.True(oldOutgoingFromMe, "previously archived outgoing message from the owner must remain from me")
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Incoming from someone named Nova Old"))
+		assert.Equal(activityrecord.DirectionInbound, testutil.MessageDirection(t, st, "Friend after rename"))
+		assert.Equal(activityrecord.DirectionOutbound, testutil.MessageDirection(t, st, "Owner before rename"))
+
+		// Step 3: Replaying the older export with the old self-name must not
+		// flip the owner identity back to "Nova Old" once "Nova Old" is known
+		// to be an incoming sender.
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export1, Account: "orbit.example", SelfName: "Nova Old"})
+		require.NoError(err)
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Incoming from someone named Nova Old'`).Scan(&incomingFromMe))
+		assert.False(incomingFromMe, "replaying an older export must not flip incoming messages back to from me")
+	})
+
+	t.Run("unseen self-name and manually confirmed owner identity survive later imports", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		export1 := t.TempDir()
+		p1 := filepath.Join(export1, "your_instagram_activity", "messages", "inbox", "friend_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p1), 0755))
+		require.NoError(os.WriteFile(p1, []byte(`{"participants":[{"name":"Nova Saved"},{"name":"Friend Example"}],"messages":[
+			{"sender_name":"Friend Example","timestamp_ms":1730950000000,"content":"Hello saved owner","type":"Generic"}
+		],"title":"Friend Example","thread_path":"inbox/friend_1"}`), 0600))
+		summary, err := ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export1, Account: "orbit.example", SelfName: "Nova Saved"})
+		require.NoError(err)
+		savedEmail := instagramAddress("orbit.example", "", "Nova Saved").Email
+
+		// Passing a self-name that does not appear in the export must leave the
+		// saved owner identity untouched.
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export1, Account: "orbit.example", SelfName: "Unseen Typo"})
+		require.NoError(err)
+		ids, err := st.ListAccountIdentitiesContext(t.Context(), summary.SourceID)
+		require.NoError(err)
+		require.Len(ids, 1)
+		assert.Equal(savedEmail, ids[0].Address)
+
+		// A manually confirmed owner identity must survive even when another
+		// display name appears in a later export.
+		manualEmail := "manual-owner@example.com"
+		require.NoError(st.AddAccountIdentityContext(t.Context(), summary.SourceID, manualEmail, "manual"))
+		_, err = st.RemoveAccountIdentityContext(t.Context(), summary.SourceID, savedEmail)
+		require.NoError(err)
+
+		export2 := t.TempDir()
+		p2 := filepath.Join(export2, "your_instagram_activity", "messages", "inbox", "friend_1", "message_1.json")
+		require.NoError(os.MkdirAll(filepath.Dir(p2), 0755))
+		require.NoError(os.WriteFile(p2, []byte(`{"participants":[{"name":"Nova Renamed"},{"name":"Friend Example"}],"messages":[
+			{"sender_name":"Friend Example","timestamp_ms":1730950060000,"content":"Second hello","type":"Generic"}
+		],"title":"Friend Example","thread_path":"inbox/friend_1"}`), 0600))
+		_, err = ImportInstagram(t.Context(), st, InstagramImportOptions{RootDir: export2, Account: "orbit.example", SelfName: "Nova Renamed"})
+		require.NoError(err)
+		ids, err = st.ListAccountIdentitiesContext(t.Context(), summary.SourceID)
+		require.NoError(err)
+		require.Len(ids, 1)
+		assert.Equal(manualEmail, ids[0].Address)
 	})
 }
