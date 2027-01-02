@@ -110,11 +110,12 @@ pacman -S --needed mingw-w64-clang-aarch64-cmake \
   mingw-w64-clang-aarch64-ninja
 ```
 
-The first ARM64 build downloads a checksum-verified LLVM-MinGW toolchain,
-compiles the pinned DuckDB native library, and caches both under
-`%LOCALAPPDATA%\msgvault\build-cache`; subsequent builds reuse them. Set
-`MSGVAULT_BUILD_CACHE` to use another cache location, or pass `-RebuildDuckDB`
-to rebuild the cached library.
+The first ARM64 build installs a checksum-verified LLVM-MinGW toolchain with
+mise, compiles the pinned DuckDB native library, and caches the library under
+`%LOCALAPPDATA%\msgvault\build-cache`; subsequent builds reuse both. Set
+`MSGVAULT_BUILD_CACHE` to use another location for the library, or pass
+`-RebuildDuckDB` to rebuild it. The toolchain stays in mise's own data
+directory, so you can delete an old `build-cache\toolchains` directory.
 
 ### Container builds
 
