@@ -526,4 +526,127 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		assert.Equal([]Reaction{{Actor: "Robin", Reaction: "❤"}}, th.Messages[0].Reactions)
 		assert.Equal("Ranked items\n1️⃣Robin\n‼️Robin\n❤Robin", th.Messages[0].LegacyIdentityBody)
 	})
+
+	t.Run("unmarked symbol checklist stays body text while known-participant and marked lists parse as reactions", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "checklist_1")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Alex</div>
+				<div class="_a6-p">
+					<div>Errands</div>
+					<ul>
+						<li>✅ Buy milk</li>
+						<li>✅ Buy eggs</li>
+					</ul>
+					<ul>
+						<li>❤Robin</li>
+					</ul>
+					<ul class="_a6-q">
+						<li>👍Former Member</li>
+					</ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Errands\n✅ Buy milk\n✅ Buy eggs", th.Messages[0].Body)
+		assert.Equal([]Reaction{
+			{Actor: "Robin", Reaction: "❤"},
+			{Actor: "Former Member", Reaction: "👍"},
+		}, th.Messages[0].Reactions)
+	})
+
+	t.Run("nested _a6-p layout with _a72d footer keeps timestamp-only bodies and emoji-only senders", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "nested_a72d")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div class="_a706">
+				<div class="_a70e"><div class="_3b0d">Participants: 🔥, Alice Example</div></div>
+				<div class="_a6-g">
+					<div class="_a6-p">
+						<div class="_2ph_ _a6-h _a6-i"><div>🔥</div></div>
+						<div class="_2ph_ _a6-p"><div><div>Emoji sender in nested layout</div></div></div>
+						<div class="_a72d">Jun 10, 2025, 10:15 PM</div>
+					</div>
+					<div class="_a6-p">
+						<div class="_2ph_ _a6-h _a6-i"><div>Alice Example</div></div>
+						<div class="_2ph_ _a6-p"><div><div>Jun 10, 2025, 9:00 AM</div></div></div>
+						<div class="_a72d">Jun 10, 2025, 10:16 PM</div>
+					</div>
+				</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 2)
+		assert.Equal("🔥", th.Messages[0].SenderName)
+		assert.Equal("Emoji sender in nested layout", th.Messages[0].Body)
+		assert.Equal("Alice Example", th.Messages[1].SenderName)
+		assert.Equal("Jun 10, 2025, 9:00 AM", th.Messages[1].Body)
+		assert.Equal(time.Date(2025, 6, 10, 22, 16, 0, 0, time.UTC), th.Messages[1].SentAt)
+	})
+
+	t.Run("explicit message keeps body containing participant name and date paragraphs", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "name_date_body")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alex, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p">
+					<div>Alex</div>
+					<div>Jun 10, 2025, 9:00 AM</div>
+				</div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Robin", th.Messages[0].SenderName)
+		assert.Equal("Alex\nJun 10, 2025, 9:00 AM", th.Messages[0].Body)
+		assert.Equal(time.Date(2025, 6, 10, 22, 15, 0, 0, time.UTC), th.Messages[0].SentAt)
+	})
+
+	t.Run("nested body and timestamp beneath separate sender falls back to line scanner", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "nested_body_ts")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob</div>
+			<div>
+				<div>Alice</div>
+				<div>
+					<div>Hello</div>
+					<div>Jun 10, 2025, 10:15 PM</div>
+				</div>
+			</div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Messages, 1)
+		assert.Equal("Alice", th.Messages[0].SenderName)
+		assert.Equal("Hello", th.Messages[0].Body)
+		assert.Equal(time.Date(2025, 6, 10, 22, 15, 0, 0, time.UTC), th.Messages[0].SentAt)
+		assert.Zero(th.UnknownSenderMessages)
+	})
 }

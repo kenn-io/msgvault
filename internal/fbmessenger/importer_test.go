@@ -1877,4 +1877,135 @@ func TestImportDYI_HTMLReimportOverLegacyReactedMessagesDoesNotDuplicate(t *test
 	// Replaying again remains idempotent.
 	importFixture(t, st, root)
 	assert.Equal(3, countMessages(t, st, ""))
+
+	// Subsequent export where reactions change on one upgraded message and are
+	// removed on the other must still update in place without duplicating rows.
+	updatedPage := `<!DOCTYPE html><html><body>
+		<div>Participants: Test User, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p"><div>Plain message</div></div>
+			<div class="_a6-o">Jun 10, 2025 10:14:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p">
+				<div>First reacted</div>
+				<ul class="_a6-q"><li>👍Robin</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Robin</div>
+			<div class="_a6-p"><div>Second reacted</div></div>
+			<div class="_a6-o">Jun 10, 2025 10:16:00 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(updatedPage), 0600))
+	importFixture(t, st, root)
+	assert.Equal(3, countMessages(t, st, ""))
+}
+
+func TestImportDYI_HTMLReimportIdenticalTextAndTimePreservesRowsInBothOrderings(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reactedFirst bool
+	}{
+		{name: "reacted_before_plain", reactedFirst: true},
+		{name: "plain_before_reacted", reactedFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			st := testutil.NewTestStore(t)
+			root := t.TempDir()
+			chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "same_text_time")
+			require.NoError(os.MkdirAll(chat, 0755))
+
+			reactedBlock := `<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p">
+					<div>Ok</div>
+					<ul class="_a6-q"><li>❤Robin</li></ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>`
+			plainBlock := `<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Ok</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>`
+			bodyBlocks := plainBlock + reactedBlock
+			if tc.reactedFirst {
+				bodyBlocks = reactedBlock + plainBlock
+			}
+			page := `<!DOCTYPE html><html><body><div>Participants: Test User, Robin</div>` + bodyBlocks + `</body></html>`
+			require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+			// Seed and then rewrite rows to pre-reaction-parsing keys from main:
+			// plain message uses html_c<ts>-<hash("Ok")>-0, reacted uses
+			// html_c<ts>-<hash("Ok\n❤Robin")>-0.
+			importFixture(t, st, root)
+			require.Equal(2, countMessages(t, st, ""))
+
+			th, err := ParseHTMLThread(root, chat)
+			require.NoError(err)
+			require.Len(th.Messages, 2)
+
+			var reactedMsgID, plainMsgID int64
+			var sampleKey string
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages WHERE is_from_me = TRUE`).Scan(&reactedMsgID, &sampleKey))
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE is_from_me = FALSE`).Scan(&plainMsgID))
+			keyPrefix, _, ok := strings.Cut(sampleKey, "html_c")
+			require.True(ok)
+
+			var reactedMsg, plainMsg Message
+			for _, m := range th.Messages {
+				if m.LegacyIdentityBody != "" {
+					reactedMsg = m
+				} else {
+					plainMsg = m
+				}
+			}
+			legacyReactedKey := messageKeyBase(keyPrefix, formatHTML, reactedMsg, reactedMsg.LegacyIdentityBody) + "0"
+			legacyPlainKey := messageKeyBase(keyPrefix, formatHTML, plainMsg, plainMsg.IdentityBody) + "0"
+
+			// Two-phase rewrite in the test fixture to avoid unique collisions.
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = 'tmp_reacted' WHERE id = ?`), reactedMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = 'tmp_plain' WHERE id = ?`), plainMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = ? WHERE id = ?`), legacyReactedKey, reactedMsg.LegacyIdentityBody, reactedMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = 'Ok' WHERE id = ?`), legacyPlainKey, plainMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
+			require.NoError(err)
+
+			// Re-importing must keep exactly 2 rows, preserve each row's ID and
+			// direction (no swap!), and attach the reaction to the reacted row.
+			importFixture(t, st, root)
+			assert.Equal(2, countMessages(t, st, ""))
+
+			var reactedFromMe, plainFromMe bool
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_from_me FROM messages WHERE id = ?`), reactedMsgID).Scan(&reactedFromMe))
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_from_me FROM messages WHERE id = ?`), plainMsgID).Scan(&plainFromMe))
+			assert.True(reactedFromMe, "reacted row must keep its original outgoing sender")
+			assert.False(plainFromMe, "plain row must keep its original incoming sender")
+
+			var rxMsgID int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT message_id FROM reactions`).Scan(&rxMsgID))
+			assert.Equal(reactedMsgID, rxMsgID, "reaction must attach to the original reacted row")
+
+			// A later export changing the reaction must still preserve both rows.
+			changedReactedBlock := strings.Replace(reactedBlock, "❤Robin", "👍Robin", 1)
+			changedBlocks := plainBlock + changedReactedBlock
+			if tc.reactedFirst {
+				changedBlocks = changedReactedBlock + plainBlock
+			}
+			changedPage := `<!DOCTYPE html><html><body><div>Participants: Test User, Robin</div>` + changedBlocks + `</body></html>`
+			require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(changedPage), 0600))
+			importFixture(t, st, root)
+			assert.Equal(2, countMessages(t, st, ""))
+		})
+	}
 }

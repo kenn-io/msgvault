@@ -87,6 +87,8 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 
 	type parsedPage struct {
 		structured bool
+		doc        *html.Node
+		body       *html.Node
 		blocks     []*html.Node
 		lines      []string
 		media      []htmlMediaRef
@@ -122,7 +124,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 					candidateSenders[sender] = true
 				}
 			}
-			pages = append(pages, parsedPage{structured: true, blocks: blocks})
+			pages = append(pages, parsedPage{structured: true, doc: doc, body: body, blocks: blocks})
 		} else {
 			lines, media := collectHTMLLines(doc)
 			collectFlatCandidateSenders(lines, candidateSenders)
@@ -146,10 +148,14 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 	// Pass 2: parse messages from each page using thread-wide participants.
 	for _, pg := range pages {
 		var msgs []Message
-		if pg.structured {
+		if pg.structured && !shouldFallbackUnclassedPage(pg.body, pg.blocks, participantNames) {
 			msgs = parseHTMLMessageBlocks(pg.blocks, participantNames, absRoot, absThreadDir, &thread)
 		} else {
-			msgs = parseHTMLLinesWithParticipants(pg.lines, pg.media, participantNames, absRoot, absThreadDir, &thread)
+			lines, media := pg.lines, pg.media
+			if pg.structured {
+				lines, media = collectHTMLLines(pg.doc)
+			}
+			msgs = parseHTMLLinesWithParticipants(lines, media, participantNames, absRoot, absThreadDir, &thread)
 		}
 		base := len(thread.Messages)
 		for i := range msgs {
@@ -319,7 +325,7 @@ func hasExplicitMessageBoundary(n *html.Node, children []*html.Node) bool {
 	last := children[len(children)-1]
 	explicitHeader := first.Data == "h2" || first.Data == "h3" || first.Data == "header" ||
 		htmlHasClass(first, "_2pio") || htmlHasClass(first, "_a6-h")
-	explicitFooter := last.Data == "footer" || htmlHasClass(last, "_2lem") || htmlHasClass(last, "_a6-o")
+	explicitFooter := last.Data == "footer" || htmlHasClass(last, "_2lem") || htmlHasClass(last, "_a6-o") || htmlHasClass(last, "_a72d")
 	return explicitHeader && explicitFooter
 }
 
@@ -390,6 +396,22 @@ func containsNestedMessageContainer(n *html.Node) bool {
 	return false
 }
 
+func countNestedMessageContainers(n *html.Node) (total int, explicit bool) {
+	if n.Type != html.ElementNode || isReactionElement(n) {
+		return 0, false
+	}
+	if isHTMLMessageContainer(n) {
+		children := directElementChildren(n)
+		return 1, hasExplicitMessageBoundary(n, children)
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		subTotal, subExplicit := countNestedMessageContainers(c)
+		total += subTotal
+		explicit = explicit || subExplicit
+	}
+	return total, explicit
+}
+
 // isHTMLMessageContainer reports whether n is a per-message wrapper element
 // whose first child holds the sender header and whose last child holds a
 // timestamp footer.
@@ -419,13 +441,10 @@ func isHTMLMessageContainer(n *html.Node) bool {
 	if !ok || !isTimestampLeafText(tsText) {
 		return false
 	}
-	if slices.ContainsFunc(children, containsNestedMessageContainer) {
-		return false
-	}
 	// Explicit Meta message wrappers and header/footer boundaries are trusted
-	// directly so emoji-only senders and date-only bodies are never dropped,
-	// unless an outer wrapper has >3 direct children containing an intermediate
-	// timestamp (e.g. multiple flat messages wrapped in one container).
+	// directly so emoji-only senders, date-only bodies, and body paragraphs
+	// resembling "<name>\n<date>" are never dropped, while still rejecting
+	// wrappers that contain explicit or multiple nested messages.
 	if hasExplicitMessageBoundary(n, children) {
 		if len(children) > 3 {
 			for _, mid := range children[1 : len(children)-1] {
@@ -434,7 +453,21 @@ func isHTMLMessageContainer(n *html.Node) bool {
 				}
 			}
 		}
+		nested := 0
+		for _, child := range children {
+			subTotal, subExplicit := countNestedMessageContainers(child)
+			if subExplicit {
+				return false
+			}
+			nested += subTotal
+			if nested > 1 {
+				return false
+			}
+		}
 		return true
+	}
+	if slices.ContainsFunc(children, containsNestedMessageContainer) {
+		return false
 	}
 	// For unclassed wrapper divs, avoid misreading a symbol-only reaction row
 	// or a wrapper containing multiple timestamped messages as one message.
@@ -447,6 +480,64 @@ func isHTMLMessageContainer(n *html.Node) bool {
 		}
 	}
 	return true
+}
+
+// shouldFallbackUnclassedPage reports whether an unclassed structured match
+// stranded a known participant outside the matched blocks (for example when
+// body text and its timestamp were nested together beneath a separate sender
+// element), in which case flat line scanning recovers the original layout.
+func shouldFallbackUnclassedPage(body *html.Node, blocks []*html.Node, participantNames map[string]bool) bool {
+	if len(participantNames) == 0 || len(blocks) == 0 {
+		return false
+	}
+	matched := make(map[*html.Node]bool, len(blocks))
+	hasUnclassed := false
+	hasUnknownUnclassed := false
+	for _, blk := range blocks {
+		matched[blk] = true
+		children := directElementChildren(blk)
+		if hasExplicitMessageBoundary(blk, children) {
+			continue
+		}
+		hasUnclassed = true
+		if sender, ok := singleLeafText(children[0]); ok && !participantNames[sender] {
+			hasUnknownUnclassed = true
+		}
+		for sib := blk.PrevSibling; sib != nil; sib = sib.PrevSibling {
+			if sib.Type != html.ElementNode || matched[sib] {
+				continue
+			}
+			if text, ok := singleLeafText(sib); ok && participantNames[text] {
+				return true
+			}
+		}
+	}
+	if !hasUnclassed || !hasUnknownUnclassed {
+		return false
+	}
+	found := false
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if found || n.Type != html.ElementNode || matched[n] {
+			return
+		}
+		switch n.Data {
+		case "title", "script", "style", "h1":
+			return
+		}
+		if isLeafBlock(n) {
+			text := collapseWhitespace(textContent(n))
+			if participantNames[text] {
+				found = true
+			}
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(body)
+	return found
 }
 
 // extractStructuredPageBlocks finds structured per-message blocks on a page
@@ -760,7 +851,8 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 		return true
 	}
 	// Structural fallback when CSS classes change: every <li> child must parse
-	// as an emoji+actor reaction.
+	// as an emoji+known-participant reaction so ordinary symbol checklists
+	// (such as "✅ Buy milk") stay body text.
 	items := 0
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type != html.ElementNode {
@@ -773,7 +865,7 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 		if text == "" {
 			continue
 		}
-		if _, ok := parseHTMLReactionItem(text, participantNames); !ok {
+		if _, ok := parseHTMLKnownParticipantReaction(text, participantNames); !ok {
 			return false
 		}
 		items++
@@ -870,6 +962,7 @@ func collectBlockBody(
 		return
 	}
 	if isReactionListNode(n, participantNames) {
+		explicit := htmlHasClass(n, "_a6-q")
 		appendLeafTexts(n, legacyBodyLines)
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if c.Type != html.ElementNode || c.Data != "li" {
@@ -877,7 +970,16 @@ func collectBlockBody(
 			}
 			text := collectReactionItemText(c)
 			if text != "" {
-				if r, ok := parseHTMLReactionItem(text, participantNames); ok {
+				var (
+					r  Reaction
+					ok bool
+				)
+				if explicit {
+					r, ok = parseHTMLReactionItem(text, participantNames)
+				} else {
+					r, ok = parseHTMLKnownParticipantReaction(text, participantNames)
+				}
+				if ok {
 					*reactions = append(*reactions, r)
 					continue
 				}

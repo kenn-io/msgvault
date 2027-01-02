@@ -66,29 +66,170 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	}
 	keys := make([]string, len(messages))
 	bases := make([]string, len(messages))
-	counts := make(map[string]int)
-	legacyKeyCounts := make(map[string]int)
-	activeCounts := make(map[string]int)
+	positional := make([]bool, len(messages))
+	matchedLegacy := make([]bool, len(messages))
+	legacyBases := make([]string, len(messages))
+	claimed := make(map[string]bool)
+
+	// Pass 1a: preserve positional keys from unchanged older exports.
 	for i, m := range messages {
-		base := messageKeyBase(prefix, format, m, m.IdentityBody)
-		key := base + strconv.Itoa(counts[base])
-		counts[base]++
-		if _, existsNew := stored[key]; !existsNew && m.LegacyIdentityBody != "" {
-			legacyBase := messageKeyBase(prefix, format, m, m.LegacyIdentityBody)
+		legacy := prefix + strconv.Itoa(m.Index)
+		if sent, ok := stored[legacy]; ok && !claimed[legacy] && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
+			keys[i] = legacy
+			bases[i] = messageKeyBase(prefix, format, m, m.IdentityBody)
+			positional[i] = true
+			claimed[legacy] = true
+		}
+	}
+
+	// Pass 1b: reserve existing legacy HTML reaction keys (from pre-reaction
+	// imports) before assigning reaction-independent content keys so a reacted
+	// message cannot steal a plain sibling's existing content key.
+	legacyKeyCounts := make(map[string]int)
+	legacyIncomingCounts := make(map[string]int)
+	anyLegacyMatch := false
+	for i, m := range messages {
+		if keys[i] != "" || m.LegacyIdentityBody == "" {
+			continue
+		}
+		legacyBase := messageKeyBase(prefix, format, m, m.LegacyIdentityBody)
+		legacyBases[i] = legacyBase
+		legacyIncomingCounts[legacyBase]++
+		for {
 			legacyKey := legacyBase + strconv.Itoa(legacyKeyCounts[legacyBase])
 			legacyKeyCounts[legacyBase]++
-			if _, ok := stored[legacyKey]; ok {
-				base = legacyBase
-				key = legacyKey
+			if !claimed[legacyKey] {
+				if _, ok := stored[legacyKey]; ok {
+					keys[i] = legacyKey
+					bases[i] = legacyBase
+					matchedLegacy[i] = true
+					claimed[legacyKey] = true
+					anyLegacyMatch = true
+				}
+				break
 			}
 		}
-		bases[i] = base
-		keys[i] = key
-		activeCounts[base]++
-		legacy := prefix + strconv.Itoa(m.Index)
-		if sent, ok := stored[legacy]; ok && ((!sent.Valid && m.SentAt.IsZero()) || (sent.Valid && sent.Time.Equal(m.SentAt))) {
-			keys[i] = legacy
+	}
+
+	// Pass 1c: reserve existing content-key matches for remaining messages.
+	existingCounts := make(map[string]int)
+	for i, m := range messages {
+		if keys[i] != "" {
+			continue
 		}
+		base := messageKeyBase(prefix, format, m, m.IdentityBody)
+		for {
+			candidate := base + strconv.Itoa(existingCounts[base])
+			existingCounts[base]++
+			if !claimed[candidate] {
+				if _, ok := stored[candidate]; ok {
+					keys[i] = candidate
+					bases[i] = base
+					claimed[candidate] = true
+				}
+				break
+			}
+		}
+	}
+
+	legacyStoredCounts := make(map[string]int)
+	if anyLegacyMatch {
+		for key := range stored {
+			base, ok := strings.CutPrefix(key, prefix)
+			if !ok {
+				continue
+			}
+			if idx := strings.LastIndexByte(base, '-'); idx >= 0 {
+				fullBase, ordinal := prefix+base[:idx+1], base[idx+1:]
+				if legacyIncomingCounts[fullBase] > 0 {
+					if _, err := strconv.Atoi(ordinal); err == nil {
+						legacyStoredCounts[fullBase]++
+					}
+				}
+			}
+		}
+
+		// Pass 2: upgrade matched non-positional rows to reaction-independent
+		// content keys in one transaction so subsequent reaction edits or
+		// removals update in place without duplicating messages.
+		unmatchedStored := make(map[string]bool)
+		for key := range stored {
+			if !claimed[key] {
+				unmatchedStored[key] = true
+			}
+		}
+		targetCounts := make(map[string]int)
+		assignedTargets := make(map[string]bool)
+		var rekeys []store.MessageSourceIDRekey
+		newKeys := make([]string, len(messages))
+		newBases := make([]string, len(messages))
+		for i, m := range messages {
+			if positional[i] {
+				newKeys[i] = keys[i]
+				newBases[i] = bases[i]
+				continue
+			}
+			base := messageKeyBase(prefix, format, m, m.IdentityBody)
+			var target string
+			for {
+				candidate := base + strconv.Itoa(targetCounts[base])
+				targetCounts[base]++
+				if !unmatchedStored[candidate] && !assignedTargets[candidate] {
+					target = candidate
+					break
+				}
+			}
+			assignedTargets[target] = true
+			newKeys[i] = target
+			newBases[i] = base
+			if keys[i] != "" && keys[i] != target {
+				rekeys = append(rekeys, store.MessageSourceIDRekey{
+					OldSourceMessageID: keys[i],
+					NewSourceMessageID: target,
+				})
+			}
+		}
+		if len(rekeys) > 0 {
+			if err := st.RekeyConversationMessagesContext(ctx, sourceID, convID, rekeys); err != nil {
+				return nil, nil, fmt.Errorf("upgrade legacy HTML message keys: %w", err)
+			}
+			rekeySent := make([]sql.NullTime, len(rekeys))
+			for i, rk := range rekeys {
+				rekeySent[i] = stored[rk.OldSourceMessageID]
+			}
+			for _, rk := range rekeys {
+				delete(stored, rk.OldSourceMessageID)
+			}
+			for i, rk := range rekeys {
+				stored[rk.NewSourceMessageID] = rekeySent[i]
+			}
+		}
+		keys = newKeys
+		bases = newBases
+	} else {
+		// Assign fresh content keys to any messages not already in stored.
+		assignCounts := make(map[string]int)
+		for i, m := range messages {
+			if keys[i] != "" {
+				continue
+			}
+			base := messageKeyBase(prefix, format, m, m.IdentityBody)
+			for {
+				candidate := base + strconv.Itoa(assignCounts[base])
+				assignCounts[base]++
+				if _, exists := stored[candidate]; !exists && !claimed[candidate] {
+					keys[i] = candidate
+					bases[i] = base
+					claimed[candidate] = true
+					break
+				}
+			}
+		}
+	}
+
+	activeCounts := make(map[string]int)
+	for _, base := range bases {
+		activeCounts[base]++
 	}
 	storedCounts := make(map[string]int)
 	legacyCounts := make(map[int64]int)
@@ -119,7 +260,11 @@ func assignMessageKeys(ctx context.Context, st *store.Store, sourceID, convID in
 	preserve := make([]bool, len(messages))
 	for i, key := range keys {
 		_, exists := stored[key]
-		preserve[i] = exists && storedCounts[bases[i]] > activeCounts[bases[i]]
+		if matchedLegacy[i] {
+			preserve[i] = exists && legacyStoredCounts[legacyBases[i]] > legacyIncomingCounts[legacyBases[i]]
+		} else {
+			preserve[i] = exists && storedCounts[bases[i]] > activeCounts[bases[i]]
+		}
 		// Positional keys cannot distinguish senderless rows at the same time.
 		if exists && messages[i].SenderName == "" && key == prefix+strconv.Itoa(messages[i].Index) {
 			stamp := messageStamp(messages[i].SentAt)
