@@ -662,11 +662,10 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, err
 	}
 
-	res, err = subsetcopy.ByName(ctx, tx, "labels", `source_id IN (SELECT source_id FROM selected_message_sources)
-		   OR id IN (
-			SELECT label_id FROM src.message_labels
-			WHERE message_id IN (SELECT id FROM selected_messages)
-		)`)
+	res, err = subsetcopy.ByName(ctx, tx, "labels", `id IN (
+		SELECT label_id FROM src.message_labels
+		WHERE message_id IN (SELECT id FROM selected_messages)
+	)`)
 	if err != nil {
 		return nil, fmt.Errorf("copy labels: %w", err)
 	}

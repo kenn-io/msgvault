@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/clioutput"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -112,19 +113,96 @@ func (m *Maintenance) Pack(ctx context.Context, maxBytes int64) (packstore.PackS
 	return stats, nil
 }
 
+// DeadPackSummary summarizes recorded packs that still retain dead entries
+// after a repack pass.
+type DeadPackSummary struct {
+	EmptyPacks              int
+	EmptyDeadEntries        int64
+	EmptyDeadBytes          int64
+	SparsePacks             int
+	SparseDeadEntries       int64
+	SparseDeadBytes         int64
+	MajorityLivePacks       int
+	MajorityLiveDeadEntries int64
+	MajorityLiveDeadBytes   int64
+}
+
+// HasDeadData reports whether any recorded pack still holds dead entries or bytes.
+func (s DeadPackSummary) HasDeadData() bool {
+	return s.EmptyPacks > 0 || s.SparsePacks > 0 || s.MajorityLivePacks > 0
+}
+
+// immediateRepackSelection disables kit's default 24h age and 8 MiB dead-byte
+// floors so explicit and post-removal repacks reclaim sparse packs immediately.
+func immediateRepackSelection() packstore.RepackSelection {
+	return packstore.RepackSelection{
+		MinAge:        time.Nanosecond,
+		MinDeadStored: 1,
+	}
+}
+
 // Repack performs one physical-GC pass through the daemon's shared blob-store
-// cache with the requested soft live-raw-byte budget.
+// cache with the requested soft live-raw-byte budget. Explicit runs (maxBytes
+// == 0) bypass the default 24-hour age and 8 MiB dead-byte thresholds so
+// sparse packs are reclaimed immediately.
 func (m *Maintenance) Repack(ctx context.Context, maxBytes int64) (packstore.RepackStats, error) {
+	var selection packstore.RepackSelection
+	if maxBytes == 0 {
+		selection = immediateRepackSelection()
+	}
+	return m.repackWithSelection(ctx, maxBytes, selection)
+}
+
+func (m *Maintenance) repackWithSelection(
+	ctx context.Context,
+	maxBytes int64,
+	selection packstore.RepackSelection,
+) (packstore.RepackStats, error) {
 	if !m.packCreationEnabled {
 		return packstore.RepackStats{}, errors.New(
 			"attachment pack creation is disabled by [data].loose_attachments",
 		)
 	}
-	stats, err := m.maintainer.Repack(ctx, packstore.RepackOptions{MaxBytes: maxBytes})
+	stats, err := m.maintainer.Repack(ctx, packstore.RepackOptions{
+		MaxBytes:  maxBytes,
+		Selection: selection,
+	})
 	if err != nil {
 		return stats, fmt.Errorf("repack attachments: %w", err)
 	}
 	return stats, nil
+}
+
+// RemainingDeadPacks inspects the pack catalog and summarizes packs that still
+// hold dead entries or dead stored bytes.
+func (m *Maintenance) RemainingDeadPacks(ctx context.Context) (DeadPackSummary, error) {
+	usage, err := m.catalog.ListPackUsage(ctx)
+	if err != nil {
+		return DeadPackSummary{}, fmt.Errorf("list remaining dead packs: %w", err)
+	}
+	var summary DeadPackSummary
+	for _, u := range usage {
+		deadEntries := u.EntryCount - u.LiveEntries
+		deadBytes := u.StoredBytes - u.LiveStoredBytes
+		if deadEntries <= 0 && deadBytes <= 0 {
+			continue
+		}
+		switch {
+		case u.LiveEntries == 0:
+			summary.EmptyPacks++
+			summary.EmptyDeadEntries += deadEntries
+			summary.EmptyDeadBytes += deadBytes
+		case u.EntryCount > 0 && u.LiveEntries > (u.EntryCount-1)/2:
+			summary.MajorityLivePacks++
+			summary.MajorityLiveDeadEntries += deadEntries
+			summary.MajorityLiveDeadBytes += deadBytes
+		default:
+			summary.SparsePacks++
+			summary.SparseDeadEntries += deadEntries
+			summary.SparseDeadBytes += deadBytes
+		}
+	}
+	return summary, nil
 }
 
 func (m *Maintenance) Unpack(ctx context.Context) (packstore.UnpackStats, error) {
@@ -201,12 +279,65 @@ func (m *Maintenance) logAutomaticPackSummary(message string, stats packstore.Pa
 }
 
 func (m *Maintenance) runAutomaticRepack(ctx context.Context, emitWarning func(string) error) error {
-	if !m.packCreationEnabled {
-		m.log().Debug("automatic attachment repacking disabled")
+	_, err := m.runAutomaticRepackWithSelection(ctx, packstore.RepackSelection{}, emitWarning)
+	return err
+}
+
+func (m *Maintenance) runPostRemovalRepack(ctx context.Context, emitWarning func(string) error) error {
+	stats, err := m.runAutomaticRepackWithSelection(ctx, immediateRepackSelection(), emitWarning)
+	if err != nil || !m.packCreationEnabled || emitWarning == nil {
+		return err
+	}
+	remaining, remErr := m.RemainingDeadPacks(ctx)
+	if remErr != nil {
+		m.log().Warn("failed to inspect remaining dead packs after removal", "error", remErr)
 		return nil
 	}
+	if !remaining.HasDeadData() {
+		return nil
+	}
+	if remaining.EmptyPacks+remaining.SparsePacks > 0 {
+		packs := remaining.EmptyPacks + remaining.SparsePacks
+		entries := remaining.EmptyDeadEntries + remaining.SparseDeadEntries
+		bytes := remaining.EmptyDeadBytes + remaining.SparseDeadBytes
+		reason := "awaiting another repack pass"
+		switch {
+		case stats.BudgetExhausted:
+			reason = "the automatic repack byte budget was reached"
+		case stats.PacksDeferredOversized > 0:
+			reason = "one or more packs contain an oversized blob"
+		}
+		notice := fmt.Sprintf(
+			"Post-removal repack left %d sparse pack(s) with %d dead blob(s) (%s) because %s; run `msgvault repack-attachments` to continue reclaiming them.\n",
+			packs, entries, clioutput.FormatSize(bytes), reason,
+		)
+		if emitErr := emitWarning(notice); emitErr != nil {
+			m.log().Warn("failed to emit remaining sparse pack notice", "error", emitErr)
+		}
+	}
+	if remaining.MajorityLivePacks > 0 {
+		notice := fmt.Sprintf(
+			"Left %d shared pack(s) with %d dead blob(s) (%s) because at least half of their entries are still live; stop the daemon and run `msgvault unpack-attachments` followed by `msgvault pack-attachments` to purge dead bytes from shared packs.\n",
+			remaining.MajorityLivePacks, remaining.MajorityLiveDeadEntries, clioutput.FormatSize(remaining.MajorityLiveDeadBytes),
+		)
+		if emitErr := emitWarning(notice); emitErr != nil {
+			m.log().Warn("failed to emit remaining shared pack notice", "error", emitErr)
+		}
+	}
+	return nil
+}
+
+func (m *Maintenance) runAutomaticRepackWithSelection(
+	ctx context.Context,
+	selection packstore.RepackSelection,
+	emitWarning func(string) error,
+) (packstore.RepackStats, error) {
+	if !m.packCreationEnabled {
+		m.log().Debug("automatic attachment repacking disabled")
+		return packstore.RepackStats{}, nil
+	}
 	start := time.Now()
-	stats, err := m.Repack(ctx, automaticAttachmentBytes)
+	stats, err := m.repackWithSelection(ctx, automaticAttachmentBytes, selection)
 	if stats.PacksRewritten > 0 || stats.PacksRemoved > 0 || stats.MappingsPruned > 0 {
 		jobctx.RecordProgress(ctx)
 	}
@@ -214,7 +345,7 @@ func (m *Maintenance) runAutomaticRepack(ctx context.Context, emitWarning func(s
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			m.log().Info("automatic attachment repack canceled")
-			return err
+			return stats, err
 		}
 		m.logAutomaticRepackSummary("automatic attachment repack progress", stats, duration)
 		const retry = "run `msgvault repack-attachments` to retry"
@@ -225,10 +356,10 @@ func (m *Maintenance) runAutomaticRepack(ctx context.Context, emitWarning func(s
 				m.log().Warn("failed to emit automatic attachment repack warning", "error", emitErr)
 			}
 		}
-		return err
+		return stats, err
 	}
 	m.logAutomaticRepackSummary("automatic attachment repack complete", stats, duration)
-	return nil
+	return stats, nil
 }
 
 func (m *Maintenance) logAutomaticRepackSummary(message string, stats packstore.RepackStats, duration time.Duration) {
@@ -371,7 +502,7 @@ func Remove(
 		return err
 	}
 	if maintenance != nil {
-		_ = maintenance.runAutomaticRepack(ctx, emitWarning)
+		_ = maintenance.runPostRemovalRepack(ctx, emitWarning)
 	}
 	return nil
 }

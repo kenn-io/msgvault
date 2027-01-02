@@ -757,3 +757,56 @@ func TestCopySubsetMeetingChoicesWithExcludedMessages(t *testing.T) {
 		}},
 	})
 }
+
+func TestCopySubset_CopiesOnlyLabelsOnSelectedMessages(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	srcDir := t.TempDir()
+	dstDir := filepath.Join(t.TempDir(), "dst")
+	srcDB := createTestSourceDB(t, srcDir, 2)
+
+	db, err := sql.Open(sqliteutil.DriverName(), srcDB+"?_foreign_keys=ON")
+	require.NoError(err)
+	_, err = db.ExecContext(t.Context(), `
+		INSERT INTO labels (id, source_id, name, label_type)
+		VALUES
+			(10, 1, 'Private', 'user'),
+			(11, 1, 'Selected', 'user'),
+			(12, 1, 'Unused', 'user'),
+			(13, NULL, 'Unused Global', 'user');
+		INSERT INTO message_labels (message_id, label_id)
+		VALUES
+			(1, 10),
+			(2, 11);
+	`)
+	require.NoError(err)
+	require.NoError(db.Close())
+
+	// Message 2 is newer than message 1, so rowCount=1 selects only message 2
+	// (which has seeded label 'Work' (id=3) plus 'Selected' (id=11)).
+	result, err := CopySubset(t.Context(), srcDB, dstDir, 1, false)
+	require.NoError(err)
+	assert.Equal(int64(2), result.Labels)
+
+	dstDB, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { _ = dstDB.Close() })
+
+	rows, err := dstDB.QueryContext(t.Context(), `SELECT name FROM labels ORDER BY name`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var name string
+		require.NoError(rows.Scan(&name))
+		got = append(got, name)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"Selected", "Work"}, got)
+
+	fkRows, err := dstDB.QueryContext(t.Context(), `PRAGMA foreign_key_check`)
+	require.NoError(err)
+	defer func() { _ = fkRows.Close() }()
+	assert.False(fkRows.Next(), "subset must have no foreign key violations")
+	require.NoError(fkRows.Err())
+}

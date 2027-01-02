@@ -99,3 +99,73 @@ func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.
 	require.NoError(t, err)
 	assert.Zero(t, pruned, "second prune is idempotent")
 }
+
+func TestBackend_PruneOrphanEmbeddingsClearsCheckpointsDocumentsAndWatermark(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "main.db")
+	mainDB, err := sql.Open("sqlite3", mainPath+"?_synchronous=OFF")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mainDB.Close() })
+	_, err = mainDB.ExecContext(t.Context(), `
+		CREATE TABLE messages (
+			id INTEGER PRIMARY KEY,
+			deleted_at DATETIME,
+			deleted_from_source_at DATETIME,
+			embed_gen INTEGER
+		);
+		INSERT INTO messages (id) VALUES (1), (2), (3);`)
+	require.NoError(t, err)
+
+	backend, err := openFixtureBackend(t.Context(), Options{
+		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
+		Dimension: 4, MainDB: mainDB,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+
+	gen, err := backend.CreateGeneration(t.Context(), "test-model", 4, "test:4")
+	require.NoError(t, err)
+	require.NoError(t, backend.Upsert(t.Context(), gen, []vector.Chunk{
+		{MessageID: 1, ChunkIndex: 0, Vector: unitVec(4, 0)},
+		{MessageID: 2, ChunkIndex: 0, Vector: unitVec(4, 1)},
+		{MessageID: 3, ChunkIndex: 0, Vector: unitVec(4, 2)},
+	}))
+	require.NoError(t, backend.ActivateGeneration(t.Context(), gen, true))
+
+	_, err = backend.db.ExecContext(t.Context(), `
+		INSERT INTO embedding_checkpoints (generation_id, owner, revision, input_key, vectors)
+		VALUES (?, 'message:1', 'r1', 'k1', '[]'), (?, 'message:2', 'r2', 'k2', '[]');
+		INSERT INTO embedding_documents (generation_id, document_key, kind, scope_key, state, published_revision, source_sequence, updated_at)
+		VALUES (?, 'doc:1', 'thread', 'scope:1', 'current', 'r1', 1, 100);
+		INSERT INTO embedding_document_members (generation_id, message_id, document_key, member_ordinal)
+		VALUES (?, 2, 'doc:1', 0), (?, 3, 'doc:1', 1);
+		INSERT INTO embed_watermark (generation_id, watermark_id) VALUES (?, 3);`,
+		int64(gen), int64(gen), int64(gen), int64(gen), int64(gen), int64(gen))
+	require.NoError(t, err)
+
+	_, err = mainDB.ExecContext(t.Context(), `DELETE FROM messages WHERE id = 2`)
+	require.NoError(t, err)
+
+	pruned, err := backend.PruneOrphanEmbeddings(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), pruned, "orphan message and its tombstoned contextual sibling are pruned")
+
+	var checkpoints int
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_checkpoints WHERE owner = 'message:2'`).Scan(&checkpoints))
+	assert.Zero(t, checkpoints, "orphan checkpoint removed")
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_checkpoints WHERE owner = 'message:1'`).Scan(&checkpoints))
+	assert.Equal(t, 1, checkpoints, "live checkpoint preserved")
+
+	var docState string
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT state FROM embedding_documents WHERE generation_id = ? AND document_key = 'doc:1'`, int64(gen)).Scan(&docState))
+	assert.Equal(t, "tombstoned", docState)
+
+	var members int
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_document_members`).Scan(&members))
+	assert.Zero(t, members, "tombstoned document members cleared")
+
+	var watermark int64
+	require.NoError(t, backend.db.QueryRowContext(t.Context(), `SELECT watermark_id FROM embed_watermark WHERE generation_id = ?`, int64(gen)).Scan(&watermark))
+	assert.Zero(t, watermark, "embed watermark reset so reused message IDs are rescanned")
+}
