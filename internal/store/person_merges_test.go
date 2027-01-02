@@ -4575,3 +4575,462 @@ func TestPersonMerge_SplitFollowsDeduplicatedLinksAcrossBothEnds(t *testing.T) {
 		assert.Empty(listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
 	})
 }
+
+func TestPersonMerge_SplitAcrossThreeOverlappingLinks(t *testing.T) {
+	ctx := t.Context()
+
+	listTargets := func(t *testing.T, st *store.Store, personID int64, slug string) []int64 {
+		t.Helper()
+		vals, err := st.ListPersonAttributeValuesContext(ctx, personID, store.PersonAttributeQuery{DefinitionSlug: slug})
+		require.NoError(t, err)
+		targets := make([]int64, 0, len(vals))
+		for _, v := range vals {
+			require.NotNil(t, v.Value.RecordID)
+			targets = append(targets, *v.Value.RecordID)
+		}
+		return targets
+	}
+
+	newMultiRefDef := func(t *testing.T, st *store.Store, slug string) *store.AttributeDefinition {
+		t.Helper()
+		in := storetest.PersonTextDefinition(slug)
+		in.ValueType = store.AttributeValueRecordReference
+		in.FieldType = store.AttributeFieldPerson
+		in.RecordTarget = new("person")
+		in.Cardinality = store.AttributeCardinalityMulti
+		def, err := st.CreateAttributeDefinitionContext(ctx, in)
+		require.NoError(t, err)
+		return def
+	}
+
+	addLink := func(t *testing.T, st *store.Store, ownerID int64, slug string, ordinal, targetID int64) {
+		t.Helper()
+		_, err := st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: ownerID, DefinitionSlug: slug, Ordinal: new(ordinal),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &targetID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(t, err)
+	}
+
+	t.Run("three links across two-end merges (E->A, D->B, E->B) split M1 then M2", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_two_end_m1_m2")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1-b@example.test", "B")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1-d@example.test", "D")
+		e := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1-e@example.test", "E")
+
+		// r1: E->A, r2: D->B, r3: E->B
+		addLink(t, f.Store, e.ID, refDef.Slug, 0, a.ID)
+		addLink(t, f.Store, d.ID, refDef.Slug, 0, b.ID)
+		addLink(t, f.Store, e.ID, refDef.Slug, 1, b.ID)
+
+		d, err := f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		e, err = f.Store.GetPersonContext(ctx, e.ID)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: d.ID, AbsorbedID: e.ID,
+			ExpectedSurvivorRevision: d.Revision, ExpectedAbsorbedRevision: e.Revision,
+			IdempotencyKey: "tl1-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "tl1-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		dCur, err := f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: dCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         e.ParticipantIDs,
+			ExpectedSourceRevision: dCur.Revision,
+			IdempotencyKey:         "tl1-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl1-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID, splitM2.NewPerson.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("three links across two-end merges reversed row creation (B->Y before A->Y)", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_rev_creation")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl2-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl2-b@example.test", "B")
+		x := storetest.MustPromotedPerson(ctx, t, f.Store, "tl2-x@example.test", "X")
+		y := storetest.MustPromotedPerson(ctx, t, f.Store, "tl2-y@example.test", "Y")
+
+		// Create B->X, B->Y BEFORE A->Y so B->Y has lower row ID than A->Y.
+		addLink(t, f.Store, b.ID, refDef.Slug, 0, x.ID)
+		addLink(t, f.Store, b.ID, refDef.Slug, 1, y.ID)
+		addLink(t, f.Store, a.ID, refDef.Slug, 0, y.ID)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: x.ID, AbsorbedID: y.ID,
+			ExpectedSurvivorRevision: x.Revision, ExpectedAbsorbedRevision: y.Revision,
+			IdempotencyKey: "tl2-m1", Actor: "test",
+		})
+		require.NoError(err)
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		bCur, err := f.Store.GetPersonContext(ctx, b.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: bCur.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: bCur.Revision,
+			IdempotencyKey: "tl2-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		xCur, err := f.Store.GetPersonContext(ctx, x.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: xCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         y.ParticipantIDs,
+			ExpectedSourceRevision: xCur.Revision,
+			IdempotencyKey:         "tl2-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{x.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl2-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{x.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("three links across two-end merges (E->A, D->B, E->B) target merged first then split target first", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_target_first")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1b-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1b-b@example.test", "B")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1b-d@example.test", "D")
+		e := storetest.MustPromotedPerson(ctx, t, f.Store, "tl1b-e@example.test", "E")
+
+		addLink(t, f.Store, e.ID, refDef.Slug, 0, a.ID)
+		addLink(t, f.Store, d.ID, refDef.Slug, 0, b.ID)
+		addLink(t, f.Store, e.ID, refDef.Slug, 1, b.ID)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "tl1b-m1", Actor: "test",
+		})
+		require.NoError(err)
+		dCur, err := f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		eCur, err := f.Store.GetPersonContext(ctx, e.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: dCur.ID, AbsorbedID: eCur.ID,
+			ExpectedSurvivorRevision: dCur.Revision, ExpectedAbsorbedRevision: eCur.Revision,
+			IdempotencyKey: "tl1b-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl1b-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+
+		dCur, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: dCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         e.ParticipantIDs,
+			ExpectedSourceRevision: dCur.Revision,
+			IdempotencyKey:         "tl1b-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("three-link triangle (A->B, B->C, A->C) star merges B->A and C->A split C then B", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_triangle_star")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl3-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl3-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "tl3-c@example.test", "C")
+
+		addLink(t, f.Store, a.ID, refDef.Slug, 0, b.ID)
+		addLink(t, f.Store, b.ID, refDef.Slug, 0, c.ID)
+		addLink(t, f.Store, a.ID, refDef.Slug, 1, c.ID)
+
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		bCur, err := f.Store.GetPersonContext(ctx, b.ID)
+		require.NoError(err)
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: bCur.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: bCur.Revision,
+			IdempotencyKey: "tl3-m1", Actor: "test",
+		})
+		require.NoError(err)
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		cCur, err := f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: cCur.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: cCur.Revision,
+			IdempotencyKey: "tl3-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         c.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl3-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl3-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID, splitM2.NewPerson.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("three inbound links (D->A, D->B, D->C) star merges B->A and C->A split C then B", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_inbound_star")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl4-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl4-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "tl4-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "tl4-d@example.test", "D")
+
+		addLink(t, f.Store, d.ID, refDef.Slug, 0, a.ID)
+		addLink(t, f.Store, d.ID, refDef.Slug, 1, b.ID)
+		addLink(t, f.Store, d.ID, refDef.Slug, 2, c.ID)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "tl4-m1", Actor: "test",
+		})
+		require.NoError(err)
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: c.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: c.Revision,
+			IdempotencyKey: "tl4-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         c.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl4-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID, splitM2.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl4-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID, splitM1.NewPerson.ID, splitM2.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+	})
+
+	t.Run("three outbound links (A->D, B->D, C->D) star merges B->A and C->A split C then B", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_outbound_star")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl5-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl5-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "tl5-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "tl5-d@example.test", "D")
+
+		addLink(t, f.Store, a.ID, refDef.Slug, 0, d.ID)
+		addLink(t, f.Store, b.ID, refDef.Slug, 0, d.ID)
+		addLink(t, f.Store, c.ID, refDef.Slug, 0, d.ID)
+
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		bCur, err := f.Store.GetPersonContext(ctx, b.ID)
+		require.NoError(err)
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: bCur.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: bCur.Revision,
+			IdempotencyKey: "tl5-m1", Actor: "test",
+		})
+		require.NoError(err)
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		cCur, err := f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: aCur.ID, AbsorbedID: cCur.ID,
+			ExpectedSurvivorRevision: aCur.Revision, ExpectedAbsorbedRevision: cCur.Revision,
+			IdempotencyKey: "tl5-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         c.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl5-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{d.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{d.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+
+		aCur, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl5-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{d.ID}, listTargets(t, f.Store, a.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{d.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{d.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("three links keep deliberate clear between splits", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+		refDef := newMultiRefDef(t, f.Store, "three_links_clear_between")
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "tl6-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "tl6-b@example.test", "B")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "tl6-d@example.test", "D")
+		e := storetest.MustPromotedPerson(ctx, t, f.Store, "tl6-e@example.test", "E")
+
+		addLink(t, f.Store, e.ID, refDef.Slug, 0, a.ID)
+		addLink(t, f.Store, d.ID, refDef.Slug, 0, b.ID)
+		addLink(t, f.Store, e.ID, refDef.Slug, 1, b.ID)
+
+		dCur, err := f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		eCur, err := f.Store.GetPersonContext(ctx, e.ID)
+		require.NoError(err)
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: dCur.ID, AbsorbedID: eCur.ID,
+			ExpectedSurvivorRevision: dCur.Revision, ExpectedAbsorbedRevision: eCur.Revision,
+			IdempotencyKey: "tl6-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "tl6-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		dCur, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: dCur.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         e.ParticipantIDs,
+			ExpectedSourceRevision: dCur.Revision,
+			IdempotencyKey:         "tl6-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+
+		// User deliberately clears E -> A after the first split.
+		_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+			PersonID: splitM1.NewPerson.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+
+		aCur, err := f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aCur.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aCur.Revision,
+			IdempotencyKey:         "tl6-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, d.ID, refDef.Slug))
+		assert.Empty(listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug),
+			"deliberate clear between splits must not resurrect transferred deduplicated link")
+	})
+}
