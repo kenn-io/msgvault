@@ -35,3 +35,8 @@ cmd/msgvault/cmd/source_archive.txt export-subst
 
 # Signal media fixtures use the plaintext hash of the exact archived bytes.
 internal/signalexport/testdata/native-v1/files/** -text
+
+# Lockfiles. GitHub collapses them in pull request diffs.
+*.lock linguist-generated=true
+**/.mise/locks/** linguist-generated=true
+go.sum linguist-generated=true
