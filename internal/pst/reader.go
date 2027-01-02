@@ -429,7 +429,7 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		if hydrated != "" {
 			return hydrated
 		}
-		return readContextString(msg.PropertyContext, msg.LocalDescriptors, propID, cp)
+		return readContextString8(msg.PropertyContext, msg.LocalDescriptors, propID, cp)
 	}
 
 	subject := strProp(props.GetSubject(), propIDSubject)
@@ -643,7 +643,7 @@ func newAttachmentSource(file *pstlib.File, att *pstlib.Attachment, codepage int
 		if hydrated != "" {
 			return hydrated
 		}
-		return readContextString(att.PropertyContext, att.LocalDescriptors, propID, codepage)
+		return readContextString8(att.PropertyContext, att.LocalDescriptors, propID, codepage)
 	}
 	isObject := false
 	if att.PropertyContext != nil {
@@ -727,6 +727,9 @@ func collectAttachmentSources(count int, get func(int) (attachmentSource, error)
 			}
 			entry, nestedErr, err := buildEmbeddedMessageAttachment(src, remaining, depth)
 			if err != nil {
+				if nestedErr != nil {
+					failures = append(failures, fmt.Errorf("embedded message attachment %d: %w", i, nestedErr))
+				}
 				if errors.Is(err, errAttachmentTooLarge) {
 					return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 				}
@@ -834,17 +837,17 @@ func buildEmbeddedMessageAttachment(src attachmentSource, maxBytes int64, depth 
 		if nestedLimit >= 0 {
 			nestedAtts, nestedErr = readAttachmentsDepth(embeddedMsg, nestedLimit, depth+1)
 			if errors.Is(nestedErr, ErrAttachmentsOverLimit) {
-				return AttachmentEntry{}, nil, errAttachmentTooLarge
+				return AttachmentEntry{}, errors.Join(nonLimitAttachmentErrors(nestedErr)...), errAttachmentTooLarge
 			}
 		}
 	}
 
 	raw, err := BuildRFC5322(embeddedEntry, nestedAtts)
 	if err != nil {
-		return AttachmentEntry{}, nil, fmt.Errorf("build embedded RFC5322: %w", err)
+		return AttachmentEntry{}, nestedErr, fmt.Errorf("build embedded RFC5322: %w", err)
 	}
 	if maxBytes > 0 && int64(len(raw)) > maxBytes {
-		return AttachmentEntry{}, nil, errAttachmentTooLarge
+		return AttachmentEntry{}, nestedErr, errAttachmentTooLarge
 	}
 	name := embeddedMessageFilename(src.filename, src.displayName, embeddedEntry.Subject)
 	size := int32(min(len(raw), math.MaxInt32)) // #nosec G115 -- Bounded to math.MaxInt32 to match PST's int32 size metadata.
@@ -855,6 +858,23 @@ func buildEmbeddedMessageAttachment(src attachmentSource, maxBytes int64, depth 
 		Size:      size,
 		Content:   raw,
 	}, nestedErr, nil
+}
+
+func nonLimitAttachmentErrors(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, sub := range joined.Unwrap() {
+			out = append(out, nonLimitAttachmentErrors(sub)...)
+		}
+		return out
+	}
+	if errors.Is(err, ErrAttachmentsOverLimit) {
+		return nil
+	}
+	return []error{err}
 }
 
 // openEmbeddedMessage follows the 8-byte PtypObject subnode reference stored in

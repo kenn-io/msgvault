@@ -87,7 +87,11 @@ func readHTMLBody(msg *pstlib.Message, hydrated string, maxBytes int64) (string,
 		return "", err
 	}
 
-	return decodeHTMLBody(data, htmlCodepage(msg, data)), nil
+	cp := htmlCodepage(msg, data)
+	if reader.Property.Type == pstlib.PropertyTypeString8 {
+		cp = messageCodepage(msg)
+	}
+	return decodeHTMLBody(data, cp), nil
 }
 
 func htmlCodepage(msg *pstlib.Message, data []byte) int32 {
@@ -210,6 +214,23 @@ func readContextString(pc *pstlib.PropertyContext, locals []pstlib.LocalDescript
 		return ""
 	}
 	return s
+}
+
+// readContextString8 reads only PtypString8 properties, used as a fallback for
+// fields that go-pst already hydrates when stored as PtypString.
+func readContextString8(pc *pstlib.PropertyContext, locals []pstlib.LocalDescriptor, propID uint16, codepage int32) string {
+	if pc == nil {
+		return ""
+	}
+	reader, err := pc.GetPropertyReader(propID, locals)
+	if err != nil || reader.Property.Type != pstlib.PropertyTypeString8 {
+		return ""
+	}
+	data, err := readPropertyBytes(reader, 0)
+	if err != nil {
+		return ""
+	}
+	return decodeString8(data, codepage)
 }
 
 func readBodyText(msg *pstlib.Message, hydrated string, codepage int32, maxBytes int64) (string, error) {

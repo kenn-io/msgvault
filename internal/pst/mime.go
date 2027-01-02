@@ -3,7 +3,10 @@ package pst
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"mime"
@@ -51,35 +54,37 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 
 	switch {
 	case hasAtts:
-		// Wrap body and attachments in multipart/mixed.
-		mw := multipart.NewWriter(&bodyBuf)
-		fmt.Fprintf(&headerBuf, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n\tboundary=%q\r\n\r\n", mw.Boundary())
-
-		// Body sub-part.
+		// Render the body sub-part first so we can derive a deterministic,
+		// collision-safe boundary for the outer multipart/mixed container.
 		bh := make(textproto.MIMEHeader)
+		var bodyPart bytes.Buffer
 		if hasText && hasHTML {
-			// Build the multipart/alternative sub-part into a buffer so we know
-			// the boundary before writing the outer part header.
-			var innerBuf bytes.Buffer
-			altW := multipart.NewWriter(&innerBuf)
-			writeTextPart(altW, msg.BodyText)
-			writeHTMLPart(altW, msg.BodyHTML)
-			_ = altW.Close()
-
-			bh.Set("Content-Type", fmt.Sprintf(`multipart/alternative; boundary="%s"`, altW.Boundary()))
-			pw, _ := mw.CreatePart(bh)
-			_, _ = pw.Write(innerBuf.Bytes())
+			altBoundary, altBytes := buildMultipartAlternative(msg.BodyText, msg.BodyHTML)
+			bh.Set("Content-Type", fmt.Sprintf(`multipart/alternative; boundary="%s"`, altBoundary))
+			bodyPart.Write(altBytes)
 		} else if hasHTML {
 			bh.Set("Content-Type", "text/html; charset=utf-8")
 			bh.Set("Content-Transfer-Encoding", "quoted-printable")
-			pw, _ := mw.CreatePart(bh)
-			writeQP(pw, msg.BodyHTML)
+			writeQP(&bodyPart, msg.BodyHTML)
 		} else {
 			bh.Set("Content-Type", "text/plain; charset=utf-8")
 			bh.Set("Content-Transfer-Encoding", "quoted-printable")
-			pw, _ := mw.CreatePart(bh)
-			writeQP(pw, msg.BodyText)
+			writeQP(&bodyPart, msg.BodyText)
 		}
+
+		// Wrap body and attachments in multipart/mixed with a repeatable boundary
+		// that cannot collide with the body or any nested attachment content.
+		mixedPayload := make([][]byte, 0, 1+len(attachments))
+		mixedPayload = append(mixedPayload, bodyPart.Bytes())
+		for i := range attachments {
+			mixedPayload = append(mixedPayload, attachments[i].Content)
+		}
+		mw := multipart.NewWriter(&bodyBuf)
+		_ = mw.SetBoundary(deterministicBoundary("mixed", mixedPayload...))
+		fmt.Fprintf(&headerBuf, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n\tboundary=%q\r\n\r\n", mw.Boundary())
+
+		pw, _ := mw.CreatePart(bh)
+		_, _ = pw.Write(bodyPart.Bytes())
 
 		// Attachment parts.
 		for i := range attachments {
@@ -116,11 +121,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 
 	case hasText && hasHTML:
 		// multipart/alternative with no attachments.
-		mw := multipart.NewWriter(&bodyBuf)
-		fmt.Fprintf(&headerBuf, "MIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n\tboundary=%q\r\n\r\n", mw.Boundary())
-		writeTextPart(mw, msg.BodyText)
-		writeHTMLPart(mw, msg.BodyHTML)
-		_ = mw.Close()
+		altBoundary, altBytes := buildMultipartAlternative(msg.BodyText, msg.BodyHTML)
+		fmt.Fprintf(&headerBuf, "MIME-Version: 1.0\r\nContent-Type: multipart/alternative;\r\n\tboundary=%q\r\n\r\n", altBoundary)
+		bodyBuf.Write(altBytes)
 
 	case hasHTML:
 		headerBuf.WriteString("MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
@@ -159,22 +162,70 @@ func attachmentContentType(stored, filename string) string {
 	return mime.FormatMediaType(mediaType, params)
 }
 
-// writeTextPart writes a text/plain MIME part to mw.
-func writeTextPart(mw *multipart.Writer, text string) {
+// buildMultipartAlternative renders a deterministic multipart/alternative body
+// whose boundary does not appear in either encoded part.
+func buildMultipartAlternative(text, html string) (string, []byte) {
+	var textBuf, htmlBuf bytes.Buffer
+	writeQP(&textBuf, text)
+	writeQP(&htmlBuf, html)
+
+	boundary := deterministicBoundary("alt", textBuf.Bytes(), htmlBuf.Bytes())
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.SetBoundary(boundary)
+
 	th := make(textproto.MIMEHeader)
 	th.Set("Content-Type", "text/plain; charset=utf-8")
 	th.Set("Content-Transfer-Encoding", "quoted-printable")
 	pw, _ := mw.CreatePart(th)
-	writeQP(pw, text)
+	_, _ = pw.Write(textBuf.Bytes())
+
+	hh := make(textproto.MIMEHeader)
+	hh.Set("Content-Type", "text/html; charset=utf-8")
+	hh.Set("Content-Transfer-Encoding", "quoted-printable")
+	pw, _ = mw.CreatePart(hh)
+	_, _ = pw.Write(htmlBuf.Bytes())
+
+	_ = mw.Close()
+	return boundary, buf.Bytes()
 }
 
-// writeHTMLPart writes a text/html MIME part to mw.
-func writeHTMLPart(mw *multipart.Writer, html string) {
-	th := make(textproto.MIMEHeader)
-	th.Set("Content-Type", "text/html; charset=utf-8")
-	th.Set("Content-Transfer-Encoding", "quoted-printable")
-	pw, _ := mw.CreatePart(th)
-	writeQP(pw, html)
+// deterministicBoundary returns a repeatable RFC 2046 boundary derived from
+// kind and payloads that does not occur in any payload byte slice.
+func deterministicBoundary(kind string, payloads ...[]byte) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(kind))
+	var lenBuf [8]byte
+	for _, p := range payloads {
+		binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(p)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(p)
+	}
+	base := h.Sum(nil)
+
+	for attempt := uint64(0); ; attempt++ {
+		var candidate string
+		if attempt == 0 {
+			candidate = "msgvault-" + hex.EncodeToString(base[:16])
+		} else {
+			ah := sha256.New()
+			_, _ = ah.Write(base)
+			binary.LittleEndian.PutUint64(lenBuf[:], attempt)
+			_, _ = ah.Write(lenBuf[:])
+			candidate = "msgvault-" + hex.EncodeToString(ah.Sum(nil)[:16])
+		}
+		needle := []byte(candidate)
+		collides := false
+		for _, p := range payloads {
+			if bytes.Contains(p, needle) {
+				collides = true
+				break
+			}
+		}
+		if !collides {
+			return candidate
+		}
+	}
 }
 
 // writeTransportHeaders writes the original transport headers to buf,
