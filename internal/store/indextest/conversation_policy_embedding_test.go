@@ -290,6 +290,7 @@ func TestConversationPolicyChangeInvalidatesDepartedSenderContextEmbeddings(t *t
 	assertions := assert.New(t)
 
 	s := testutil.NewTestStore(t)
+	requirements.NoError(s.EnableEmbeddingChangeJournal(t.Context()))
 	source, err := s.GetOrCreateSource("beeper", "contextual-embedding-policy")
 	requirements.NoError(err)
 	changedRoom, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Synthetic changed room")
@@ -370,6 +371,7 @@ func TestConversationPolicyTierChangeKeepsOtherRoomVectors(t *testing.T) {
 	assertions := assert.New(t)
 
 	s := testutil.NewTestStore(t)
+	requirements.NoError(s.EnableEmbeddingChangeJournal(t.Context()))
 	src, err := s.GetOrCreateSource("beeper", "shared-member-rooms")
 	requirements.NoError(err)
 	changing, err := s.EnsureConversation(t.Context(), src.ID, "changing", "Changing")
@@ -431,4 +433,160 @@ func TestConversationPolicyTierChangeKeepsOtherRoomVectors(t *testing.T) {
 	generation, revision = stamp(otherNewest)
 	assertions.False(generation.Valid, "a Full room's newest block rebuilds for policy-filtered participant names")
 	assertions.Greater(revision, otherNewestBefore)
+}
+
+func TestConversationPolicyColdChatKeepsOtherRoomsWhenContextualJournalDisabled(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	src, err := s.GetOrCreateSource("beeper", "plain-per-message-policy")
+	requirements.NoError(err)
+	group, err := s.EnsureConversation(t.Context(), src.ID, "group", "Group")
+	requirements.NoError(err)
+	dm, err := s.EnsureConversation(t.Context(), src.ID, "dm", "Direct")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "group", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "dm", conversationpolicy.Full))
+
+	owner, err := s.EnsureParticipantByIdentifier("beeper", "synthetic:owner", "Owner")
+	requirements.NoError(err)
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), group, owner, "member"))
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), dm, owner, "member"))
+
+	groupMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: group, MessageType: "beeper",
+		SourceMessageID: "group-msg", SenderID: sql.NullInt64{Int64: owner, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), groupMsg, sql.NullString{String: "group text", Valid: true}, sql.NullString{}))
+
+	dmMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: dm, MessageType: "beeper",
+		SourceMessageID: "dm-msg", SenderID: sql.NullInt64{Int64: owner, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), dmMsg, sql.NullString{String: "direct text", Valid: true}, sql.NullString{}))
+
+	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{groupMsg, dmMsg}, 73))
+	stamp := func(id int64) (sql.NullInt64, int64) {
+		var gen sql.NullInt64
+		var rev int64
+		requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(
+			`SELECT embed_gen, embedding_revision FROM messages WHERE id=?`), id).Scan(&gen, &rev))
+		return gen, rev
+	}
+	_, groupRevBefore := stamp(groupMsg)
+	_, dmRevBefore := stamp(dmMsg)
+
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "group", conversationpolicy.Cold))
+
+	groupGen, groupRev := stamp(groupMsg)
+	assertions.False(groupGen.Valid, "cold group loses its own embeddings")
+	assertions.Greater(groupRev, groupRevBefore)
+
+	dmGen, dmRev := stamp(dmMsg)
+	assertions.Equal(int64(73), dmGen.Int64, "unrelated full chat keeps its embeddings when contextual journal is disabled")
+	assertions.Equal(dmRevBefore, dmRev)
+}
+
+func TestConversationPolicyColdChatSkipsUnchangedSelfParticipantInContextualMode(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s := testutil.NewTestStore(t)
+	requirements.NoError(s.EnableEmbeddingChangeJournal(t.Context()))
+	src, err := s.GetOrCreateSource("beeper", "contextual-self-policy")
+	requirements.NoError(err)
+	group, err := s.EnsureConversation(t.Context(), src.ID, "group", "Group")
+	requirements.NoError(err)
+	dm, err := s.EnsureConversation(t.Context(), src.ID, "dm", "Direct")
+	requirements.NoError(err)
+	sharedRoom, err := s.EnsureConversation(t.Context(), src.ID, "shared", "Shared")
+	requirements.NoError(err)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "group", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "dm", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "shared", conversationpolicy.Full))
+
+	ownerIdentity := store.ConversationParticipantIdentity{
+		IdentifierType: "beeper", IdentifierValue: "synthetic:owner", DisplayName: "Account Owner",
+	}
+	ownerGroup, err := s.ResolveConversationParticipantContext(t.Context(), group, ownerIdentity)
+	requirements.NoError(err)
+	ownerDM, err := s.ResolveConversationParticipantContext(t.Context(), dm, ownerIdentity)
+	requirements.NoError(err)
+	requirements.Equal(ownerGroup.ParticipantID, ownerDM.ParticipantID)
+	owner := ownerGroup.ParticipantID
+
+	aliceIdentity := store.ConversationParticipantIdentity{
+		IdentifierType: "beeper", IdentifierValue: "synthetic:alice", DisplayName: "Alice",
+	}
+	aliceGroup, err := s.ResolveConversationParticipantContext(t.Context(), group, aliceIdentity)
+	requirements.NoError(err)
+	aliceShared, err := s.ResolveConversationParticipantContext(t.Context(), sharedRoom, aliceIdentity)
+	requirements.NoError(err)
+	requirements.Equal(aliceGroup.ParticipantID, aliceShared.ParticipantID)
+	alice := aliceGroup.ParticipantID
+
+	carol, err := s.ResolveConversationParticipantContext(t.Context(), dm, store.ConversationParticipantIdentity{
+		IdentifierType: "beeper", IdentifierValue: "synthetic:carol", DisplayName: "Carol",
+	})
+	requirements.NoError(err)
+
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), group, owner, "member"))
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), group, alice, "member"))
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), dm, owner, "member"))
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), dm, carol.ParticipantID, "member"))
+	requirements.NoError(s.EnsureConversationParticipantContext(t.Context(), sharedRoom, alice, "member"))
+
+	groupMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: group, MessageType: "beeper",
+		SourceMessageID: "group-msg", SenderID: sql.NullInt64{Int64: owner, Valid: true}, IsFromMe: true,
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), groupMsg, sql.NullString{String: "group text", Valid: true}, sql.NullString{}))
+
+	dmMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: dm, MessageType: "beeper",
+		SourceMessageID: "dm-msg", SenderID: sql.NullInt64{Int64: carol.ParticipantID, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), dmMsg, sql.NullString{String: "dm text", Valid: true}, sql.NullString{}))
+
+	sharedMsg, err := s.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: sharedRoom, MessageType: "beeper",
+		SourceMessageID: "shared-msg", SenderID: sql.NullInt64{Int64: alice, Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), sharedMsg, sql.NullString{String: "shared text", Valid: true}, sql.NullString{}))
+
+	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{groupMsg, dmMsg, sharedMsg}, 73))
+	stamp := func(id int64) (sql.NullInt64, int64) {
+		var gen sql.NullInt64
+		var rev int64
+		requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(
+			`SELECT embed_gen, embedding_revision FROM messages WHERE id=?`), id).Scan(&gen, &rev))
+		return gen, rev
+	}
+	_, dmRevBefore := stamp(dmMsg)
+	_, sharedRevBefore := stamp(sharedMsg)
+	beforeSeq := latestEmbeddingChangeSequence(t, s)
+
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), src.ID, "group", conversationpolicy.Cold))
+
+	dmGen, dmRev := stamp(dmMsg)
+	assertions.Equal(int64(73), dmGen.Int64, "DM sharing only unchanged self participant keeps its contextual vectors")
+	assertions.Equal(dmRevBefore, dmRev)
+
+	sharedGen, sharedRev := stamp(sharedMsg)
+	assertions.False(sharedGen.Valid, "room sharing a non-self participant still invalidates")
+	assertions.Greater(sharedRev, sharedRevBefore)
+
+	changes := embeddingChangesAfter(t, s, beforeSeq)
+	assertions.False(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == dm
+	}), "DM sharing only unchanged self participant must not be queued for rebuild")
+	assertions.True(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == sharedRoom
+	}), "room sharing a non-self participant must be queued for rebuild")
 }

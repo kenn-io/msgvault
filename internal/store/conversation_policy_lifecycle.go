@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -184,25 +185,124 @@ func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *lo
 	return sortedInt64Set(mapInt64Set(participants)), err
 }
 
+func (s *Store) embeddingChangeJournalEnabledTx(ctx context.Context, tx *loggedTx) (bool, error) {
+	if s.IsPostgreSQL() {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('msgvault.embedding_change_clock', 0))`); err != nil {
+			return false, err
+		}
+	}
+	var enabled bool
+	err := tx.QueryRowContext(ctx, `SELECT enabled FROM embedding_change_clock WHERE singleton=1`).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return enabled, err
+}
+
+func (s *Store) conversationPolicySelfParticipantsTx(
+	ctx context.Context,
+	tx *loggedTx,
+	candidates []conversationPolicyCandidate,
+	now time.Time,
+) ([]int64, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var selfIDs []int64
+	seenSources := make(map[int64]bool)
+	roomIDs := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		roomIDs = append(roomIDs, c.row.ConversationID)
+		if !seenSources[c.row.SourceID] {
+			seenSources[c.row.SourceID] = true
+			resolved, err := conversationPolicySelfIdentitiesWith(ctx, tx, c.row.SourceID)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range resolved {
+				selfIDs = append(selfIDs, id.ParticipantIDs...)
+			}
+		}
+	}
+	err := queryInChunksContext(ctx, tx, roomIDs, nil, `
+		SELECT c.id, c.source_id, src.source_type, src.identifier,
+		       COALESCE(c.source_conversation_id, ''), c.conversation_type,
+		       COALESCE(CAST(c.metadata AS TEXT), ''), COALESCE(srf.failure, '')
+		FROM conversations c
+		JOIN sources src ON src.id = c.source_id
+		LEFT JOIN source_messaging_route_failures srf ON srf.source_id = c.source_id
+		WHERE c.id IN (%s)`, func(rows *sqltrace.Rows) error {
+		var room conversationPolicyActivityRoom
+		if err := rows.Scan(&room.id, &room.sourceID, &room.sourceType, &room.identifier,
+			&room.providerID, &room.conversationType, &room.metadata, &room.failure); err != nil {
+			return err
+		}
+		selfIDs = append(selfIDs, roomSelfProofIDs(room, now)...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = queryInChunksContext(ctx, tx, roomIDs, nil, `
+		SELECT m.sender_id
+		FROM messages m
+		WHERE m.conversation_id IN (%s)
+		  AND m.sender_id IS NOT NULL
+		  AND (m.is_from_me = TRUE OR m.source_is_from_me = TRUE)
+		GROUP BY m.sender_id`, func(rows *sqltrace.Rows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		selfIDs = append(selfIDs, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sortedInt64Set(mapInt64Set(selfIDs)), nil
+}
+
+func (s *Store) participantFullDisplaysTx(ctx context.Context, tx *loggedTx, participantIDs []int64) (map[int64]string, error) {
+	displays := make(map[int64]string, len(participantIDs))
+	if len(participantIDs) == 0 {
+		return displays, nil
+	}
+	err := queryInChunksContext(ctx, tx, participantIDs, nil, `
+		SELECT p.id, `+FullParticipantDisplaySQL("p")+`
+		FROM participants p
+		WHERE p.id IN (%s)`, func(rows *sqltrace.Rows) error {
+		var id int64
+		var display string
+		if err := rows.Scan(&id, &display); err != nil {
+			return err
+		}
+		displays[id] = display
+		return nil
+	})
+	return displays, err
+}
+
 // invalidateContextualParticipantMessagesTx rebuilds the newest block of each
 // Full Beeper room these participants belong to or wrote in. That block
 // names participants, and which of their names and addresses it may show
 // changes when another room changes tier. Older blocks name no one, so their
-// vectors stay current. A room's newest block starts at its newest live Full
-// Beeper message with a body, as ContextWorker selects it. A room with no
-// bodied message has no block.
+// vectors stay current. Plain per-message embeddings contain no participant
+// names, so this work is skipped when the contextual change journal is
+// disabled. A room's newest block starts at its newest live Full Beeper
+// message with a body, as ContextWorker selects it. A room with no bodied
+// message has no block.
 func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, tx *loggedTx, participantIDs []int64) error {
 	participantIDs = sortedInt64Set(mapInt64Set(participantIDs))
 	if len(participantIDs) == 0 {
 		return nil
 	}
-	if s.IsPostgreSQL() {
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('msgvault.embedding_change_clock', 0))`); err != nil {
-			return err
-		}
+	enabled, err := s.embeddingChangeJournalEnabledTx(ctx, tx)
+	if err != nil || !enabled {
+		return err
 	}
 	var rooms []int64
-	err := queryInChunksContext(ctx, tx, participantIDs, nil, `
+	err = queryInChunksContext(ctx, tx, participantIDs, nil, `
 		WITH changed_participants AS (SELECT id FROM participants WHERE id IN (%s)),
 		rooms AS (
 			SELECT conversation_id FROM conversation_participants WHERE participant_id IN (SELECT id FROM changed_participants)

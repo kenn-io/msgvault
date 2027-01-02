@@ -1663,6 +1663,52 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	skippedActivity map[int64]bool,
 ) (ConversationPolicyRefresh, error) {
 	result := ConversationPolicyRefresh{}
+	contextualEnabled, err := s.embeddingChangeJournalEnabledTx(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	var selfIDs []int64
+	var selfDisplayBefore map[int64]string
+	if contextualEnabled {
+		var changing []conversationPolicyCandidate
+		for _, c := range candidates {
+			id := c.row.ConversationID
+			if skippedActivity[id] && !plan.settingsChanged {
+				continue
+			}
+			if res, ok := activityResults[id]; ok && !skippedActivity[id] {
+				c.row.LastActivity = res.latest
+			}
+			tier, tierChanged, evalErr := evaluateConversationPolicyCandidate(c, settings, now)
+			if evalErr != nil {
+				return result, evalErr
+			}
+			if !tierChanged {
+				continue
+			}
+			oldEffective := conversationpolicy.Tier(c.old)
+			if oldEffective == "" {
+				if conversationpolicy.Supported(c.row.SourceType) {
+					oldEffective = conversationpolicy.Cold
+				} else {
+					oldEffective = conversationpolicy.Full
+				}
+			}
+			if oldEffective != tier {
+				changing = append(changing, c)
+			}
+		}
+		if len(changing) > 0 {
+			selfIDs, err = s.conversationPolicySelfParticipantsTx(ctx, tx, changing, now)
+			if err != nil {
+				return result, err
+			}
+			selfDisplayBefore, err = s.participantFullDisplaysTx(ctx, tx, selfIDs)
+			if err != nil {
+				return result, err
+			}
+		}
+	}
 	var effectiveChangedIDs []int64
 	present := make(map[int64]bool, len(candidates))
 	for _, c := range candidates {
@@ -1797,7 +1843,6 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 			return result, err
 		}
 	}
-	var err error
 	result.Revision, err = conversationPolicyRevisionWith(ctx, tx)
 	if err != nil {
 		return result, err
@@ -1810,7 +1855,23 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err = s.queueConversationPolicyPeopleRefreshTx(ctx, tx, effectiveChangedIDs, participants, result.Revision); err != nil {
 			return result, err
 		}
-		err = s.invalidateContextualParticipantMessagesTx(ctx, tx, participants)
+		if contextualEnabled {
+			contextualParticipants := participants
+			if len(selfDisplayBefore) > 0 {
+				selfDisplayAfter, displayErr := s.participantFullDisplaysTx(ctx, tx, selfIDs)
+				if displayErr != nil {
+					return result, displayErr
+				}
+				contextualParticipants = make([]int64, 0, len(participants))
+				for _, pid := range participants {
+					if before, isSelf := selfDisplayBefore[pid]; isSelf && before == selfDisplayAfter[pid] {
+						continue
+					}
+					contextualParticipants = append(contextualParticipants, pid)
+				}
+			}
+			err = s.invalidateContextualParticipantMessagesTx(ctx, tx, contextualParticipants)
+		}
 	}
 	return result, err
 }
