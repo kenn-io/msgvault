@@ -1483,3 +1483,95 @@ func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
 		})
 	}
 }
+
+func TestStore_GetAllRawMIMECandidatesExcludesNonMIMEFormats(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	mimeID := newRFC822Message(t, f, "email-mime", "")
+	require.NoError(f.Store.UpsertMessageRawWithFormat(mimeID, []byte("Subject: Mail\r\n\r\nBody"), "mime"))
+
+	for _, format := range []string{"gvoice_html", "ics", "beeper_json", "whatsapp_json"} {
+		id := newRFC822Message(t, f, "non-mime-"+format, "")
+		require.NoError(f.Store.UpsertMessageRawWithFormat(id, []byte("shared payload"), format))
+	}
+
+	candidates, err := f.Store.GetAllRawMIMECandidates(t.Context(), f.Source.ID)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal(mimeID, candidates[0].ID)
+}
+
+func TestStore_DedupSentAndDraftEvidenceAcrossPasses(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+
+	const mid = "evidence-group@example.test"
+	raw := []byte("Subject: Evidence\r\n\r\nBody")
+	addRow := func(srcMsgID string) int64 {
+		id := newRFC822Message(t, f, srcMsgID, mid)
+		require.NoError(f.Store.UpsertMessageRawWithFormat(id, raw, "mime"))
+		return id
+	}
+	addLabel := func(msgID int64, name string) {
+		lid, err := f.Store.EnsureLabel(ctx, f.Source.ID, name, name, "user")
+		require.NoError(err)
+		require.NoError(f.Store.LinkMessageLabel(ctx, msgID, lid))
+	}
+
+	// 1. Saved IMAP Sent-folder history with no Sent label counts as sent.
+	archivedSentID := addRow("imap-sent-origin")
+	require.NoError(f.Store.SetMessageMetadata(archivedSentID, sql.NullString{
+		String: `{"imap_content_origin":"sent"}`, Valid: true,
+	}))
+
+	// 2. Explicitly unsent row stays a draft and never counts as sent even with saved sent origin.
+	explicitUnsentID := addRow("explicit-unsent-with-sent-origin")
+	require.NoError(f.Store.SetMessageMetadata(explicitUnsentID, sql.NullString{
+		String: `{"imap_content_origin":"sent"}`, Valid: true,
+	}))
+	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE messages SET is_sent = FALSE WHERE id = ?`), explicitUnsentID)
+	require.NoError(err)
+
+	// 3. Moved IMAP draft retains draft status via saved drafts origin.
+	movedDraftID := addRow("imap-moved-draft")
+	require.NoError(f.Store.SetMessageMetadata(movedDraftID, sql.NullString{
+		String: `{"imap_content_origin":"drafts"}`, Valid: true,
+	}))
+
+	// 4. Nested Sent Mail folder with inherited Drafts label counts as sent, not draft.
+	nestedSentID := addRow("nested-sent-mail")
+	addLabel(nestedSentID, "[Gmail]/Sent Mail")
+	addLabel(nestedSentID, "Drafts")
+
+	want := map[int64]struct {
+		hasSent bool
+		isDraft bool
+	}{
+		archivedSentID:   {hasSent: true, isDraft: false},
+		explicitUnsentID: {hasSent: false, isDraft: true},
+		movedDraftID:     {hasSent: false, isDraft: true},
+		nestedSentID:     {hasSent: true, isDraft: false},
+	}
+
+	rows, err := f.Store.GetDuplicateGroupMessages(mid, f.Source.ID)
+	require.NoError(err)
+	require.Len(rows, len(want))
+	for _, r := range rows {
+		exp := want[r.ID]
+		assert.Equal(exp.hasSent, r.HasSentLabel, "message-id row %d HasSentLabel", r.ID)
+		assert.Equal(exp.isDraft, r.IsDraft, "message-id row %d IsDraft", r.ID)
+	}
+
+	candidates, err := f.Store.GetAllRawMIMECandidates(ctx, f.Source.ID)
+	require.NoError(err)
+	require.Len(candidates, len(want))
+	for _, c := range candidates {
+		exp := want[c.ID]
+		assert.Equal(exp.hasSent, c.HasSentLabel, "content-hash candidate %d HasSentLabel", c.ID)
+		assert.Equal(exp.isDraft, c.IsDraft, "content-hash candidate %d IsDraft", c.ID)
+	}
+}

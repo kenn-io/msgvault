@@ -139,7 +139,7 @@ func TestDeduplicateSingleAndMultiSourceBackfillOnlyOmitUndo(t *testing.T) {
 		cmd.SetIn(strings.NewReader("y\n"))
 
 		var output bytes.Buffer
-		err := opts.runOnce(cmd, &output, f.Store, "", cfgScoped,
+		err := opts.runOnce(cmd, &output, f.Store, nil, cfgScoped,
 			dedup.NewEngine(f.Store, cfgScoped, nil),
 		)
 		out := output.String()
@@ -166,7 +166,7 @@ func TestDeduplicateSingleAndMultiSourceBackfillOnlyOmitUndo(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		var output bytes.Buffer
-		err := opts.runOnce(cmd, &output, f.Store, "", cfgScoped,
+		err := opts.runOnce(cmd, &output, f.Store, nil, cfgScoped,
 			dedup.NewEngine(f.Store, cfgScoped, nil),
 		)
 		out := output.String()
@@ -198,7 +198,7 @@ func TestDeduplicateSingleAndMultiSourceBackfillOnlyOmitUndo(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		var output bytes.Buffer
-		err = opts.runPerSource(cmd, &output, f.Store, "", dedup.Config{}, slog.New(slog.DiscardHandler))
+		err = opts.runPerSource(cmd, &output, f.Store, nil, dedup.Config{}, slog.New(slog.DiscardHandler))
 		out := output.String()
 
 		require.NoError(err)
@@ -232,7 +232,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		var output bytes.Buffer
-		err = opts.runOnce(cmd, &output, f.Store, "", cfgScoped,
+		err = opts.runOnce(cmd, &output, f.Store, nil, cfgScoped,
 			dedup.NewEngine(f.Store, cfgScoped, nil),
 		)
 		out := output.String()
@@ -258,7 +258,7 @@ func TestDeduplicateLocalAndPerSourceMergeOutputIncludesBatch(t *testing.T) {
 		cmd.SetContext(t.Context())
 
 		var output bytes.Buffer
-		err = opts.runPerSource(cmd, &output, f.Store, "", dedup.Config{}, slog.New(slog.DiscardHandler))
+		err = opts.runPerSource(cmd, &output, f.Store, nil, dedup.Config{}, slog.New(slog.DiscardHandler))
 		out := output.String()
 
 		require.NoError(err)
@@ -288,7 +288,7 @@ func TestDeduplicatePromptRetainsUndoGuidanceForDuplicateMerge(t *testing.T) {
 	cmd.SetIn(strings.NewReader("n\n"))
 
 	var output bytes.Buffer
-	err = opts.runOnce(cmd, &output, f.Store, "", cfgScoped, dedup.NewEngine(f.Store, cfgScoped, nil))
+	err = opts.runOnce(cmd, &output, f.Store, nil, cfgScoped, dedup.NewEngine(f.Store, cfgScoped, nil))
 	out := output.String()
 
 	require.NoError(err)
@@ -316,7 +316,7 @@ func TestDeduplicatePlanChangedOutputReportsCommitAndNoBatch(t *testing.T) {
 	cmd.SetContext(t.Context())
 
 	var output bytes.Buffer
-	err = opts.runOnce(cmd, &output, f.Store, "", cfgScoped,
+	err = opts.runOnce(cmd, &output, f.Store, nil, cfgScoped,
 		dedup.NewEngine(f.Store, cfgScoped, nil),
 	)
 	out := output.String()
@@ -457,4 +457,72 @@ func TestPrintAccumulatedUndoHint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeduplicateRunLocalSkipsDatabasePathWhenNoBackupNeeded(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	cfg.Data.DatabaseURL = "postgres://user:pass@localhost:5432/msgvault"
+
+	ids := f.CreateMessages(2)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`UPDATE messages SET rfc822_message_id = ? WHERE id IN (?, ?)`),
+		"pg-dedup@example.test", ids[0], ids[1])
+	require.NoError(err)
+
+	runCmd := func(opts *Options) (string, error) {
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		err := opts.RunLocal(cmd, f.Store, cfg, slog.New(slog.DiscardHandler))
+		return out.String(), err
+	}
+
+	// Dry run must succeed on a non-file / PostgreSQL DSN without resolving a SQLite path.
+	dryOut, err := runCmd(&Options{DryRun: true, account: f.Source.Identifier})
+	require.NoError(err, dryOut)
+	assert.Contains(dryOut, "Duplicate groups found: 1")
+	assert.Contains(dryOut, "Dry run complete. No changes made.")
+
+	// Backup enabled with duplicates must fail before hiding anything.
+	backupOut, err := runCmd(&Options{yes: true, account: f.Source.Identifier})
+	require.Error(err, backupOut)
+	if f.Store.IsPostgreSQL() {
+		assert.Contains(err.Error(), "pg_dump")
+		assert.Contains(err.Error(), "--no-backup")
+	} else {
+		assert.Contains(err.Error(), "resolve database path")
+	}
+	var hidden int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+		`SELECT COUNT(*) FROM messages WHERE id IN (?, ?) AND deleted_at IS NOT NULL`),
+		ids[0], ids[1]).Scan(&hidden))
+	assert.Zero(hidden, "failed backup must not hide messages")
+
+	// --no-backup --yes must succeed and merge the duplicate group.
+	applyOut, err := runCmd(&Options{yes: true, noBackup: true, account: f.Source.Identifier})
+	require.NoError(err, applyOut)
+	assert.Contains(applyOut, "Groups merged:       1")
+
+	var batchID string
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+		`SELECT delete_batch_id FROM messages WHERE id IN (?, ?) AND deleted_at IS NOT NULL`),
+		ids[0], ids[1]).Scan(&batchID))
+	require.NotEmpty(batchID)
+
+	// With no duplicates left, even without --no-backup, no backup is attempted.
+	noopOut, err := runCmd(&Options{yes: true, account: f.Source.Identifier})
+	require.NoError(err, noopOut)
+	assert.Contains(noopOut, "No duplicates found.")
+
+	// --undo must also succeed on a non-file / PostgreSQL DSN.
+	undoOut, err := runCmd(&Options{undo: []string{batchID}})
+	require.NoError(err, undoOut)
+	assert.Contains(undoOut, "Restored 1 messages")
 }

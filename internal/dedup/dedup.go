@@ -190,6 +190,7 @@ type DuplicateMessage struct {
 	ArchivedAt       time.Time
 	IsFromMe         bool
 	HasSentLabel     bool
+	IsDraft          bool
 	FromEmail        string
 	MatchedIdentity  bool
 
@@ -200,11 +201,15 @@ type DuplicateMessage struct {
 }
 
 // IsSentCopy reports whether this message appears to be the sender-side
-// copy of an outbound email. Three independent signals (OR-combined):
-//   - Gmail SENT system label on the message
+// copy of an outbound email. Unsent drafts are never treated as sent copies.
+// Three independent signals (OR-combined):
+//   - Sent label or system role on the message
 //   - messages.is_from_me set at ingest time
 //   - From: address matches a configured identity address
 func (m DuplicateMessage) IsSentCopy() bool {
+	if m.IsDraft {
+		return false
+	}
 	return m.HasSentLabel || m.IsFromMe || m.MatchedIdentity
 }
 
@@ -533,7 +538,7 @@ func (e *Engine) duplicateMessage(
 		PayloadBytes: row.PayloadBytes, AttachmentCount: row.AttachmentCount,
 		HasAttachments: row.HasAttachments, LabelCount: row.LabelCount,
 		ArchivedAt: row.ArchivedAt, IsFromMe: row.IsFromMe,
-		HasSentLabel: row.HasSentLabel, FromEmail: row.FromEmail,
+		HasSentLabel: row.HasSentLabel, IsDraft: row.IsDraft, FromEmail: row.FromEmail,
 		conversationID: row.ConversationID, MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
 		appleParts: rawInfo.appleParts,
 	}
@@ -573,15 +578,20 @@ func contentHashConflictsWithMessageIDGroup(
 	group DuplicateGroup, messageIDSurvivors map[int64]bool,
 ) bool {
 	midSurvivors := 0
+	midSurvivorIsDraft := false
 	hasSentOrphan := false
+	hasNonDraftOrphan := false
 	for _, message := range group.Messages {
 		if messageIDSurvivors[message.ID] {
 			midSurvivors++
+			midSurvivorIsDraft = midSurvivorIsDraft || message.IsDraft
 			continue
 		}
 		hasSentOrphan = hasSentOrphan || message.IsSentCopy()
+		hasNonDraftOrphan = hasNonDraftOrphan || !message.IsDraft
 	}
-	return midSurvivors > 1 || midSurvivors == 1 && hasSentOrphan
+	return midSurvivors > 1 ||
+		midSurvivors == 1 && (hasSentOrphan || (midSurvivorIsDraft && hasNonDraftOrphan))
 }
 
 func preserveMessageIDSurvivor(group *DuplicateGroup, messageIDSurvivors map[int64]bool) {
@@ -710,6 +720,7 @@ func (e *Engine) scanNormalizedHashGroups(
 						ArchivedAt:       item.candidate.ArchivedAt,
 						IsFromMe:         item.candidate.IsFromMe,
 						HasSentLabel:     item.candidate.HasSentLabel,
+						IsDraft:          item.candidate.IsDraft,
 						FromEmail:        item.candidate.FromEmail,
 						MatchedIdentity:  matched,
 						normalizedHash:   exact,
@@ -899,6 +910,15 @@ func (e *Engine) survivorCandidates(group *DuplicateGroup) ([]int, bool) {
 	}
 
 	candidates := allIndexes(len(group.Messages))
+	var nonDraftIndexes []int
+	for _, i := range candidates {
+		if !group.Messages[i].IsDraft {
+			nonDraftIndexes = append(nonDraftIndexes, i)
+		}
+	}
+	if len(nonDraftIndexes) > 0 {
+		candidates = nonDraftIndexes
+	}
 	var currentIndexes []int
 	for _, i := range candidates {
 		if !group.Messages[i].ArchiveOnly {
@@ -1637,7 +1657,7 @@ func (e *Engine) FormatReport(r *Report) string {
 	if sentGroups := countSentGroups(r.Groups); sentGroups > 0 {
 		fmt.Fprintf(&sb,
 			"\nSent-copy groups detected: %d "+
-				"(survivor forced to a sent copy)\n",
+				"(sent copies preferred over received copies when eligible)\n",
 			sentGroups)
 	}
 	formatSampleGroups(&sb, r.SampleGroups)
@@ -1744,14 +1764,17 @@ func formatSampleGroups(sb *strings.Builder, groups []DuplicateGroup) {
 			if j == group.Survivor {
 				marker = "* "
 			}
-			sent := ""
-			if message.IsSentCopy() {
-				sent = " [sent]"
+			tag := ""
+			switch {
+			case message.IsDraft:
+				tag = " [draft]"
+			case message.IsSentCopy():
+				tag = " [sent]"
 			}
 			fmt.Fprintf(sb,
 				"    %s[%s:%s]%s %s (labels: %d, raw: %v)\n",
 				marker, message.SourceType, message.SourceIdentifier,
-				sent, message.Subject, message.LabelCount, message.HasRawMIME)
+				tag, message.Subject, message.LabelCount, message.HasRawMIME)
 		}
 	}
 }
@@ -1839,6 +1862,7 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	for i, sourceType := range e.config.SourcePreference {
 		fmt.Fprintf(sb, "  %d. %s\n", i+1, sourceType)
 	}
+	sb.WriteString("  Non-draft copies always beat drafts. Among non-drafts, copies still present in the source beat archive-only copies from merged sources, and sent copies beat received copies.\n")
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
 		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +

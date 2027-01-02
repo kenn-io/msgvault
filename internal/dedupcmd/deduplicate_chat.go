@@ -4,12 +4,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/chatdedup"
 )
@@ -56,7 +56,7 @@ func (opts *Options) ValidateChatFlags() error {
 	return nil
 }
 
-func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
+func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, cfg *config.Config, sourceID int64) error {
 	source, err := st.GetSourceByIDContext(cmd.Context(), sourceID)
 	if err != nil {
 		return err
@@ -94,10 +94,8 @@ func (opts *Options) runChat(cmd *cobra.Command, st *store.Store, dbPath string,
 		selections = append(selections, p)
 	}
 	if !opts.noBackup {
-		backupPath := fmt.Sprintf("%s.dedup-backup-%s", dbPath, time.Now().Format("20060102-150405"))
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Backing up database to %s...\n", filepath.Base(backupPath))
-		if err := st.BackupDatabaseContext(cmd.Context(), backupPath); err != nil {
-			return fmt.Errorf("backup database: %w", err)
+		if err := backupDatabaseBeforeDedup(cmd.Context(), cmd.OutOrStdout(), st, cfg); err != nil {
+			return err
 		}
 	}
 	batch := fmt.Sprintf("dedup-%s-chat-%s", time.Now().Format("20060102-150405"), randomBatchToken())

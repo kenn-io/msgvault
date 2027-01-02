@@ -64,7 +64,8 @@ type DuplicateMessageRow struct {
 	HasAttachments   bool
 	LabelCount       int
 	IsFromMe         bool
-	HasSentLabel     bool // true if the message has the Gmail SENT label
+	HasSentLabel     bool // true if the message has a Sent label or role
+	IsDraft          bool // true if the message is an unsent draft
 	// Raw From: address with original case preserved. The dedup engine
 	// normalizes via NormalizeIdentifierForCompare for identity-match
 	// sent detection, which is case-insensitive for email shapes and
@@ -121,7 +122,8 @@ type MergeResult struct {
 }
 
 // ContentHashCandidate holds message metadata for raw-MIME hash scans.
-// ICS payloads use UID identities; their bytes are not email delivery evidence.
+// Only email MIME payloads (raw_format = 'mime') are eligible; non-MIME
+// formats such as Google Voice HTML or ICS are excluded.
 type ContentHashCandidate struct {
 	ID               int64
 	SourceID         int64
@@ -139,6 +141,7 @@ type ContentHashCandidate struct {
 	LabelCount       int
 	IsFromMe         bool
 	HasSentLabel     bool
+	IsDraft          bool
 	FromEmail        string
 }
 
@@ -339,15 +342,96 @@ func (s *Store) DuplicateConversationMessages(ctx context.Context, ids []int64, 
 	return out, err
 }
 
-// duplicateGroupMessageColumns is the SELECT column list shared by
+// dedupSentLabelConditionSQL matches labels that identify a Sent copy across
+// Gmail, IMAP/MS Mail (system_role = 'sent'), and file imports (Maildir, mbox,
+// PST, EMLX).
+const dedupSentLabelConditionSQL = `(
+	l.source_label_id = 'SENT'
+	OR l.system_role = '` + LabelSystemRoleSent + `'
+	OR UPPER(l.name) IN ('SENT', 'SENT ITEMS', 'SENT MESSAGES', 'SENT MAIL')
+	OR UPPER(l.name) LIKE '%/SENT'
+	OR UPPER(l.name) LIKE '%/SENT ITEMS'
+	OR UPPER(l.name) LIKE '%/SENT MESSAGES'
+	OR UPPER(l.name) LIKE '%/SENT MAIL'
+)`
+
+// dedupDraftLabelConditionSQL matches labels that identify a draft copy across
+// Gmail, IMAP/MS Mail (system_role = 'drafts'), and file imports (Maildir,
+// mbox, PST, EMLX).
+func dedupDraftLabelConditionSQL(alias string) string {
+	return `(` + alias + `.system_role = '` + LabelSystemRoleDrafts + `'
+		OR UPPER(` + alias + `.source_label_id) IN ('DRAFT', 'DRAFTS')
+		OR UPPER(` + alias + `.name) IN ('DRAFT', 'DRAFTS')
+		OR UPPER(` + alias + `.name) LIKE '%/DRAFT'
+		OR UPPER(` + alias + `.name) LIKE '%/DRAFTS')`
+}
+
+// copyMergedNonDraftLabelsSQL copies labels from a hidden duplicate onto a
+// non-draft survivor without transferring draft labels, so merging a hidden
+// draft cannot reclassify a non-draft survivor (such as a sent copy recognized
+// only by its sender address) as a draft. Unrelated labels still transfer and
+// the hidden draft retains its draft labels as history.
+var copyMergedNonDraftLabelsSQL = copyMergedLabelsBodySQL + `
+ AND NOT EXISTS (
+ SELECT 1 FROM labels l_draft
+ WHERE l_draft.id = ml.label_id AND ` + dedupDraftLabelConditionSQL("l_draft") + `)
+ ON CONFLICT (message_id, label_id) DO NOTHING`
+
+// dedupHasSentSQL reports whether message alias m has Sent evidence (a Sent
+// label/role or saved IMAP Sent-folder origin) and is not explicitly unsent.
+func dedupHasSentSQL(dialect Dialect, m string) string {
+	return `CASE WHEN COALESCE(` + m + `.is_sent, TRUE) AND (
+		` + imapContentOriginSQL(dialect, m) + ` = 'sent'
+		OR EXISTS (
+			SELECT 1 FROM message_labels ml2
+			JOIN labels l ON l.id = ml2.label_id
+			WHERE ml2.message_id = ` + m + `.id
+			  AND ` + dedupSentLabelConditionSQL + `
+		)
+	) THEN 1 ELSE 0 END AS has_sent_label`
+}
+
+// dedupDraftSQL identifies unsent drafts across synced providers and file
+// imports (Maildir .Drafts folder and D flag, mbox/PST/EMLX Drafts folders,
+// and saved IMAP Drafts-folder history). Confirmed sent evidence overrides
+// draft-folder/label evidence so a Sent survivor that previously inherited
+// draft labels during a merge is not reclassified as a draft; explicitly
+// unsent rows (is_sent = FALSE) remain drafts regardless.
+func dedupDraftSQL(dialect Dialect, m, src string) string {
+	deletedDraft := `(` + m + `.draft_authored AND ` + m + `.deleted_from_source_at IS NOT NULL
+		AND ` + src + `.source_type <> 'msmail' AND ` + imapContentOriginSQL(dialect, m) + ` <> 'outgoing')`
+	draftOrigin := imapContentOriginSQL(dialect, m) + ` = 'drafts'`
+	draftLabel := `EXISTS (
+		SELECT 1 FROM message_labels ml_draft
+		JOIN labels l_draft ON l_draft.id = ml_draft.label_id
+		WHERE ml_draft.message_id = ` + m + `.id
+		  AND ` + dedupDraftLabelConditionSQL("l_draft") + `
+	)`
+	sentOverride := `(` + SentConfirmedSQL(dialect, "", m, src) + `
+		OR EXISTS (
+			SELECT 1 FROM message_labels ml_sent
+			JOIN labels l ON l.id = ml_sent.label_id
+			WHERE ml_sent.message_id = ` + m + `.id
+			  AND ` + dedupSentLabelConditionSQL + `
+		)
+	)`
+	return `CASE WHEN (
+		NOT COALESCE(` + m + `.is_sent, TRUE)
+		OR ((` + deletedDraft + ` OR ` + draftOrigin + ` OR ` + draftEvidenceInSchemaSQL("", m, src) + ` OR ` + draftLabel + `)
+			AND NOT ` + sentOverride + `)
+	) THEN 1 ELSE 0 END AS is_draft`
+}
+
+// duplicateGroupMessageColumns builds the SELECT column list shared by
 // GetDuplicateGroupMessages and GetDuplicateGroupMessagesBatch: the message
 // metadata, correlated subqueries (label count and from address), and EXISTS
-// checks for the Gmail SENT label and the source-merge archive-only marker.
-// Both methods build their SELECT clause from this constant so the two queries
+// checks for Sent/Draft status and the source-merge archive-only marker.
+// Both methods build their SELECT clause from this helper so the two queries
 // can't drift apart; GetDuplicateGroupMessagesBatch prepends
 // m.rfc822_message_id (needed to key its result map) since it has no per-call
 // rfc822ID to bind.
-var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.source_type, s.identifier,
+func (s *Store) duplicateGroupMessageColumns() string {
+	return `m.id, m.conversation_id, m.source_id, s.source_type, s.identifier,
 		       m.source_message_id,
 		       COALESCE(m.subject, ''), m.sent_at, m.archived_at,
 		       COALESCE(m.rfc822_message_id, ''), COALESCE(CAST(m.metadata AS TEXT), ''),
@@ -363,12 +447,8 @@ var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.sour
 		       (SELECT COUNT(*) FROM message_labels ml
 		          WHERE ml.message_id = m.id) AS label_count,
 		       CASE WHEN COALESCE(m.is_from_me, FALSE) THEN 1 ELSE 0 END AS is_from_me,
-		       CASE WHEN EXISTS (
-		           SELECT 1 FROM message_labels ml2
-		           JOIN labels l ON l.id = ml2.label_id
-		           WHERE ml2.message_id = m.id
-		             AND (l.source_label_id = 'SENT' OR UPPER(l.name) = 'SENT')
-		       ) THEN 1 ELSE 0 END AS has_sent_label,
+		       ` + dedupHasSentSQL(s.dialect, "m") + `,
+		       ` + dedupDraftSQL(s.dialect, "m", "s") + `,
 		       COALESCE((
 		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
 		           FROM message_recipients mr_from
@@ -382,6 +462,7 @@ var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.sour
 	           SELECT 1 FROM source_merge_archive_only_messages am
 	           WHERE am.message_id = m.id
 	       ) THEN 1 ELSE 0 END AS archive_only`
+}
 
 // GetDuplicateGroupMessages fetches every message row for a single RFC822
 // duplicate group in one query. It is retained as the reference
@@ -403,7 +484,7 @@ func (s *Store) GetDuplicateGroupMessages(
 		args = append(args, form)
 	}
 	query := `
-		SELECT ` + duplicateGroupMessageColumns + `
+		SELECT ` + s.duplicateGroupMessageColumns() + `
 		FROM messages m
 		JOIN sources s ON s.id = m.source_id
 		LEFT JOIN message_raw mr ON mr.message_id = m.id
@@ -430,13 +511,13 @@ func (s *Store) GetDuplicateGroupMessages(
 		var dm DuplicateMessageRow
 		var sentAt, archivedAt sql.NullTime
 		var evidence duplicateMetadataEvidence
-		var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
+		var hasRaw, hasAttachments, isFromMe, hasSent, isDraft, archiveOnly int
 		if err := rows.Scan(
 			&dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
-			&dm.LabelCount, &isFromMe, &hasSent,
+			&dm.LabelCount, &isFromMe, &hasSent, &isDraft,
 			&dm.FromEmail, &archiveOnly,
 		); err != nil {
 			return nil, err
@@ -452,6 +533,7 @@ func (s *Store) GetDuplicateGroupMessages(
 		dm.HasAttachments = hasAttachments == 1
 		dm.IsFromMe = isFromMe == 1
 		dm.HasSentLabel = hasSent == 1
+		dm.IsDraft = isDraft == 1
 		dm.ArchiveOnly = archiveOnly == 1
 		msgs = append(msgs, dm)
 	}
@@ -504,7 +586,10 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 		return result, nil
 	}
 
-	selectCols := "\n\t\tm.rfc822_message_id, " + duplicateGroupMessageColumns
+	// queryInChunksContext formats queryTemplate with fmt.Sprintf for its
+	// single %s placeholder, so escape literal % (from LIKE patterns) in the
+	// column list.
+	selectCols := "\n\t\tm.rfc822_message_id, " + strings.ReplaceAll(s.duplicateGroupMessageColumns(), "%", "%%")
 
 	// queryInChunks binds prefixArgs BEFORE the chunked %s placeholder, so
 	// the source_id filter (prefixArgs) must appear textually before the
@@ -537,13 +622,13 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			var rfc822ID string
 			var sentAt, archivedAt sql.NullTime
 			var evidence duplicateMetadataEvidence
-			var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
+			var hasRaw, hasAttachments, isFromMe, hasSent, isDraft, archiveOnly int
 			if err := rows.Scan(
 				&rfc822ID, &dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
-				&dm.LabelCount, &isFromMe, &hasSent,
+				&dm.LabelCount, &isFromMe, &hasSent, &isDraft,
 				&dm.FromEmail, &archiveOnly,
 			); err != nil {
 				return err
@@ -559,6 +644,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			dm.HasAttachments = hasAttachments == 1
 			dm.IsFromMe = isFromMe == 1
 			dm.HasSentLabel = hasSent == 1
+			dm.IsDraft = isDraft == 1
 			dm.ArchiveOnly = archiveOnly == 1
 			groupID, ok := groupByStorageForm[rfc822ID]
 			if !ok {
@@ -613,8 +699,23 @@ func (s *Store) MergeDuplicates(
 		if !preserved {
 			return fmt.Errorf("duplicate merge into %d would hide historical content", survivorID)
 		}
+		var survivorIsDraft int
+		if err := tx.QueryRowContext(
+			ctx,
+			`SELECT `+dedupDraftSQL(s.dialect, "m", "s")+`
+			 FROM messages m
+			 JOIN sources s ON s.id = m.source_id
+			 WHERE m.id = ?`,
+			survivorID,
+		).Scan(&survivorIsDraft); err != nil {
+			return fmt.Errorf("check survivor draft status: %w", err)
+		}
+		copyLabelsSQL := copyMergedLabelsSQL
+		if survivorIsDraft == 0 {
+			copyLabelsSQL = copyMergedNonDraftLabelsSQL
+		}
 		for _, dupID := range duplicateIDs {
-			res, err := tx.ExecContext(ctx, copyMergedLabelsSQL, survivorID, dupID)
+			res, err := tx.ExecContext(ctx, copyLabelsSQL, survivorID, dupID)
 			if err != nil {
 				return fmt.Errorf("union labels from %d: %w", dupID, err)
 			}
@@ -716,12 +817,8 @@ func (s *Store) GetAllRawMIMECandidates(
 		       (SELECT COUNT(*) FROM message_labels ml
 		          WHERE ml.message_id = m.id) AS label_count,
 		       CASE WHEN COALESCE(m.is_from_me, FALSE) THEN 1 ELSE 0 END AS is_from_me,
-		       CASE WHEN EXISTS (
-		           SELECT 1 FROM message_labels ml2
-		           JOIN labels l ON l.id = ml2.label_id
-		           WHERE ml2.message_id = m.id
-		             AND (l.source_label_id = 'SENT' OR UPPER(l.name) = 'SENT')
-		       ) THEN 1 ELSE 0 END AS has_sent_label,
+		       ` + dedupHasSentSQL(s.dialect, "m") + `,
+		       ` + dedupDraftSQL(s.dialect, "m", "s") + `,
 		       COALESCE((
 		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
 		           FROM message_recipients mr_from
@@ -738,7 +835,7 @@ func (s *Store) GetAllRawMIMECandidates(
 		FROM messages m
 		JOIN sources s ON s.id = m.source_id
 		JOIN message_raw mr ON mr.message_id = m.id
-		WHERE ` + LiveMessagesWhere("m", true) + ` AND COALESCE(mr.raw_format, 'mime') <> 'ics'`
+		WHERE ` + LiveMessagesWhere("m", true) + ` AND mr.raw_format = 'mime'`
 	var args []any
 	if len(sourceIDs) > 0 {
 		placeholders := make([]string, len(sourceIDs))
@@ -761,13 +858,13 @@ func (s *Store) GetAllRawMIMECandidates(
 		var c ContentHashCandidate
 		var sentAt, archivedAt sql.NullTime
 		var evidence duplicateMetadataEvidence
-		var hasAttachments, isFromMe, hasSent, archiveOnly int
+		var hasAttachments, isFromMe, hasSent, isDraft, archiveOnly int
 		if err := rows.Scan(
 			&c.ID, &c.SourceID, &c.SourceType, &c.SourceIdentifier,
 			&c.SourceMessageID, &c.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&c.PayloadBytes, &c.AttachmentCount, &hasAttachments,
-			&c.LabelCount, &isFromMe, &hasSent, &c.FromEmail, &archiveOnly,
+			&c.LabelCount, &isFromMe, &hasSent, &isDraft, &c.FromEmail, &archiveOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -781,6 +878,7 @@ func (s *Store) GetAllRawMIMECandidates(
 		c.HasAttachments = hasAttachments == 1
 		c.IsFromMe = isFromMe == 1
 		c.HasSentLabel = hasSent == 1
+		c.IsDraft = isDraft == 1
 		c.ArchiveOnly = archiveOnly == 1
 		candidates = append(candidates, c)
 	}
