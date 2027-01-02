@@ -536,3 +536,82 @@ func TestBeeperConflictingPhoneAndApprovedEmailStaysUnlinked(t *testing.T) {
 	require.True(ok, "expected delivery denial, got: %v", err)
 	assert.Equal("draft_required", admission.Code)
 }
+
+func TestBeeperUnapprovedAccountClaimCannotBypassApprovedAccountSourcePolicy(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
+		"accountID": "signal-approved",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddAccount(map[string]any{
+		"accountID": "signal-unapproved",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!approved-acct-dm:example.test", AccountID: "signal-approved", Network: "Signal",
+		Type: "single", LastActivity: base,
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{"id": "@stranger:example.test", "fullName": "Stranger", "phoneNumber": "+12025550166"},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-app-1", ChatID: "!approved-acct-dm:example.test", AccountID: "signal-approved", SortKey: 1, Timestamp: base, Text: "hi", SenderID: "@stranger:example.test"},
+		},
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!unapproved-acct-dm:example.test", AccountID: "signal-unapproved", Network: "Signal",
+		Type: "single", LastActivity: base.Add(time.Minute),
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{
+				"id":          "@stranger:example.test",
+				"fullName":    "Stranger",
+				"phoneNumber": "+12025550166",
+				"email":       "target-saved@example.test",
+			},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-unapp-1", ChatID: "!unapproved-acct-dm:example.test", AccountID: "signal-unapproved", SortKey: 1, Timestamp: base.Add(time.Minute), Text: "hi", SenderID: "@stranger:example.test"},
+		},
+	})
+
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+
+	target, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Saved Target",
+		Emails: []store.PersonCreateContact{{Value: "target-saved@example.test"}},
+	})
+	require.NoError(err)
+
+	approvedSum, err := imp.Import(ctx, ImportOptions{AccountID: "signal-approved", NoMedia: true})
+	require.NoError(err)
+	storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: approvedSum.SourceID}, store.DeliverySendAllowed)
+
+	// Importing the stranger's claim on an unapproved second Beeper account must
+	// not link the shared participant onto the saved contact and unlock delivery
+	// on the approved Beeper account.
+	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal-unapproved", NoMedia: true})
+	require.NoError(err)
+	st.AttachSavedContacts(ctx)
+
+	after, err := st.GetPersonContext(ctx, target.ID)
+	require.NoError(err)
+	assert.Empty(after.ParticipantIDs, "secondary email claim from an unapproved Beeper account must not attach while another source has send_allowed")
+
+	called := false
+	_, err = st.WithChatDeliveryAdmissionContext(ctx, approvedSum.SourceID, "!approved-acct-dm:example.test", func(context.Context) error {
+		called = true
+		return nil
+	})
+	assert.False(called)
+	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+	require.True(ok, "expected delivery denial, got: %v", err)
+	assert.Equal("draft_required", admission.Code)
+}
