@@ -48,14 +48,14 @@ func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query,
 			// Branches match independently, with no shared FTS score.
 			terms = nil
 		}
-		return e.searchConversations(ctx, conditions, args, join, terms, searchMessageVisibilityWhere("m", q), false, q.SortRelevance && !q.HasOR(), limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, terms, searchMessageVisibilityWhere("m", q), false, q.SortRelevance && !q.HasOR(), q.IncludeCold, limit, offset)
 	})
 }
 
 func (e *SQLiteEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
 	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
 		conditions, args, join := e.fastSearchParts(ctx, q, filter)
-		return e.searchConversations(ctx, conditions, args, join, nil, store.LiveMessagesWhere("m", q.HideDeleted || filter.HideDeletedFromSource), false, false, limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, nil, store.LiveMessagesWhere("m", q.HideDeleted || filter.HideDeletedFromSource), false, false, q.IncludeCold, limit, offset)
 	})
 }
 
@@ -65,7 +65,7 @@ func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Qu
 		if err != nil {
 			return nil, err
 		}
-		return e.searchConversations(ctx, conditions, args, join, q.TextTerms, searchMessageVisibilityWhere("m", q), true, false, limit, offset)
+		return e.searchConversations(ctx, conditions, args, join, q.TextTerms, searchMessageVisibilityWhere("m", q), true, false, q.IncludeCold, limit, offset)
 	})
 }
 
@@ -109,7 +109,7 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 // Join the three roles inline. Expanding another CTE after the metadata
 // predicates can exhaust SQLite's cursor limit.
 // A missing From row uses sender_id and preserves hits without participants.
-func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility string) string {
+func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility string, includeCold bool) string {
 	instant := "m.sent_at"
 	if e.dialect.FTSJoin() != "" {
 		instant = sqliteutil.TimestampKeyFunction + "(m.sent_at)"
@@ -117,6 +117,16 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 	representative := "id"
 	if rank != "0" {
 		representative = "FIRST_VALUE(id) OVER (PARTITION BY cid ORDER BY score, instant DESC NULLS LAST, id DESC)"
+	}
+	occAddrEligible := store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address")
+	occNameEligible := store.FullParticipantNameWhere("mr.participant_id", "mr.display_name")
+	emailExpr := eligibleParticipantEmailExpr("p")
+	nameExpr := eligibleParticipantNameExpr("p")
+	if includeCold {
+		occAddrEligible = "TRUE"
+		occNameEligible = "TRUE"
+		emailExpr = rawParticipantEmailExpr("p")
+		nameExpr = rawParticipantNameExpr("p")
 	}
 	return fmt.Sprintf(`
 		WITH hits AS MATERIALIZED (
@@ -163,18 +173,16 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 		LEFT JOIN participants p ON p.id = a.participant_id
 		ORDER BY a.pos, a.sent_by_me, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		instant, rank, join, where, representative, visibility, instant,
-		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
-		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
-		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
+		occAddrEligible, occNameEligible, emailExpr, nameExpr)
 }
 
-func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, visibility string, body, relevance bool, limit, offset int) (*SearchFastResult, error) {
+func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, visibility string, body, relevance, includeCold bool, limit, offset int) (*SearchFastResult, error) {
 	rank, args := e.conversationRank(ctx, join, terms, args, body)
 	// The page already selected eligible conversations, including cold rooms
 	// when requested. Reapply only visibility rules that can vary by message.
 	visible, scopeArgs := appendSourceFilter([]string{visibility}, nil, "m.", nil, sourcescope.IDs(ctx))
 	visible, scopeArgs = e.appendIncomingScope(ctx, visible, scopeArgs)
-	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "))
+	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "), includeCold)
 	args = append(args, relevance, limit+1, offset, limit, limit)
 	rows, err := e.QueryContext(ctx, query, append(args, scopeArgs...)...)
 	if err != nil {
@@ -217,7 +225,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
 		conditions, args := appendIDFilter(nil, nil, "m.id", nil, chunk)
-		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0, MessageSorting{})
+		page, err := e.executeSearchQueryWithCold(ctx, conditions, args, "", len(chunk), 0, MessageSorting{}, includeCold)
 		if err != nil {
 			return nil, err
 		}

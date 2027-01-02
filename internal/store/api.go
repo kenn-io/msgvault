@@ -56,19 +56,28 @@ const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
 	participantContactValueSQL(ContactAddressEmail, "p.email_address") + `)`
 
-var participantDisplaySQL = func() string {
-	name := `COALESCE(` + participantNameValueSQL("mr.display_name") + `,` +
-		participantNameValueSQL("p.display_name") + `)`
-	address := `COALESCE(` + participantSenderAddressSQL + `,` +
-		participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `)`
+var unfilteredParticipantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, NULLIF(p.email_address, ''))`
+
+func buildParticipantDisplaySQL(nameExpr, addressExpr string) string {
 	// Evaluate the eligibility checks once; repeating them makes PostgreSQL compile thousands of query functions.
-	return `(WITH display_values AS MATERIALIZED (SELECT ` + name + ` AS name, ` + address + ` AS address)
+	return `(WITH display_values AS MATERIALIZED (SELECT ` + nameExpr + ` AS name, ` + addressExpr + ` AS address)
 		SELECT COALESCE(CASE
 			WHEN NULLIF(TRIM(name), '') IS NOT NULL AND NULLIF(address, '') IS NOT NULL
 			THEN name || ' <' || address || '>'
 			ELSE COALESCE(NULLIF(address, ''), NULLIF(TRIM(name), ''), ` + participantIdentifierSQL + `, '')
 		END, '') FROM display_values)`
-}()
+}
+
+var (
+	participantDisplaySQL = buildParticipantDisplaySQL(
+		`COALESCE(`+participantNameValueSQL("mr.display_name")+`,`+participantNameValueSQL("p.display_name")+`)`,
+		`COALESCE(`+participantSenderAddressSQL+`,`+participantContactValueSQL(ContactAddressPhone, "p.phone_number")+`)`,
+	)
+	unfilteredParticipantDisplaySQL = buildParticipantDisplaySQL(
+		`COALESCE(NULLIF(TRIM(mr.display_name), ''), NULLIF(TRIM(p.display_name), ''))`,
+		`COALESCE(`+unfilteredParticipantSenderAddressSQL+`, NULLIF(p.phone_number, ''))`,
+	)
+)
 
 var (
 	participantSenderEmailSQL     = `COALESCE(` + participantSenderAddressSQL + `, '')`
@@ -82,7 +91,25 @@ var (
 			` + participantSenderKnownNameSQL + ` as from_name,
 			COALESCE(` + participantIdentifierSQL + `, '') as from_identifier,
 			` + participantSenderPhoneSQL + ` as from_phone`
+	unfilteredParticipantSummarySenderSQL = `COALESCE(` + unfilteredParticipantSenderAddressSQL + `, '') as from_email,
+			COALESCE(NULLIF(TRIM(mr.display_name), ''), NULLIF(TRIM(p.display_name), ''), '') as from_name,
+			COALESCE(` + participantIdentifierSQL + `, '') as from_identifier,
+			COALESCE(NULLIF(p.phone_number, ''), '') as from_phone`
 )
+
+func participantSummarySenderSQLFor(includeCold bool) string {
+	if includeCold {
+		return unfilteredParticipantSummarySenderSQL
+	}
+	return participantSummarySenderSQL
+}
+
+func participantDisplaySQLFor(includeCold bool) string {
+	if includeCold {
+		return unfilteredParticipantDisplaySQL
+	}
+	return participantDisplaySQL
+}
 
 // messageSender receives the participantSummarySenderSQL columns.
 type messageSender struct {
@@ -723,7 +750,7 @@ func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, 
 }
 
 func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string, rowIDs bool) messageSearchSQL {
-	plan := s.buildMessageSearchCriteria(q, ftsAvailable, rowIDs)
+	plan := s.buildMessageSearchCriteria(q, ftsAvailable, rowIDs, q.IncludeCold)
 	s.preferOperatorLookups(ctx, &plan)
 	// The policy condition binds no arguments; keep it after the operator
 	// conditions so each condition stays aligned with its arguments.
@@ -738,10 +765,10 @@ func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *
 
 var recipientEligibility = FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
 
-func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
+func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs, includeCold bool) messageSearchSQL {
 	if q.HasOR() {
 		conditions, args := CombineOR(q, func(branch *search.Query) ([]string, []any) {
-			plan := s.buildMessageSearchCriteria(branch, ftsAvailable, true)
+			plan := s.buildMessageSearchCriteria(branch, ftsAvailable, true, includeCold)
 			return plan.conditions, plan.args
 		})
 		return messageSearchSQL{conditions: conditions, where: strings.Join(conditions, " AND "), args: args, orderBy: messageSearchDateOrder, fts: ftsAvailable && q.HasAnyTextTerms()}
@@ -963,9 +990,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
+	var senderEligible search.SenderEligibility = SenderEligibility
+	recipientEligible := recipientEligibility
+	if includeCold {
+		senderEligible = nil
+		recipientEligible = "TRUE"
+	}
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", senderEligible)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -977,7 +1010,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
+			condition, matching, recipientArgs := search.RecipientLookup(group.role, addr, recipientEligible, s.dialect.UnicodeLowerExpression, s.IsPostgreSQL())
 			if !rowIDs && matching != "" {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: recipientArgs})
 			}
@@ -1109,7 +1142,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", senderEligible)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1118,7 +1151,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligibility, s.dialect.UnicodeLowerExpression)
+			condition, recipientArgs := search.RecipientExclusion(group.role, addr, recipientEligible, s.dialect.UnicodeLowerExpression)
 			conditions = append(conditions, condition)
 			args = append(args, recipientArgs...)
 		}
@@ -1218,7 +1251,7 @@ func (s *Store) preferOperatorLookups(ctx context.Context, plan *messageSearchSQ
 	}
 }
 
-func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []any) {
+func messageSearchPageSQL(plan messageSearchSQL, offset, limit int, includeCold bool) (string, []any) {
 	rankColumn := ""
 	innerOrder := plan.orderBy
 	outerOrder := messageSearchDateOrder
@@ -1258,7 +1291,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		ORDER BY %s
-	`, participantSummarySenderSQL, rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
+	`, participantSummarySenderSQLFor(includeCold), rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
 
 	// Bind rank in the SELECT list before WHERE; ORDER BY reuses its alias.
 	args := make([]any, 0, len(plan.args)+len(plan.orderArgs)+2)
@@ -1315,7 +1348,7 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 						return nil
 					},
 					func(context.Context) error {
-						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
+						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit, q.IncludeCold)
 						rows, err := s.db.QueryContext(rankedCtx, searchSQL, resultArgs...)
 						if err != nil {
 							rankedQueryErr = err
@@ -1337,7 +1370,7 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 					return rankedScanErr
 				}
 			}
-			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit)
+			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit, q.IncludeCold)
 			rows, err := s.db.QueryContext(ctx, searchSQL, resultArgs...)
 			if err != nil {
 				queryErr = err
@@ -1365,7 +1398,7 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 	}
 
 	if len(ids) > 0 {
-		if err := s.batchPopulateContext(ctx, messages, ids); err != nil {
+		if err := s.batchPopulateContextWithCold(ctx, messages, ids, q.IncludeCold); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -1527,12 +1560,16 @@ func (s *Store) batchPopulate(messages []APIMessage, ids []int64) error {
 // the count/result queries, instead of running to completion on a background
 // context after the request budget is exceeded.
 func (s *Store) batchPopulateContext(ctx context.Context, messages []APIMessage, ids []int64) error {
+	return s.batchPopulateContextWithCold(ctx, messages, ids, false)
+}
+
+func (s *Store) batchPopulateContextWithCold(ctx context.Context, messages []APIMessage, ids []int64, includeCold bool) error {
 	var recipients messageRecipients
 	var labelMap map[int64][]string
 	if err := RunIndependentReads(ctx, s.db.DB,
 		func(ctx context.Context) error {
 			var err error
-			recipients, err = s.batchGetRecipients(ctx, ids)
+			recipients, err = s.batchGetRecipientsWithCold(ctx, ids, includeCold)
 			return err
 		},
 		func(ctx context.Context) error {
@@ -1568,10 +1605,14 @@ type messageRecipients map[string]map[int64][]ParticipantDisplay
 // batchGetRecipients loads to, cc, and bcc recipients, chunked to stay
 // under the SQLite bound-parameter ceiling.
 func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64) (messageRecipients, error) {
+	return s.batchGetRecipientsWithCold(ctx, messageIDs, false)
+}
+
+func (s *Store) batchGetRecipientsWithCold(ctx context.Context, messageIDs []int64, includeCold bool) (messageRecipients, error) {
 	result := messageRecipients{"to": {}, "cc": {}, "bcc": {}}
 	for start := 0; start < len(messageIDs); start += batchQueryIDChunk {
 		end := min(start+batchQueryIDChunk, len(messageIDs))
-		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], result); err != nil {
+		if err := s.fetchRecipientsInto(ctx, messageIDs[start:end], result, includeCold); err != nil {
 			return nil, err
 		}
 	}
@@ -1582,7 +1623,7 @@ func (s *Store) batchGetRecipients(ctx context.Context, messageIDs []int64) (mes
 // into result. Every id belongs to exactly one chunk, so no key is ever
 // written by more than one call.
 func (s *Store) fetchRecipientsInto(
-	ctx context.Context, messageIDs []int64, result messageRecipients,
+	ctx context.Context, messageIDs []int64, result messageRecipients, includeCold bool,
 ) error {
 	placeholders := make([]string, len(messageIDs))
 	args := make([]any, 0, len(messageIDs))
@@ -1597,7 +1638,7 @@ func (s *Store) fetchRecipientsInto(
 		FROM message_recipients mr
 		JOIN participants p ON p.id = mr.participant_id
 		WHERE mr.message_id IN (%s) AND mr.recipient_type IN ('to', 'cc', 'bcc')
-	`, participantDisplaySQL, strings.Join(placeholders, ","))
+	`, participantDisplaySQLFor(includeCold), strings.Join(placeholders, ","))
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
