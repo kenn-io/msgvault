@@ -2,6 +2,7 @@ package fileutil
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,4 +62,24 @@ func TestOpenRegularInDir(t *testing.T) {
 	require.NotErrorIs(t, err, ErrNotRegularFile)
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestStatInRootFSOwnFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(".", filepath.Join(dir, "self")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+
+	fsys, ok := root.FS().(fs.StatFS)
+	require.True(t, ok)
+	info, err := StatInRoot(fsys, "self")
+	if runtime.GOOS == "windows" && err != nil {
+		require.ErrorIs(t, err, ErrNotRegularFile)
+		return
+	}
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
 }

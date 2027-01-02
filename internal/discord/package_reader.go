@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 const packageRecordLimit = 1 << 20
@@ -135,8 +136,15 @@ func openPackage(ctx context.Context, directory string) (*packageReader, error) 
 	return r, nil
 }
 
+func (r *packageReader) openFile(name string) (*os.File, error) {
+	if _, err := fileutil.StatInRoot(r.root, name); err != nil {
+		return nil, err
+	}
+	return r.root.Open(name)
+}
+
 func (r *packageReader) readMetadata(ctx context.Context, name string) ([]byte, error) {
-	f, err := r.root.Open(name)
+	f, err := r.openFile(name)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +163,7 @@ func (r *packageReader) transcript(ctx context.Context, channel string, visit fu
 	base := path.Join(r.messages, channel)
 	for _, format := range []string{"json", "csv"} {
 		name := path.Join(base, "messages."+format)
-		f, err := r.root.Open(name)
+		f, err := r.openFile(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

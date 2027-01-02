@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 var slackdumpDailyFileRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.json$`)
@@ -285,7 +287,19 @@ func (e *slackdumpExport) attachmentWithLimit(
 	return nil, false, nil
 }
 
+func (e *slackdumpExport) checkSelfLink(filename string) error {
+	if root, ok := e.fsys.(fs.StatFS); ok {
+		if _, err := fileutil.StatInRoot(root, filename); errors.Is(err, fileutil.ErrNotRegularFile) {
+			return e.pathError(filename, err)
+		}
+	}
+	return nil
+}
+
 func (e *slackdumpExport) readAttachmentFile(filename string, maxBytes int64) ([]byte, bool, error) {
+	if err := e.checkSelfLink(filename); err != nil {
+		return nil, false, err
+	}
 	file, err := e.fsys.Open(filename)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -313,6 +327,9 @@ func (e *slackdumpExport) readAttachmentFile(filename string, maxBytes int64) ([
 }
 
 func (e *slackdumpExport) readJSON(filename string, destination any, required bool) (bool, error) {
+	if err := e.checkSelfLink(filename); err != nil {
+		return false, err
+	}
 	content, err := fs.ReadFile(e.fsys, filename)
 	if err != nil {
 		if !required && errors.Is(err, fs.ErrNotExist) {

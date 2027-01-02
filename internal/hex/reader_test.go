@@ -211,3 +211,17 @@ func TestReaderDefersPendingImportWithoutManifest(t *testing.T) {
 	assert.Len(t, scan.Meetings, 1)
 	assert.Zero(t, scan.Deferred)
 }
+
+func TestReaderRejectsOwnFolderLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(".", filepath.Join(dir, "manifest.json")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+
+	r := Reader{root: root}
+	_, err = r.read("manifest.json")
+	require.Error(t, err)
+}

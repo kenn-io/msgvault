@@ -15,7 +15,9 @@ var ErrNotRegularFile = errors.New("not a regular file")
 // os.Root index-out-of-range panic on a symlink to its own folder into
 // ErrNotRegularFile.
 // https://github.com/golang/go/issues/84122
-func StatInRoot(root *os.Root, name string) (info os.FileInfo, err error) {
+func StatInRoot(root interface {
+	Stat(string) (os.FileInfo, error)
+}, name string) (info os.FileInfo, err error) {
 	if runtime.GOOS == "windows" {
 		defer func() {
 			if r := recover(); r != nil {

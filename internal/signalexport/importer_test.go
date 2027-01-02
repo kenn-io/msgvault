@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1835,4 +1836,24 @@ func TestImportSignalExportMixedMentionRepairAndPackedLongText(t *testing.T) {
 		require.NoError(err)
 		assert.EqualValues(1, s.MessagesChanged)
 	})
+}
+
+func TestMediaPrefixLinksToOwnFolder(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "files"), 0o700))
+	if err := os.Symlink(".", filepath.Join(dir, "files/aa")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+
+	r := reader{root: root, media: make(map[string]map[string]string)}
+	name, reason := r.mediaName(strings.Repeat("a", 64))
+	assert.Empty(t, name)
+	if runtime.GOOS == "windows" {
+		assert.Equal(t, "missing_or_unsafe", reason)
+	} else {
+		assert.Equal(t, "missing", reason)
+	}
 }

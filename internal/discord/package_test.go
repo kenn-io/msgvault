@@ -514,3 +514,19 @@ func TestPackageImportSupportsOwnerAndPeerIdentity(t *testing.T) {
 	requirements.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, "200000000000000001", conversationpolicy.Cold))
 	check(false)
 }
+
+func TestPackageReaderRejectsOwnFolderLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(".", filepath.Join(dir, "messages.json")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+
+	r := packageReader{root: root}
+	_, err = r.readMetadata(t.Context(), "messages.json")
+	require.Error(t, err)
+	err = r.transcript(t.Context(), ".", func(packageRecord) error { return nil })
+	require.Error(t, err)
+}

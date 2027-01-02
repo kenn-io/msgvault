@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gofrs/flock"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/hex/evidence"
 )
 
@@ -194,6 +195,9 @@ func (r *Reader) ListMeetings(ctx context.Context) (Scan, error) {
 	return out, nil
 }
 func (r *Reader) read(path string) ([]byte, error) {
+	if _, err := fileutil.StatInRoot(r.root, path); err != nil {
+		return nil, err
+	}
 	f, err := r.root.Open(path)
 	if err != nil {
 		return nil, err
