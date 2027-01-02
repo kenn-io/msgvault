@@ -728,6 +728,19 @@ func TestSearchMessageBodies_ContextIgnoresFullFoldExpansionLookalikes(t *testin
 	require.Len(resp.Data, 1, "body hit")
 	assert.Equal(messageID, resp.Data[0].ID, "body hit ID")
 	require.NotEmpty(resp.Data[0].Matches, "FTS hit context windows")
+	if f.Store.IsPostgreSQL() {
+		// PostgreSQL FTS folds both indexed text and queries with textmatch.Fold
+		// (where "ß" folds to "ss"), so "Straße" is itself a true backend FTS hit.
+		assert.Condition(func() bool {
+			for _, m := range resp.Data[0].Matches {
+				if strings.Contains(m.Snippet, "Straße") {
+					return true
+				}
+			}
+			return false
+		}, "context snippets must include the folded PostgreSQL FTS hit")
+		return
+	}
 	assert.Condition(func() bool {
 		for _, m := range resp.Data[0].Matches {
 			if strings.Contains(m.Snippet, "strasse marker") {

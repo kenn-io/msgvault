@@ -18,9 +18,11 @@ func TestInitSchemaRemovesLegacyFTSIndex(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE INDEX idx_messages_search_fts_stale_v2 ON messages (id) WHERE search_fts IS NULL OR indexing_version IS DISTINCT FROM 2`)
 	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE INDEX idx_messages_search_fts_stale_v3 ON messages (id) WHERE search_fts IS NULL OR indexing_version IS DISTINCT FROM 3`)
+	require.NoError(err)
 	require.NoError(st.InitSchema())
 	var count int
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_messages_search_fts_stale_v2'`).Scan(&count))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('idx_messages_search_fts_stale_v2', 'idx_messages_search_fts_stale_v3')`).Scan(&count))
 	require.Zero(count)
 }
 

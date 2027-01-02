@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqldialect"
 )
 
 func TestMarkedFragmentContext(t *testing.T) {
@@ -120,4 +121,28 @@ func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {
 		assert.LessOrEqual(len(snippet), SnippetBytes)
 		assert.True(utf8.ValidString(snippet))
 	}
+}
+
+func TestBodyContextFragmentStartUsesOriginalOffsetsAfterAccentFolding(t *testing.T) {
+	t.Parallel()
+	// Repeated fragment appears in the left guard (before coreStart) and again
+	// inside the chunk core. Because accented text shrinks when folded, folded
+	// offsets are smaller than original chunk byte offsets; fragment alignment
+	// must check core ownership using the original offsets.
+	guard := strings.Repeat("é", 400) + " résumé " + strings.Repeat("é", 400)
+	core := " résumé tail"
+	body := strings.Repeat("a", messageBodyContextChunkCoreBytes-len(guard)) + guard + core
+	chunks := makeBodyContextChunks(1, body, 1)
+	require.GreaterOrEqual(t, len(chunks), 2)
+
+	second := chunks[1]
+	folded, offsets := sqldialect.FoldFTSText(second.body)
+	plain := "resume"
+	spans := []bodyContextSpan{{start: 0, end: len(plain)}}
+
+	start := bodyContextFragmentStart(second, folded, offsets, plain, spans, bodyContextSourceState{chunked: true})
+	require.GreaterOrEqual(t, start, 0)
+	origStart := second.start + offsets[start]
+	assert.GreaterOrEqual(t, origStart, second.coreStart, "must pick the occurrence inside the chunk core")
+	assert.Less(t, origStart, second.coreEnd)
 }

@@ -1,9 +1,11 @@
 package sqldialect
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRebindPostgreSQL(t *testing.T) {
@@ -33,7 +35,8 @@ func TestEscapeTSQueryTerm(t *testing.T) {
 		want []string
 	}{
 		{"plain", "invoice", []string{"invoice"}},
-		{"unicode_kept", "café", []string{"café"}},
+		{"accents_folded", "café Réunion résumé", []string{"cafe", "reunion", "resume"}},
+		{"nfd_accents_folded", "re\u0301sume\u0301", []string{"resume"}},
 		{"strip_meta_inline", "in&voice|!", []string{"in", "voice"}},
 		{"whitespace_splits", "hello world", []string{"hello", "world"}},
 		{"all_meta_empty", "&|!():*\\'<>#$=", nil},
@@ -118,4 +121,63 @@ func TestPostgreSQLSearchExcludeClauses(t *testing.T) {
 	assert.Len(t, bodyClauses, 1)
 	assert.Equal(t, []any{"sam:*"}, bodyArgs)
 	assert.Contains(t, bodyClauses[0], "sam:*D")
+}
+
+func TestFoldFTSText(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		wantFold string
+		tokens   map[string]string // folded token -> exact slice in original string
+	}{
+		{
+			name:     "nfc_accents",
+			in:       "Café Réunion résumé!",
+			wantFold: "cafe reunion resume ",
+			tokens: map[string]string{
+				"cafe":    "Café",
+				"reunion": "Réunion",
+				"resume":  "résumé",
+			},
+		},
+		{
+			name:     "nfd_decomposed",
+			in:       "Re\u0301union and re\u0301sume\u0301",
+			wantFold: "reunion and resume",
+			tokens: map[string]string{
+				"reunion": "Re\u0301union",
+				"resume":  "re\u0301sume\u0301",
+			},
+		},
+		{
+			name:     "special_letters_and_ligatures",
+			in:       "Straße ﬁle Øyvind ОТЧЁТ",
+			wantFold: "strasse file oyvind отчет",
+			tokens: map[string]string{
+				"strasse": "Straße",
+				"file":    "ﬁle",
+				"oyvind":  "Øyvind",
+				"отчет":   "ОТЧЁТ",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			folded, offsets := FoldFTSText(tc.in)
+			assert.Equal(t, tc.wantFold, folded)
+			require.Len(t, offsets, len(folded)+1)
+			assert.Equal(t, 0, offsets[0])
+			assert.Equal(t, len(tc.in), offsets[len(folded)])
+			for i := 1; i < len(offsets); i++ {
+				assert.LessOrEqual(t, offsets[i-1], offsets[i], "offsets must be monotonic at %d", i)
+			}
+			for tok, wantOrig := range tc.tokens {
+				idx := strings.Index(folded, tok)
+				require.NotEqual(t, -1, idx, "folded text %q missing token %q", folded, tok)
+				gotOrig := tc.in[offsets[idx]:offsets[idx+len(tok)]]
+				assert.Equal(t, wantOrig, gotOrig, "token %q original slice", tok)
+			}
+		})
+	}
 }
