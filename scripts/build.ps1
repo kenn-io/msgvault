@@ -177,8 +177,9 @@ function Initialize-Arm64Toolchain {
     if (-not (Get-Command mise -ErrorAction SilentlyContinue)) {
         throw 'Windows ARM64 needs mise to install the compiler in mise.lock. Install it from https://mise.jdx.dev and retry.'
     }
-    # mise verifies the checksum in mise.lock.
-    Invoke-Checked mise install | Out-Host
+    # mise verifies the checksum in mise.lock. Name the tool, because a bare
+    # install also covers the tools in the user's own mise config.
+    Invoke-Checked mise install 'github:mstorsjo/llvm-mingw' | Out-Host
     $compilerDirectory = Split-Path -Parent (Invoke-Checked mise which aarch64-w64-mingw32-clang | Out-String).Trim()
     $compilerTools = @(
         (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang.exe'),
