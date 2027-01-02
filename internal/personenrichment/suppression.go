@@ -708,9 +708,14 @@ func (g EgressGate) suppressionDigests(input EgressInput, legacy LegacySuppressi
 	}
 	// If a display name carries an embedded email (possible when email is
 	// allowed), check it against suppressions too so a suppressed address
-	// cannot ride out inside the name field.
+	// cannot ride out inside the name field. Reject ambiguous email tokens
+	// unconditionally so unreadable addresses are never sent in a display name.
 	if name != "" {
-		for _, embeddedEmail := range ExtractEmbeddedEmails(name) {
+		embeddedEmails, uncertainEmail := scanEmbeddedEmails(name)
+		if uncertainEmail {
+			return nil, nil, nil, errors.New("request display name must not contain an ambiguous email address")
+		}
+		for _, embeddedEmail := range embeddedEmails {
 			if _, ok := allowed[IdentifierEmail]; !ok {
 				return nil, nil, nil, errors.New("request discloses an identifier outside the provider profile")
 			}

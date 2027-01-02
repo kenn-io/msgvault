@@ -681,6 +681,7 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		"Alex 2026",
 		"Alex #123456",
 		"Alex 12:30",
+		"Alex @acme",
 	} {
 		t.Run("ordinary/"+allowedName, func(t *testing.T) {
 			request, _, err := personenrichment.BuildRequest(
@@ -733,13 +734,58 @@ func TestBuildRequestOmitsEmailAndPhoneDisplayNamesUnlessAllowed(t *testing.T) {
 		assert.Equal(t, "alex@example.com", request.Identity.Name)
 	})
 
-	t.Run("extracts apostrophe and slash-separated emails intact", func(t *testing.T) {
+	t.Run("ambiguous email display names omitted even when email identifier is allowed", func(t *testing.T) {
+		withEmail := baseProfile(
+			personenrichment.IdentifierName,
+			personenrichment.IdentifierCurrentCompany,
+			personenrichment.IdentifierEmail,
+		)
+		for _, ambiguous := range []string{
+			"Alex a@example.test/b@example.test",
+			"Alex a@example.test&b@example.test",
+			"a@example.test|b@example.test",
+			`Alex a@example.test\b@example.test`,
+			"Alex a@example.test/work",
+			"Alex sales/ops@example.test",
+			"Alex/ops@example.test",
+			`Alex "a b"@example.test`,
+			"Alex a@example.test-b@example.test",
+		} {
+			_, _, err := personenrichment.BuildRequest(
+				baseInput(personenrichment.IdentityCandidate{StableID: 1, Value: ambiguous, Primary: true}),
+				withEmail,
+			)
+			require.ErrorContains(t, err, "eligible identity", "ambiguous display name %q must not be sent", ambiguous)
+
+			request, _, err := personenrichment.BuildRequest(
+				baseInput(
+					personenrichment.IdentityCandidate{StableID: 1, Value: ambiguous, Primary: true},
+					personenrichment.IdentityCandidate{StableID: 2, Value: "Alex Example"},
+				),
+				withEmail,
+			)
+			require.NoError(t, err)
+			assert.Equal(t, "alex example", request.Identity.Name)
+		}
+	})
+
+	t.Run("preserves valid local parts and extracts joined emails", func(t *testing.T) {
 		assert.Equal(t, []string{"o'connor@example.test"},
 			personenrichment.ExtractEmbeddedEmails("Alex 'o'connor@example.test'"))
+		assert.Equal(t, []string{"sales/ops@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex sales/ops@example.test"))
+		assert.Equal(t, []string{"sales/ops@example.test"},
+			personenrichment.ExtractEmbeddedEmails("sales/ops@example.test"))
+		assert.Equal(t, []string{"a&b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a&b@example.test"))
 		assert.Equal(t, []string{"a@example.test", "b@example.test"},
 			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/b@example.test"))
 		assert.Equal(t, []string{"a@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("Alex a@example.test&b@example.test"))
+		assert.Equal(t, []string{"a@example.test", "b@example.test"},
 			personenrichment.ExtractEmbeddedEmails("a@example.test|b@example.test"))
+		assert.Equal(t, []string{"sales/ops@example.test", "b@example.test"},
+			personenrichment.ExtractEmbeddedEmails("sales/ops@example.test/b@example.test"))
 		assert.Equal(t, []string{"a@example.test"},
 			personenrichment.ExtractEmbeddedEmails("Alex a@example.test/work"))
 	})

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/personfacts"
 	"golang.org/x/text/unicode/norm"
@@ -177,7 +178,8 @@ func requestIdentity(input RequestInput, allowed []IdentifierClass) (Identity, e
 func selectNameCandidate(candidates []IdentityCandidate, allowEmail bool) string {
 	filtered := make([]IdentityCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if !allowEmail && nameContainsEmail(candidate.Value) {
+		emails, uncertain := scanEmbeddedEmails(candidate.Value)
+		if uncertain || (!allowEmail && len(emails) > 0) {
 			continue
 		}
 		if displayNameHasPhoneDigits(candidate.Value) {
@@ -186,10 +188,6 @@ func selectNameCandidate(candidates []IdentityCandidate, allowEmail bool) string
 		filtered = append(filtered, candidate)
 	}
 	return selectIdentityCandidate(IdentifierName, filtered)
-}
-
-func nameContainsEmail(raw string) bool {
-	return len(ExtractEmbeddedEmails(raw)) > 0
 }
 
 const maxDisplayNameDigits = 6
@@ -212,13 +210,23 @@ func displayNameHasPhoneDigits(raw string) bool {
 }
 
 // ExtractEmbeddedEmails finds email addresses contained in a display name
-// after NFKC normalization so full-width punctuation (such as '＠') and
-// trailing sentence punctuation are caught consistently with egress formatting,
-// while preserving apostrophes valid inside RFC 5322 local-parts.
+// after NFKC normalization while keeping valid RFC 5322 local-parts whole
+// (for example, sales/ops@example.test or o'connor@example.test).
 func ExtractEmbeddedEmails(raw string) []string {
+	emails, _ := scanEmbeddedEmails(raw)
+	return emails
+}
+
+// scanEmbeddedEmails extracts embedded email addresses and reports uncertain=true
+// whenever raw carries an @-bearing token that cannot be read as a single
+// unambiguous email address (such as joined addresses like a@x.test/b@x.test or
+// a@x.test&b@x.test, non-domain suffixes, quoted local-parts, or local-parts
+// containing separator characters like '/', '&', '|', or '\'). Callers must
+// omit or reject uncertain display names rather than sending them to providers.
+func scanEmbeddedEmails(raw string) ([]string, bool) {
 	normalized := strings.TrimSpace(norm.NFKC.String(raw))
 	if normalized == "" || !strings.Contains(normalized, "@") {
-		return nil
+		return nil, false
 	}
 	seen := make(map[string]struct{})
 	var found []string
@@ -236,27 +244,161 @@ func ExtractEmbeddedEmails(raw string) []string {
 	if addr, err := mail.ParseAddress(normalized); err == nil && strings.Contains(addr.Address, "@") {
 		add(addr.Address)
 	}
-	for token := range strings.FieldsFuncSeq(normalized, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune("<>()[]{},;:\"/|\\\u2013\u2014", r)
-	}) {
-		token = strings.Trim(token, ".,;:!?'")
+	uncertain := false
+	for rawToken := range strings.FieldsFuncSeq(normalized, isEmailStructuralDelimiter) {
+		if !strings.Contains(rawToken, "@") {
+			continue
+		}
+		token := strings.Trim(rawToken, ".,;:!?'")
 		if len(token) >= len("mailto:") && strings.EqualFold(token[:len("mailto:")], "mailto:") {
 			token = strings.Trim(token[len("mailto:"):], ".,;:!?'")
 		}
-		if looksLikeEmailToken(token) {
-			add(token)
+		if !strings.Contains(token, "@") {
+			continue
+		}
+		if local, domain, ok := splitValidEmailToken(token); ok {
+			add(local + "@" + domain)
+			if strings.ContainsAny(local, "/&|\\") {
+				uncertain = true
+			}
+			continue
+		}
+		if tokenMayContainEmail(token) {
+			uncertain = true
+			extractJoinedEmailTokens(token, add)
 		}
 	}
-	return found
+	return found, uncertain
 }
 
-func looksLikeEmailToken(token string) bool {
+func isEmailStructuralDelimiter(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("<>()[]{},;:\"\u2013\u2014", r)
+}
+
+func splitValidEmailToken(token string) (string, string, bool) {
 	local, domain, ok := strings.Cut(token, "@")
-	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+	if !ok || strings.Contains(domain, "@") {
+		return "", "", false
+	}
+	if !isValidEmailLocalPart(local) || !isValidEmailDomain(domain) {
+		return "", "", false
+	}
+	return local, domain, true
+}
+
+func isValidEmailLocalPart(local string) bool {
+	if local == "" || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
 		return false
 	}
-	dot := strings.IndexByte(domain, '.')
-	return dot > 0 && dot < len(domain)-1 && !strings.HasSuffix(domain, ".")
+	for _, r := range local {
+		if !isEmailLocalRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEmailLocalRune(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+		return true
+	}
+	if strings.ContainsRune(".!#$%&'*+-/=?^_`{|}~", r) {
+		return true
+	}
+	return r >= 0x80 && unicode.IsGraphic(r) && !isEmailStructuralDelimiter(r)
+}
+
+func isValidEmailDomain(domain string) bool {
+	if domain == "" || !strings.ContainsRune(domain, '.') {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+		for _, r := range label {
+			if !isEmailDomainLabelRune(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isEmailDomainLabelRune(r rune) bool {
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+		return true
+	}
+	return r >= 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
+func tokenMayContainEmail(token string) bool {
+	if strings.Count(token, "@") > 1 {
+		return true
+	}
+	_, after, ok := strings.Cut(token, "@")
+	return ok && strings.ContainsRune(after, '.')
+}
+
+// extractJoinedEmailTokens recovers individual addresses from an invalid
+// @-bearing token (such as a@example.test/b@example.test or
+// a@example.test&b@example.test) by ending each domain at the first non-domain
+// rune, keeping valid local-parts before each '@' intact.
+func extractJoinedEmailTokens(token string, add func(string)) {
+	start := 0
+	for start < len(token) {
+		relAt := strings.IndexByte(token[start:], '@')
+		if relAt < 0 {
+			return
+		}
+		at := start + relAt
+		local := strings.Trim(token[start:at], ".,;:!?'")
+		domainStart := at + 1
+		domainEnd := domainStart
+		for domainEnd < len(token) {
+			r, size := utf8.DecodeRuneInString(token[domainEnd:])
+			if r == '.' || isEmailDomainLabelRune(r) {
+				domainEnd += size
+				continue
+			}
+			break
+		}
+		// Only emit when the domain did not run directly into another '@'
+		// (e.g., a@example.test-b@example.test has an ambiguous '-' boundary).
+		stoppedAtAt := domainEnd < len(token) && token[domainEnd] == '@'
+		if !stoppedAtAt {
+			domain := strings.TrimRight(token[domainStart:domainEnd], ".")
+			if isValidEmailLocalPart(local) && isValidEmailDomain(domain) {
+				add(local + "@" + domain)
+			}
+		}
+		if domainEnd >= len(token) {
+			return
+		}
+		// Advance past the non-domain separator (or past '@' if stuck at '@').
+		next := domainEnd
+		for next < len(token) {
+			r, size := utf8.DecodeRuneInString(token[next:])
+			if r == '@' {
+				start = next + 1
+				break
+			}
+			if !isEmailDomainLabelRune(r) && r != '.' {
+				next += size
+				start = next
+				continue
+			}
+			start = next
+			break
+		}
+		if next >= len(token) {
+			return
+		}
+	}
 }
 
 type eligibleCandidate struct {

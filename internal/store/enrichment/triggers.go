@@ -245,11 +245,34 @@ func (s *Store) cancelPersonEnrichmentTx(
 		where += " AND profile_fingerprint = ?"
 		args = append(args, fingerprint)
 	}
+	// Lock person_enrichment_work before person_enrichment_attempts to match
+	// RenewLease and other lease holders and avoid PostgreSQL deadlocks.
+	workRows, err := tx.QueryContext(ctx, `SELECT profile_fingerprint
+		FROM person_enrichment_work WHERE `+where+`
+		ORDER BY profile_fingerprint`+tx.SelectForUpdate(), args...)
+	if err != nil {
+		return fmt.Errorf("lock canceled person enrichment work: %w", err)
+	}
+	for workRows.Next() {
+		var lockedFingerprint string
+		if err := workRows.Scan(&lockedFingerprint); err != nil {
+			_ = workRows.Close()
+			return fmt.Errorf("scan canceled person enrichment work: %w", err)
+		}
+	}
+	if err := workRows.Err(); err != nil {
+		_ = workRows.Close()
+		return fmt.Errorf("iterate canceled person enrichment work: %w", err)
+	}
+	if err := workRows.Close(); err != nil {
+		return fmt.Errorf("close canceled person enrichment work: %w", err)
+	}
 	now := s.runtime.Now()
 	cancelableWhere := where + " AND (lease_owner IS NULL OR lease_until <= ?)"
 	cancelableArgs := append(append([]any(nil), args...), now)
 	attemptRows, err := tx.QueryContext(ctx, `SELECT id FROM person_enrichment_attempts
-		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+cancelableWhere,
+		WHERE state IN ('queued','starting','pending','retry_wait','uncertain_start') AND `+cancelableWhere+`
+		ORDER BY id`+tx.SelectForUpdate(),
 		cancelableArgs...)
 	if err != nil {
 		return fmt.Errorf("list canceled person enrichment attempts: %w", err)

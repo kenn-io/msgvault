@@ -479,17 +479,6 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			version:    personenrichment.EmailNormalizationV1,
 			normalized: "o'connor@example.test",
 		},
-		{
-			name: "slash-joined embedded emails in display name",
-			identity: personenrichment.Identity{
-				Name:           "Alex first@example.test/opted-out@example.test",
-				CurrentCompany: "Example Labs",
-				Email:          "primary@example.test",
-			},
-			class:      personenrichment.SuppressionEmail,
-			version:    personenrichment.EmailNormalizationV1,
-			normalized: "opted-out@example.test",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := []string{}
@@ -514,6 +503,85 @@ func TestEgressGateBlocksSuppressedEmailOrPhoneEmbeddedInName(t *testing.T) {
 			assert.NotContains(t, events, "credential")
 		})
 	}
+
+	for _, ambiguous := range []string{
+		"Alex first@example.test/opted-out@example.test",
+		"Alex first@example.test&opted-out@example.test",
+		"Alex first@example.test|opted-out@example.test",
+		`Alex first@example.test\opted-out@example.test`,
+		"Alex first@example.test/work",
+		"Alex sales/ops@example.test",
+		"Alex/ops@example.test",
+		`Alex "a b"@example.test`,
+	} {
+		t.Run("rejects ambiguous embedded email display name/"+ambiguous, func(t *testing.T) {
+			events := []string{}
+			probe := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+				personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "primary@example.test")
+			suppressions := &recordingSuppressionChecker{
+				events: &events, keyIDs: []string{probe.KeyID},
+				suppressed: map[string]bool{},
+			}
+			gate, gateErr := personenrichment.NewEgressGate(
+				recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+				func(string) (string, bool) {
+					events = append(events, "credential")
+					return "secret", true
+				},
+			)
+			requirements.NoError(gateErr)
+			_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+				Request: personenrichment.Request{Identity: personenrichment.Identity{
+					Name:           ambiguous,
+					CurrentCompany: "Example Labs",
+					Email:          "primary@example.test",
+				}},
+				Profile: profile,
+			})
+			requirements.ErrorContains(authErr, "ambiguous email")
+			assert.NotContains(t, events, "credential")
+		})
+	}
+
+	t.Run("slash local-part suppression matches whole address without blocking unrelated suffix address", func(t *testing.T) {
+		events := []string{}
+		blocked := hasher.Digest(personenrichment.GlobalSuppressionNamespace,
+			personenrichment.SuppressionEmail, personenrichment.EmailNormalizationV1, "sales/ops@example.test")
+		suppressions := &recordingSuppressionChecker{
+			events:     &events,
+			keyIDs:     []string{blocked.KeyID},
+			suppressed: map[string]bool{string(blocked.Digest): true},
+		}
+		gate, gateErr := personenrichment.NewEgressGate(
+			recordingConsentChecker{events: &events, active: true}, suppressions, hasher,
+			func(string) (string, bool) { return "secret", true },
+		)
+		requirements.NoError(gateErr)
+
+		_, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Sales Ops",
+				CurrentCompany: "Example Labs",
+				Email:          "sales/ops@example.test",
+			}},
+			Person: personenrichment.RequestInput{
+				Names: []personenrichment.IdentityCandidate{{StableID: 1, Value: "Sales sales/ops@example.test"}},
+			},
+			Profile: profile,
+		})
+		requirements.ErrorIs(authErr, personenrichment.ErrSuppressed)
+
+		authorized, authErr := gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Request: personenrichment.Request{Identity: personenrichment.Identity{
+				Name:           "Ops Team",
+				CurrentCompany: "Example Labs",
+				Email:          "ops@example.test",
+			}},
+			Profile: profile,
+		})
+		requirements.NoError(authErr)
+		assert.Equal(t, "secret", authorized.Credential)
+	})
 
 	for _, digitHeavy := range []string{
 		"Alex (+1 202-555-0100)",
