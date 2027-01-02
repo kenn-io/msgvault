@@ -3067,11 +3067,15 @@ func TestPersonMerge_OrdinalShiftAfterEditingListItem(t *testing.T) {
 	})
 	require.NoError(err)
 
-	// Absorbed has two items, then edits ordinal 0 so ordinal 0 gets a higher
-	// row ID than ordinal 1 (which previously tripped UNIQUE on ordinal + 1).
+	// Absorbed has contiguous items where lower ordinals have LOWER row IDs
+	// than higher ordinals (ord0 id < ord1 id < ord2 id) — the exact shape
+	// where an ascending-ID `SET ordinal = ordinal + 1` UPDATE collides with
+	// UNIQUE(person_id, ..., ordinal) — plus an edited item at ord2.
+	ord2 := int64(2)
+	envOrd2 := 2
 	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
 		PersonID: absorbed.ID, DefinitionSlug: tagDef.Slug, Ordinal: &ord0,
-		Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("abs-0-old")}, Source: store.ProvenanceUser,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("abs-0")}, Source: store.ProvenanceUser,
 	})
 	require.NoError(err)
 	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
@@ -3080,13 +3084,18 @@ func TestPersonMerge_OrdinalShiftAfterEditingListItem(t *testing.T) {
 	})
 	require.NoError(err)
 	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
-		PersonID: absorbed.ID, DefinitionSlug: tagDef.Slug, Ordinal: &ord0,
-		Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("abs-0-edited")}, Source: store.ProvenanceUser,
+		PersonID: absorbed.ID, DefinitionSlug: tagDef.Slug, Ordinal: &ord2,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("abs-2-old")}, Source: store.ProvenanceUser,
+	})
+	require.NoError(err)
+	_, err = st.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+		PersonID: absorbed.ID, DefinitionSlug: tagDef.Slug, Ordinal: &ord2,
+		Value: store.AttributeValue{Type: store.AttributeValueText, Text: new("abs-2-edited")}, Source: store.ProvenanceUser,
 	})
 	require.NoError(err)
 
-	cp0, err := st.AddPersonContactPointContext(ctx, absorbed.ID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressEmail, OriginalValue: "abs0-old@example.test",
+	_, err = st.AddPersonContactPointContext(ctx, absorbed.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "abs0@example.test",
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: &envOrd0},
 	})
 	require.NoError(err)
@@ -3095,10 +3104,15 @@ func TestPersonMerge_OrdinalShiftAfterEditingListItem(t *testing.T) {
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: &envOrd1},
 	})
 	require.NoError(err)
-	require.NoError(st.SupersedePersonContactPointContext(ctx, absorbed.ID, cp0.Envelope.ID, nil))
+	cp2, err := st.AddPersonContactPointContext(ctx, absorbed.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "abs2-old@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: &envOrd2},
+	})
+	require.NoError(err)
+	require.NoError(st.SupersedePersonContactPointContext(ctx, absorbed.ID, cp2.Envelope.ID, nil))
 	_, err = st.AddPersonContactPointContext(ctx, absorbed.ID, store.PersonContactPointInput{
-		AddressKind: store.ContactAddressEmail, OriginalValue: "abs0-edited@example.test",
-		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: &envOrd0},
+		AddressKind: store.ContactAddressEmail, OriginalValue: "abs2-edited@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, Ordinal: &envOrd2},
 	})
 	require.NoError(err)
 
@@ -3118,15 +3132,15 @@ func TestPersonMerge_OrdinalShiftAfterEditingListItem(t *testing.T) {
 		DefinitionSlug: tagDef.Slug,
 	})
 	require.NoError(err)
-	require.Len(attrs, 3)
-	assert.Equal([]string{"surv-0", "abs-0-edited", "abs-1"}, []string{
-		*attrs[0].Value.Text, *attrs[1].Value.Text, *attrs[2].Value.Text,
+	require.Len(attrs, 4)
+	assert.Equal([]string{"surv-0", "abs-0", "abs-1", "abs-2-edited"}, []string{
+		*attrs[0].Value.Text, *attrs[1].Value.Text, *attrs[2].Value.Text, *attrs[3].Value.Text,
 	})
 	points, err := st.ListPersonContactPointsContext(ctx, merged.Person.ID, true)
 	require.NoError(err)
-	require.Len(points, 3)
-	assert.Equal([]string{"surv0@example.test", "abs0-edited@example.test", "abs1@example.test"}, []string{
-		points[0].OriginalValue, points[1].OriginalValue, points[2].OriginalValue,
+	require.Len(points, 4)
+	assert.Equal([]string{"surv0@example.test", "abs0@example.test", "abs1@example.test", "abs2-edited@example.test"}, []string{
+		points[0].OriginalValue, points[1].OriginalValue, points[2].OriginalValue, points[3].OriginalValue,
 	})
 }
 
