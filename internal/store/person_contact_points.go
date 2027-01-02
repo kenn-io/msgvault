@@ -70,7 +70,8 @@ func (p PersonContactPoint) VCardValue() string {
 		// Imported tel: text can contain spaces and carry an extension. Ignore
 		// a stale URI that no longer matches the contact point's phone number.
 		if contactPointPhoneURIMatches(value, uri) &&
-			(vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value) {
+			(vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") &&
+				vcard.CanonicalCosmeticPhone(vcard.TelephoneDialValue(uri)) == vcard.CanonicalCosmeticPhone(value)) {
 			return uri
 		}
 		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
@@ -167,59 +168,21 @@ var (
 		"provider identity evidence cannot be exported as a contact point")
 )
 
-// canonicalCosmeticPhone removes only purely visual formatting separators
-// (spaces, tabs, non-breaking spaces, hyphens, parentheses, and dots) while
-// preserving dialing pauses (',' and ';'), DTMF symbols ('*' and '#'), leading
-// '+', and without inventing a country code.
-func canonicalCosmeticPhone(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(trimmed))
-	for _, r := range trimmed {
-		switch r {
-		case ' ', '\t', '\u00a0', '-', '(', ')', '.':
-			continue
-		default:
-			if r >= 'A' && r <= 'Z' {
-				r += 'a' - 'A'
-			}
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
 func contactPointPhoneURIMatches(originalValue, uri string) bool {
 	uri = strings.TrimSpace(uri)
 	val := strings.TrimSpace(originalValue)
 	if len(uri) < 4 || !strings.EqualFold(uri[:4], "tel:") || val == "" {
 		return false
 	}
-	hasBareParam := false
-	for _, param := range vcard.TelephoneParameters(uri) {
-		if !strings.Contains(param, "=") {
-			hasBareParam = true
-			break
-		}
-	}
-	if hasBareParam || strings.Contains(val, ";") {
-		normURI := canonicalCosmeticPhone(uri[4:])
-		normVal := canonicalCosmeticPhone(val)
-		return normURI != "" && normURI == normVal
-	}
-	sub := strings.TrimSpace(vcard.TelephoneNumber(uri))
-	if sub == "" {
+	normVal := vcard.CanonicalCosmeticPhone(val)
+	if normVal == "" {
 		return false
 	}
-	if sub == val {
+	if vcard.CanonicalCosmeticPhone(uri[4:]) == normVal {
 		return true
 	}
-	normSub := canonicalCosmeticPhone(sub)
-	normVal := canonicalCosmeticPhone(val)
-	return normSub != "" && normSub == normVal
+	normDial := vcard.CanonicalCosmeticPhone(vcard.TelephoneDialValue(uri))
+	return normDial != "" && normDial == normVal
 }
 
 func stripMailtoAddress(raw string) string {
@@ -255,8 +218,8 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 		if len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
 			return contactPointPhoneURIMatches(val, uri)
 		}
-		normVal := canonicalCosmeticPhone(val)
-		normURI := canonicalCosmeticPhone(uri)
+		normVal := vcard.CanonicalCosmeticPhone(val)
+		normURI := vcard.CanonicalCosmeticPhone(uri)
 		return normVal != "" && normVal == normURI
 	case ContactAddressEmail:
 		return contactPointEmailURIMatches(val, uri)
@@ -270,7 +233,7 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 			return canonicalURIForComparison(val) == canonicalURIForComparison(uri)
 		}
 		if scheme, rest, ok := strings.Cut(uri, ":"); ok && scheme != "" && !strings.HasPrefix(rest, "//") {
-			return opaqueURITargetMatches(val, rest)
+			return opaqueURITargetMatches(scheme, val, rest)
 		}
 		return true
 	case ContactAddressIMPP:
@@ -281,7 +244,7 @@ func contactPointURIMatchesValue(kind ContactAddressKind, originalValue, uri str
 			if strings.HasPrefix(rest, "//") {
 				return plainWebLinkMatchesURI(val, uri)
 			}
-			return opaqueURITargetMatches(val, rest)
+			return opaqueURITargetMatches(scheme, val, rest)
 		}
 		return strings.EqualFold(val, uri)
 	case ContactAddressURL, ContactAddressCalendar,
@@ -338,7 +301,7 @@ func plainWebLinkMatchesURI(originalValue, uri string) bool {
 	return ok && valHostAndRest == targetHostAndRest
 }
 
-func opaqueURITargetMatches(originalValue, rest string) bool {
+func opaqueURITargetMatches(scheme, originalValue, rest string) bool {
 	if addr, _, hasQuery := strings.Cut(rest, "?"); hasQuery {
 		rest = addr
 	}
@@ -346,7 +309,16 @@ func opaqueURITargetMatches(originalValue, rest string) bool {
 		rest = decoded
 	}
 	rest = strings.TrimSpace(rest)
-	return rest != "" && strings.EqualFold(rest, strings.TrimSpace(originalValue))
+	val := strings.TrimSpace(originalValue)
+	if rest == "" || val == "" {
+		return false
+	}
+	if strings.EqualFold(scheme, "xmpp") {
+		restBare, restRes, restHasRes := strings.Cut(rest, "/")
+		valBare, valRes, valHasRes := strings.Cut(val, "/")
+		return restHasRes == valHasRes && strings.EqualFold(restBare, valBare) && restRes == valRes
+	}
+	return rest == val
 }
 
 func canonicalURIForComparison(raw string) string {

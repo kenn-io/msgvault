@@ -248,6 +248,21 @@ func TestAddPersonContactPointRejectsMismatchedURI(t *testing.T) {
 			ok: true,
 		},
 		{
+			name: "plain IMPP xmpp resource case mismatch rejected",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "alice@example.test/Desktop",
+				URI: new("xmpp:alice@example.test/desktop"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+		},
+		{
+			name: "plain IMPP xmpp bare JID case difference with matching resource accepted",
+			in: store.PersonContactPointInput{
+				AddressKind: store.ContactAddressIMPP, OriginalValue: "Alice@Example.test/Desktop",
+				URI: new("xmpp:alice@example.test/Desktop"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			},
+			ok: true,
+		},
+		{
 			name: "plain web link with mismatched URL URI rejected",
 			in: store.PersonContactPointInput{
 				AddressKind: store.ContactAddressURL, OriginalValue: "new.example.test/profile",
@@ -406,4 +421,11 @@ func TestContactPointExportIgnoresPreExistingMismatchedURI(t *testing.T) {
 		URI: new("https://old.example.test/profile"),
 	}
 	assert.Empty(plainWeb.VCardValue(), "plain web link with mismatched URI must not export the stale URL")
+
+	spacedPhoneExt := store.PersonContactPoint{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550111",
+		URI: new("tel:+1 202 555 0111;ext=5"),
+	}
+	assert.Equal("tel:+1 202 555 0111;ext=5", spacedPhoneExt.VCardValue(),
+		"cosmetically spaced tel: URI with extension must preserve the extension on export")
 }

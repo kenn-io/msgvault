@@ -302,7 +302,7 @@ func ContactPointValue(version Version, property Property) (value, uri string, e
 		}
 		if len(value) >= 4 && strings.EqualFold(value[:4], "tel:") {
 			uri = value
-			value = TelephoneNumber(value)
+			value = TelephoneDialValue(value)
 		}
 	}
 	return value, uri, nil
