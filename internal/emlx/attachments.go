@@ -338,7 +338,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	if name != "" {
 		if fi, err := fileutil.StatInRoot(mailbox, resolved(filepath.Join(rel, name))); err == nil && fi.Mode().IsRegular() {
 			return filepath.Join(dir, name), fi.Size(), nil
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, fileutil.ErrNotRegularFile) {
 			// Encoded header names can be invalid on the local filesystem.
 			// Try the cached filename before reporting this lookup failure.
 			nameErr = err
@@ -361,6 +361,9 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 		return "", 0, nameErr
 	}
 	fi, err := fileutil.StatInRoot(mailbox, resolved(filepath.Join(rel, files[0].Name())))
+	if errors.Is(err, fileutil.ErrNotRegularFile) {
+		return "", 0, nil
+	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", 0, err
 	}

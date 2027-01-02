@@ -33,7 +33,7 @@ func openMediaRoot(directory, filename string, strict bool) (*os.Root, string, e
 // error that is neither "not found" nor "permission", so a symlink there marks an escape.
 func statMedia(root *os.Root, name string) (os.FileInfo, error) {
 	info, err := fileutil.StatInRoot(root, name)
-	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, fileutil.ErrNotRegularFile) {
 		return info, err
 	}
 	if link, lerr := root.Lstat(name); lerr != nil || link.Mode()&fs.ModeSymlink != 0 {

@@ -86,7 +86,7 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 			return file, err
 		}
 		info, statErr := fileutil.StatInRoot(root, name)
-		if statErr == nil && !info.Mode().IsRegular() {
+		if (statErr == nil && !info.Mode().IsRegular()) || errors.Is(statErr, fileutil.ErrNotRegularFile) {
 			statErr = &os.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
 		}
 		if statErr != nil {
