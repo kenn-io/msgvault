@@ -10,6 +10,8 @@ const (
 	formatAuto = "auto"
 	// formatJSON is the Thread.Format value for JSON-sourced threads.
 	formatJSON = "json"
+	// formatHTML is the Thread.Format value for HTML-sourced threads.
+	formatHTML = "html"
 )
 
 // ErrCorruptJSON is returned by the JSON parser when a message_*.json file
@@ -51,9 +53,10 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings       []string
-	UnreadDates       int
-	UnreadDateExample string
+	BadSiblings           []string
+	UnreadDates           int
+	UnreadDateExample     string
+	UnknownSenderMessages int
 }
 
 // Participant is a thread participant from the DYI export.
@@ -81,8 +84,9 @@ type Attachment struct {
 
 // Reaction is a reaction attached to a message.
 type Reaction struct {
-	Actor    string
-	Reaction string
+	Actor     string
+	Reaction  string
+	CreatedAt time.Time
 }
 
 // Message is one message in a parsed DYI thread.
@@ -100,6 +104,10 @@ type Message struct {
 	// IdentityBody is the body used to key the message across reimports. It
 	// omits reactions and stays fixed when the rendering of Body changes.
 	IdentityBody string
+	// LegacyIdentityBody holds the pre-reaction-extraction HTML identity body
+	// when different from IdentityBody, so re-importing an HTML export already
+	// archived before reaction parsing updates the existing row in place.
+	LegacyIdentityBody string
 	// Attachments are any files referenced from this message.
 	Attachments []Attachment
 	// Reactions are reactions applied to this message.
@@ -107,4 +115,8 @@ type Message struct {
 	// Type is the DYI "type" string (e.g. "Generic", "Share", "Call",
 	// "Unsubscribe"). Empty for HTML imports.
 	Type string
+	// UpdateExistingBody allows an explicit in-place body update for formats
+	// whose rendered Body intentionally upgrades an older IdentityBody
+	// (answered calls and untyped shares).
+	UpdateExistingBody bool
 }

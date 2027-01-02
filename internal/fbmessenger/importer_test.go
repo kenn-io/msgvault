@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1790,4 +1791,505 @@ func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
 	assert.Zero(t, count(`SELECT COUNT(*) FROM reactions WHERE participant_id = ?`, bob), "also from people the thread does not list")
 	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
 	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
+}
+
+type archivedHTMLMessageSnapshot struct {
+	ID          int64
+	SourceKey   string
+	SenderEmail string
+	IsFromMe    bool
+	BodyText    string
+	Reactions   []string
+}
+
+func snapshotArchivedHTMLMessages(t *testing.T, st *store.Store) map[int64]archivedHTMLMessageSnapshot {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT m.id, m.source_message_id, COALESCE(p.email_address, ''), m.is_from_me, COALESCE(mb.body_text, '')
+		FROM messages m
+		LEFT JOIN participants p ON p.id = m.sender_id
+		LEFT JOIN message_bodies mb ON mb.message_id = m.id
+		ORDER BY m.id
+	`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]archivedHTMLMessageSnapshot)
+	for rows.Next() {
+		var s archivedHTMLMessageSnapshot
+		require.NoError(t, rows.Scan(&s.ID, &s.SourceKey, &s.SenderEmail, &s.IsFromMe, &s.BodyText))
+		out[s.ID] = s
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+
+	rxRows, err := st.DB().QueryContext(t.Context(), `
+		SELECT r.message_id, COALESCE(p.email_address, ''), r.reaction_type, r.reaction_value, r.created_at
+		FROM reactions r
+		LEFT JOIN participants p ON p.id = r.participant_id
+		ORDER BY r.message_id, p.email_address, r.reaction_type, r.reaction_value
+	`)
+	require.NoError(t, err)
+	defer func() { _ = rxRows.Close() }()
+	for rxRows.Next() {
+		var msgID int64
+		var actor, kind, val string
+		var createdAt sql.NullTime
+		require.NoError(t, rxRows.Scan(&msgID, &actor, &kind, &val, &createdAt))
+		ts := ""
+		if createdAt.Valid {
+			ts = createdAt.Time.UTC().Format(time.RFC3339)
+		}
+		s := out[msgID]
+		s.Reactions = append(s.Reactions, actor+"|"+kind+"|"+val+"|"+ts)
+		out[msgID] = s
+	}
+	require.NoError(t, rxRows.Err())
+	return out
+}
+
+func assertExistingHTMLMessagesUnchanged(t *testing.T, before, after map[int64]archivedHTMLMessageSnapshot) {
+	t.Helper()
+	for id, want := range before {
+		got, ok := after[id]
+		require.True(t, ok, "archived message %d disappeared", id)
+		assert.Equal(t, want, got, "archived message %d was modified", id)
+	}
+}
+
+func TestImportDYI_HTMLReimportOverLegacyReactedMessagesDoesNotDuplicate(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "react_reimport_1")
+	require.NoError(os.MkdirAll(chat, 0755))
+	page := `<!DOCTYPE html><html><body>
+		<div>Participants: Test User, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p"><div>Plain message</div></div>
+			<div class="_a6-o">Jun 10, 2025 10:14:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p">
+				<div>First reacted</div>
+				<ul class="_a6-q"><li>❤Robin</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Robin</div>
+			<div class="_a6-p">
+				<div>Second reacted</div>
+				<ul class="_a6-q"><li>😂Test User</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:16:00 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+	// Import once, then rewrite the two reacted messages' source_message_ids
+	// and body_text to the pre-reaction-parsing form that origin/main produced.
+	importFixture(t, st, root)
+	require.Equal(3, countMessages(t, st, ""))
+
+	th, err := ParseHTMLThread(root, chat)
+	require.NoError(err)
+	require.Len(th.Messages, 3)
+
+	var sourceID, convID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&sourceID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations WHERE source_id = ?`), sourceID).Scan(&convID))
+
+	var plainKey string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_message_id FROM messages WHERE snippet = 'Plain message'`).Scan(&plainKey))
+	keyPrefix, _, ok := strings.Cut(plainKey, "html_c")
+	require.True(ok, "expected html_c content key, got %q", plainKey)
+	for _, m := range th.Messages {
+		if m.LegacyIdentityBody == "" {
+			continue
+		}
+		newKey := messageKeyBase(keyPrefix, formatHTML, m, m.IdentityBody) + "0"
+		oldKey := messageKeyBase(keyPrefix, formatHTML, m, m.LegacyIdentityBody) + "0"
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT id FROM messages WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`),
+			sourceID, convID, newKey).Scan(&msgID))
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
+			UPDATE messages SET source_message_id = ?, snippet = ? WHERE id = ?`),
+			oldKey, m.LegacyIdentityBody, msgID)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+			UPDATE message_bodies SET body_text = ? WHERE message_id = ?`),
+			m.LegacyIdentityBody, msgID)
+		require.NoError(err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
+	require.NoError(err)
+
+	before := snapshotArchivedHTMLMessages(t, st)
+	require.Len(before, 3)
+
+	// Re-importing the identical export matches both legacy rows without
+	// duplicating or rewriting them.
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{
+		Me:             "test.user@facebook.messenger",
+		RootDir:        root,
+		AttachmentsDir: t.TempDir(),
+	})
+	require.NoError(err)
+	assert.Equal(3, countMessages(t, st, ""))
+	assert.EqualValues(2, summary.LegacyReactedMatches)
+	assert.Zero(summary.HTMLReactedAddedInExisting)
+	assert.Equal(before, snapshotArchivedHTMLMessages(t, st), "legacy reacted rows must stay untouched")
+
+	// Replaying again remains idempotent.
+	importFixture(t, st, root)
+	assert.Equal(3, countMessages(t, st, ""))
+	assert.Equal(before, snapshotArchivedHTMLMessages(t, st))
+
+	// When a later export changes the reaction on a legacy-archived message so
+	// its old body text no longer matches, a single new row is added while the
+	// untouched legacy row remains unchanged.
+	updatedPage := `<!DOCTYPE html><html><body>
+		<div>Participants: Test User, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p"><div>Plain message</div></div>
+			<div class="_a6-o">Jun 10, 2025 10:14:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p">
+				<div>First reacted</div>
+				<ul class="_a6-q"><li>👍Robin</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+		</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Robin</div>
+			<div class="_a6-p">
+				<div>Second reacted</div>
+				<ul class="_a6-q"><li>😂Test User</li></ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:16:00 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(updatedPage), 0600))
+	summaryUpdated, err := ImportDYI(t.Context(), st, ImportOptions{
+		Me:             "test.user@facebook.messenger",
+		RootDir:        root,
+		AttachmentsDir: t.TempDir(),
+	})
+	require.NoError(err)
+	assert.EqualValues(1, summaryUpdated.LegacyReactedMatches)
+	assert.EqualValues(1, summaryUpdated.HTMLReactedAddedInExisting)
+	assert.Equal(4, countMessages(t, st, ""))
+	afterUpdated := snapshotArchivedHTMLMessages(t, st)
+	assertExistingHTMLMessagesUnchanged(t, before, afterUpdated)
+
+	// Re-importing the updated export again does not create further duplicates.
+	importFixture(t, st, root)
+	assert.Equal(4, countMessages(t, st, ""))
+	assert.Equal(afterUpdated, snapshotArchivedHTMLMessages(t, st))
+}
+
+func TestImportDYI_HTMLReimportIdenticalTextAndTimePreservesRowsInBothOrderings(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reactedFirst bool
+	}{
+		{name: "reacted_before_plain", reactedFirst: true},
+		{name: "plain_before_reacted", reactedFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			st := testutil.NewTestStore(t)
+			root := t.TempDir()
+			chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "same_text_time")
+			require.NoError(os.MkdirAll(chat, 0755))
+
+			reactedBlock := `<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p">
+					<div>Ok</div>
+					<ul class="_a6-q"><li>❤Robin</li></ul>
+				</div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>`
+			plainBlock := `<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Ok</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>`
+			bodyBlocks := plainBlock + reactedBlock
+			if tc.reactedFirst {
+				bodyBlocks = reactedBlock + plainBlock
+			}
+			page := `<!DOCTYPE html><html><body><div>Participants: Test User, Robin</div>` + bodyBlocks + `</body></html>`
+			require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+			importFixture(t, st, root)
+			require.Equal(2, countMessages(t, st, ""))
+
+			th, err := ParseHTMLThread(root, chat)
+			require.NoError(err)
+			require.Len(th.Messages, 2)
+
+			var reactedMsgID, plainMsgID int64
+			var sampleKey string
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages WHERE is_from_me = TRUE`).Scan(&reactedMsgID, &sampleKey))
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE is_from_me = FALSE`).Scan(&plainMsgID))
+			keyPrefix, _, ok := strings.Cut(sampleKey, "html_c")
+			require.True(ok)
+
+			var reactedMsg, plainMsg Message
+			for _, m := range th.Messages {
+				if m.LegacyIdentityBody != "" {
+					reactedMsg = m
+				} else {
+					plainMsg = m
+				}
+			}
+			legacyReactedKey := messageKeyBase(keyPrefix, formatHTML, reactedMsg, reactedMsg.LegacyIdentityBody) + "0"
+			legacyPlainKey := messageKeyBase(keyPrefix, formatHTML, plainMsg, plainMsg.IdentityBody) + "0"
+
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = 'tmp_reacted' WHERE id = ?`), reactedMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = 'tmp_plain' WHERE id = ?`), plainMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = ? WHERE id = ?`), legacyReactedKey, reactedMsg.LegacyIdentityBody, reactedMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ? WHERE message_id = ?`), reactedMsg.LegacyIdentityBody, reactedMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?, snippet = 'Ok' WHERE id = ?`), legacyPlainKey, plainMsgID)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM reactions`)
+			require.NoError(err)
+
+			before := snapshotArchivedHTMLMessages(t, st)
+			importFixture(t, st, root)
+			assert.Equal(2, countMessages(t, st, ""))
+			assert.Equal(before, snapshotArchivedHTMLMessages(t, st), "both archived rows must stay untouched with no swap or duplicate")
+		})
+	}
+}
+
+func TestImportDYI_HTMLReactionTimestampsPersisted(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "rx_ts_1")
+	require.NoError(os.MkdirAll(chat, 0755))
+	page := `<!DOCTYPE html><html><body>
+		<div>Participants: Test User, Robin</div>
+		<div class="_a6-g">
+			<div class="_a6-h">Test User</div>
+			<div class="_a6-p">
+				<div>Dinner at 7?</div>
+				<ul class="_a6-q">
+					<li>❤Robin (Jun 10, 2025, 10:16 PM)</li>
+					<li>👍<span>Test User</span><span>Jun 10, 2025 10:17:00 pm</span></li>
+				</ul>
+			</div>
+			<div class="_a6-o">Jun 10, 2025 10:15:00 pm</div>
+		</div>
+	</body></html>`
+	require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+	importFixture(t, st, root)
+
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT p.email_address, r.reaction_value, r.created_at
+		FROM reactions r
+		JOIN participants p ON p.id = r.participant_id
+		ORDER BY p.email_address
+	`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	got := make(map[string]time.Time)
+	for rows.Next() {
+		var email, val string
+		var ts time.Time
+		require.NoError(rows.Scan(&email, &val, &ts))
+		got[email+"|"+val] = ts.UTC()
+	}
+	require.NoError(rows.Err())
+	assert.Equal(time.Date(2025, 6, 10, 22, 16, 0, 0, time.UTC), got[Address("Robin").Email+"|❤"])
+	assert.Equal(time.Date(2025, 6, 10, 22, 17, 0, 0, time.UTC), got[Address("Test User").Email+"|👍"])
+}
+
+func TestImportDYI_HTMLNoRewriteInvariants(t *testing.T) {
+	writeHTML := func(t *testing.T, root, thread, page string) {
+		t.Helper()
+		dir := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", thread)
+		require.NoError(t, os.MkdirAll(dir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.html"), []byte(page), 0600))
+	}
+
+	t.Run("identical HTML export imported twice leaves every row unchanged", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		writeHTML(t, root, "ident_1", `<!DOCTYPE html><html><body>
+			<div>Participants: Test User, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p"><div>First</div><ul class="_a6-q"><li>❤Robin (Jun 10, 2025, 10:16 PM)</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Second</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:17 PM</div>
+			</div>
+		</body></html>`)
+
+		importFixture(t, st, root)
+		before := snapshotArchivedHTMLMessages(t, st)
+		require.Len(t, before, 2)
+
+		importFixture(t, st, root)
+		assert.Equal(t, before, snapshotArchivedHTMLMessages(t, st))
+	})
+
+	t.Run("shortened then full and full then shortened leave every existing row unchanged", func(t *testing.T) {
+		shortPage := `<!DOCTYPE html><html><body>
+			<div>Participants: Test User, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Later</div><ul class="_a6-q"><li>👍Test User (Jun 10, 2025, 10:18 PM)</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:17 PM</div>
+			</div>
+		</body></html>`
+		fullPage := `<!DOCTYPE html><html><body>
+			<div>Participants: Test User, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p"><div>Earlier</div><ul class="_a6-q"><li>❤Robin (Jun 10, 2025, 10:16 PM)</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Later</div><ul class="_a6-q"><li>👍Test User (Jun 10, 2025, 10:18 PM)</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:17 PM</div>
+			</div>
+		</body></html>`
+
+		t.Run("shortened then full", func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			shortRoot, fullRoot := t.TempDir(), t.TempDir()
+			writeHTML(t, shortRoot, "sf_1", shortPage)
+			writeHTML(t, fullRoot, "sf_1", fullPage)
+
+			importFixture(t, st, shortRoot)
+			before := snapshotArchivedHTMLMessages(t, st)
+			require.Len(t, before, 1)
+
+			importFixture(t, st, fullRoot)
+			after := snapshotArchivedHTMLMessages(t, st)
+			assert.Len(t, after, 2)
+			assertExistingHTMLMessagesUnchanged(t, before, after)
+		})
+
+		t.Run("full then shortened", func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			shortRoot, fullRoot := t.TempDir(), t.TempDir()
+			writeHTML(t, shortRoot, "fs_1", shortPage)
+			writeHTML(t, fullRoot, "fs_1", fullPage)
+
+			importFixture(t, st, fullRoot)
+			before := snapshotArchivedHTMLMessages(t, st)
+			require.Len(t, before, 2)
+
+			importFixture(t, st, shortRoot)
+			assert.Equal(t, before, snapshotArchivedHTMLMessages(t, st))
+		})
+	})
+
+	t.Run("older export after newer export leaves every existing row and reaction unchanged", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		newerRoot, olderRoot := t.TempDir(), t.TempDir()
+		writeHTML(t, newerRoot, "on_1", `<!DOCTYPE html><html><body>
+			<div>Participants: Test User, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p"><div>First</div><ul class="_a6-q"><li>❤Robin (Jun 10, 2025, 10:16 PM)</li></ul></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Robin</div>
+				<div class="_a6-p"><div>Newer message</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:17 PM</div>
+			</div>
+		</body></html>`)
+		writeHTML(t, olderRoot, "on_1", `<!DOCTYPE html><html><body>
+			<div>Participants: Test User, Robin</div>
+			<div class="_a6-g">
+				<div class="_a6-h">Test User</div>
+				<div class="_a6-p"><div>First</div></div>
+				<div class="_a6-o">Jun 10, 2025, 10:15 PM</div>
+			</div>
+		</body></html>`)
+
+		importFixture(t, st, newerRoot)
+		before := snapshotArchivedHTMLMessages(t, st)
+		require.Len(t, before, 2)
+
+		importFixture(t, st, olderRoot)
+		assert.Equal(t, before, snapshotArchivedHTMLMessages(t, st), "older export must not remove archived reactions or newer messages")
+	})
+
+	t.Run("two people same text same minute with reaction on either never swap senders or double reactions", func(t *testing.T) {
+		for _, reactedSender := range []string{"Bob", "Alice"} {
+			t.Run("reaction_on_"+reactedSender, func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				partialRoot, fullRoot := t.TempDir(), t.TempDir()
+				aliceBlock := `<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>OK</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>`
+				bobBlock := `<div class="_a6-g"><div class="_a6-h">Bob</div><div class="_a6-p"><div>OK</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>`
+				var partialBlock string
+				if reactedSender == "Bob" {
+					bobBlock = `<div class="_a6-g"><div class="_a6-h">Bob</div><div class="_a6-p"><div>OK</div><ul class="_a6-q"><li>❤Alice (Jun 10, 2025, 10:16 PM)</li></ul></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>`
+					partialBlock = bobBlock
+				} else {
+					aliceBlock = `<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>OK</div><ul class="_a6-q"><li>❤Bob (Jun 10, 2025, 10:16 PM)</li></ul></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>`
+					partialBlock = aliceBlock
+				}
+				wrap := func(blocks string) string {
+					return `<!DOCTYPE html><html><body><div>Participants: Test User, Alice, Bob</div>` + blocks + `</body></html>`
+				}
+				writeHTML(t, partialRoot, "ok_same_min", wrap(partialBlock))
+				writeHTML(t, fullRoot, "ok_same_min", wrap(aliceBlock+bobBlock))
+
+				// Step 1: import only the reacted message.
+				importFixture(t, st, partialRoot)
+				afterPartial := snapshotArchivedHTMLMessages(t, st)
+				require.Len(t, afterPartial, 1)
+
+				// Step 2: import both Alice and Bob's "OK" in the same minute.
+				importFixture(t, st, fullRoot)
+				afterFull := snapshotArchivedHTMLMessages(t, st)
+				require.Len(t, afterFull, 2)
+				assertExistingHTMLMessagesUnchanged(t, afterPartial, afterFull)
+
+				bySender := make(map[string]archivedHTMLMessageSnapshot)
+				for _, s := range afterFull {
+					bySender[s.SenderEmail] = s
+				}
+				require.Len(t, bySender, 2)
+				if reactedSender == "Bob" {
+					assert.Empty(t, bySender[Address("Alice").Email].Reactions)
+					assert.Len(t, bySender[Address("Bob").Email].Reactions, 1)
+				} else {
+					assert.Len(t, bySender[Address("Alice").Email].Reactions, 1)
+					assert.Empty(t, bySender[Address("Bob").Email].Reactions)
+				}
+
+				// Step 3: re-import partial, then full again — zero changes.
+				importFixture(t, st, partialRoot)
+				assert.Equal(t, afterFull, snapshotArchivedHTMLMessages(t, st))
+				importFixture(t, st, fullRoot)
+				assert.Equal(t, afterFull, snapshotArchivedHTMLMessages(t, st))
+			})
+		}
+	})
 }

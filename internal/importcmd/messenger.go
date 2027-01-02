@@ -70,6 +70,18 @@ func (a Archive) Messenger(ctx context.Context, opts MessengerOptions) error {
 	if summary.UnreadDates > 0 {
 		a.printf("  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, clioutput.Plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
 	}
+	if summary.UnknownSenderMessages > 0 {
+		a.printf("  Unknown senders: %d %s skipped (sender did not match the participant list)\n", summary.UnknownSenderMessages, clioutput.Plural(int64(summary.UnknownSenderMessages), "message", "messages"))
+	}
+	if summary.LegacyReactedMatches > 0 {
+		a.printf("  Legacy matches: %d archived HTML %s with reactions kept as-is\n", summary.LegacyReactedMatches, clioutput.Plural(summary.LegacyReactedMatches, "message", "messages"))
+	}
+	if summary.HTMLReactedAddedInExisting > 0 {
+		a.printf("  Note: %d reacted HTML %s did not match an earlier import's exact text and %s added as new rows without rewriting archived messages.\n",
+			summary.HTMLReactedAddedInExisting,
+			clioutput.Plural(summary.HTMLReactedAddedInExisting, "message", "messages"),
+			clioutput.Plural(summary.HTMLReactedAddedInExisting, "was", "were"))
+	}
 	a.printf("  Participants:   %d\n", summary.ParticipantsResolved)
 	a.printf("  Attachments:    %d found, %d stored\n", summary.AttachmentsFound, summary.AttachmentsStored)
 	a.printf("  Reactions:      %d\n", summary.ReactionsAdded)

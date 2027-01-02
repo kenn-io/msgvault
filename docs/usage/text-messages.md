@@ -713,6 +713,8 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 !!! note
     Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant. Message requests and filtered messages are the exception: anybody can write one under any name, so their senders stay separate contacts.
 
+    Re-imports match existing messages on conversation, sender, timestamp, and text without rewriting archived rows. Reactions are purely additive per message, person, and emoji, so a changed or removed reaction leaves the old one in the archive. For HTML messages with reactions imported by an earlier version of msgvault (when reactions were appended to the message body), re-importing the exact same text matches and leaves the archived row as-is; if the reactions changed since that earlier import, a single new row is added alongside the untouched archived row.
+
 ## import-synctech-sms
 
 Use `import-synctech-sms` to import XML or ZIP backups created by

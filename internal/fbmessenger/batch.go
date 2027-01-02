@@ -13,10 +13,14 @@ const defaultBatchSize = 50
 
 // pendingMessage is one message ready to write. Its participants are resolved
 // and its attachment files are stored, so writing it touches only the database.
+// When existingMessageID is non-zero, the archived message row, body, and
+// recipients are left untouched and only additive labels, attachments, and
+// reactions are applied.
 type pendingMessage struct {
-	data        *store.MessagePersistData
-	attachments []pendingAttachment
-	reactions   []store.ReactionRef
+	existingMessageID int64
+	data              *store.MessagePersistData
+	attachments       []pendingAttachment
+	reactions         []store.ReactionRef
 }
 
 // pendingAttachment is one attachment row to write. contentHash is set when
@@ -33,14 +37,27 @@ func (a pendingAttachment) stored() bool { return a.write.StoragePath != "" }
 // writeMessages writes each message with its labels, attachments, and
 // reactions. All of them commit in one transaction or none do.
 func writeMessages(ctx context.Context, st *store.Store, sourceID int64, labelIDs []int64, batch []pendingMessage) error {
-	data := make([]*store.MessagePersistData, len(batch))
+	var toPersist []*store.MessagePersistData
+	var persistIdx []int
 	for i := range batch {
-		data[i] = batch[i].data
+		if batch[i].existingMessageID == 0 {
+			toPersist = append(toPersist, batch[i].data)
+			persistIdx = append(persistIdx, i)
+		}
 	}
 	return st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
-		ids, err := st.PersistMessagesContext(ctx, data)
-		if err != nil {
-			return err
+		ids := make([]int64, len(batch))
+		for i := range batch {
+			ids[i] = batch[i].existingMessageID
+		}
+		if len(toPersist) > 0 {
+			persistedIDs, err := st.PersistMessagesContext(ctx, toPersist)
+			if err != nil {
+				return err
+			}
+			for j, idx := range persistIdx {
+				ids[idx] = persistedIDs[j]
+			}
 		}
 		for i, messageID := range ids {
 			if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
