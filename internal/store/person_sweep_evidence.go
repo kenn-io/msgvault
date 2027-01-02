@@ -696,64 +696,180 @@ func (s *Store) HydratePersonSweepMessages(
 	return items, nil
 }
 
+var _ peoplesweep.MultiTargetContextArchive = (*Store)(nil)
+
+type indexedPersonSweepItem struct {
+	item  peoplesweep.EvidenceItem
+	lower string
+}
+
 func (s *Store) SearchPersonSweepMessages(ctx context.Context, request peoplesweep.ContextRequest) ([]peoplesweep.EvidenceItem, error) {
-	if !sweepSourceAllowed(request.SourceClasses, peoplesweep.SourceConversationText) && !sweepSourceAllowed(request.SourceClasses, peoplesweep.SourceMeetingText) {
-		return []peoplesweep.EvidenceItem{}, nil
+	terms := personSweepTargetTerms(request.Target)
+	indexed, err := s.loadPersonSweepCandidateItems(
+		ctx, request.PersonID, request.SourceClasses, request.SourceSince, request.SourceUntil,
+		request.ThroughSequence, request.CandidateMessageIDs, len(terms) > 0,
+	)
+	if err != nil {
+		return nil, err
 	}
-	ids := request.CandidateMessageIDs
+	return filterPersonSweepTargetItems(indexed, terms, request.Limit), nil
+}
+
+func (s *Store) SearchPersonSweepMessagesForTargets(
+	ctx context.Context,
+	request peoplesweep.MultiTargetContextRequest,
+) ([][]peoplesweep.EvidenceItem, error) {
+	if len(request.Targets) == 0 {
+		if _, _, err := sweepDateBounds(request.SourceSince, request.SourceUntil); err != nil {
+			return nil, err
+		}
+		return [][]peoplesweep.EvidenceItem{}, nil
+	}
+	targetTerms := make([][]string, len(request.Targets))
+	needLower := false
+	for index, target := range request.Targets {
+		terms := personSweepTargetTerms(target)
+		targetTerms[index] = terms
+		if len(terms) > 0 {
+			needLower = true
+		}
+	}
+	indexed, err := s.loadPersonSweepCandidateItems(
+		ctx, request.PersonID, request.SourceClasses, request.SourceSince, request.SourceUntil,
+		request.ThroughSequence, request.CandidateMessageIDs, needLower,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]peoplesweep.EvidenceItem, len(request.Targets))
+	for index, terms := range targetTerms {
+		out[index] = filterPersonSweepTargetItems(indexed, terms, request.Limit)
+	}
+	return out, nil
+}
+
+func (s *Store) loadPersonSweepCandidateItems(
+	ctx context.Context,
+	personID int64,
+	sourceClasses []peoplesweep.SourceClass,
+	sourceSince, sourceUntil string,
+	throughSequence int64,
+	candidateIDs []int64,
+	needLower bool,
+) ([]indexedPersonSweepItem, error) {
+	wantConversation := sweepSourceAllowed(sourceClasses, peoplesweep.SourceConversationText)
+	wantMeeting := sweepSourceAllowed(sourceClasses, peoplesweep.SourceMeetingText)
+	if !wantConversation && !wantMeeting {
+		return nil, nil
+	}
+	ids := candidateIDs
 	if len(ids) == 0 {
 		var err error
 		ids, err = s.ListPersonSweepHistoricalCandidates(ctx, peoplesweep.HistoricalCandidateRequest{
-			PersonID: request.PersonID, SourceClasses: request.SourceClasses,
-			SourceSince: request.SourceSince, SourceUntil: request.SourceUntil,
-			ThroughSequence: request.ThroughSequence, Limit: maxPersonSweepEvidenceRows,
+			PersonID: personID, SourceClasses: sourceClasses,
+			SourceSince: sourceSince, SourceUntil: sourceUntil,
+			ThroughSequence: throughSequence, Limit: maxPersonSweepEvidenceRows,
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
-	conversation, _, err := s.hydratePersonSweepMessageSet(
-		ctx, request.PersonID, peoplesweep.SourceConversationText, ids, request.ThroughSequence)
+	after, before, err := sweepDateBounds(sourceSince, sourceUntil)
 	if err != nil {
 		return nil, err
 	}
-	meeting, _, err := s.hydratePersonSweepMessageSet(
-		ctx, request.PersonID, peoplesweep.SourceMeetingText, ids, request.ThroughSequence)
-	if err != nil {
-		return nil, err
+	if len(ids) == 0 {
+		return nil, nil
 	}
-	items := append(slices.Clone(conversation), meeting...)
+	var conversation, meeting []peoplesweep.EvidenceItem
+	if wantConversation {
+		conversation, _, err = s.hydratePersonSweepMessageSet(
+			ctx, personID, peoplesweep.SourceConversationText, ids, throughSequence)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if wantMeeting {
+		meeting, _, err = s.hydratePersonSweepMessageSet(
+			ctx, personID, peoplesweep.SourceMeetingText, ids, throughSequence)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var items []peoplesweep.EvidenceItem
+	switch {
+	case len(conversation) == 0:
+		items = meeting
+	case len(meeting) == 0:
+		items = conversation
+	default:
+		items = make([]peoplesweep.EvidenceItem, 0, len(conversation)+len(meeting))
+		items = append(items, conversation...)
+		items = append(items, meeting...)
+	}
 	sortPersonSweepItemsByMessageOrder(items, ids)
-	after, before, err := sweepDateBounds(request.SourceSince, request.SourceUntil)
-	if err != nil {
-		return nil, err
-	}
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(request.Target.Description + " " + request.Target.Slug + " " + request.Target.Key)))
-	out := make([]peoplesweep.EvidenceItem, 0)
+	indexed := make([]indexedPersonSweepItem, 0, len(items))
 	for _, item := range items {
-		if !sweepSourceAllowed(request.SourceClasses, item.SourceClass) || after != nil && item.EventTime.Before(*after) || before != nil && !item.EventTime.Before(*before) {
+		if !sweepSourceAllowed(sourceClasses, item.SourceClass) ||
+			(after != nil && item.EventTime.Before(*after)) ||
+			(before != nil && !item.EventTime.Before(*before)) {
 			continue
 		}
-		lower := strings.ToLower(item.Excerpt)
+		var lower string
+		if needLower {
+			lower = strings.ToLower(item.Excerpt)
+		}
+		indexed = append(indexed, indexedPersonSweepItem{item: item, lower: lower})
+	}
+	return indexed, nil
+}
+
+func personSweepTargetTerms(target personfacts.TargetDescriptor) []string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(
+		target.Description + " " + target.Slug + " " + target.Key)))
+	if len(fields) <= 1 {
+		return fields
+	}
+	seen := make(map[string]struct{}, len(fields))
+	unique := fields[:0]
+	for _, field := range fields {
+		if _, ok := seen[field]; ok {
+			continue
+		}
+		seen[field] = struct{}{}
+		unique = append(unique, field)
+	}
+	return unique
+}
+
+func filterPersonSweepTargetItems(
+	indexed []indexedPersonSweepItem,
+	terms []string,
+	limit int,
+) []peoplesweep.EvidenceItem {
+	if limit <= 0 {
+		limit = 20
+	}
+	if len(indexed) == 0 {
+		return []peoplesweep.EvidenceItem{}
+	}
+	out := make([]peoplesweep.EvidenceItem, 0, min(limit, len(indexed)))
+	for _, entry := range indexed {
 		matched := len(terms) == 0
 		for _, term := range terms {
-			if strings.Contains(lower, term) {
+			if strings.Contains(entry.lower, term) {
 				matched = true
 				break
 			}
 		}
 		if matched {
-			out = append(out, item)
+			out = append(out, entry.item)
+			if len(out) == limit {
+				break
+			}
 		}
 	}
-	limit := request.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return out
 }
 
 func sweepSourceAllowed(classes []peoplesweep.SourceClass, lane peoplesweep.SourceClass) bool {

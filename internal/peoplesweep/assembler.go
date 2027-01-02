@@ -333,16 +333,41 @@ func (a Assembler) BuildPacket(ctx context.Context, request AssemblyRequest, pro
 		for _, seed := range result.Packet.Seeds {
 			seedIDs[packetEvidenceID(seed)] = struct{}{}
 		}
-		for _, target := range result.Packet.Catalog.Targets {
-			items, retrieveErr := a.Context.RetrievePersonSweepContext(ctx, ContextRequest{
-				PersonID: request.PersonID, Target: target,
-				SourceClasses: append([]SourceClass(nil), request.Profile.AllowedSources...),
-				SourceSince:   request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
-				HistoricalCandidateLimit: a.HistoricalMessageCap, Limit: a.ContextPerTarget,
+		var targetItems [][]EvidenceItem
+		if multi, ok := a.Context.(MultiTargetContextRetriever); ok {
+			var retrieveErr error
+			targetItems, retrieveErr = multi.RetrievePersonSweepContextForTargets(ctx, MultiTargetContextRequest{
+				PersonID:                 request.PersonID,
+				Targets:                  result.Packet.Catalog.Targets,
+				SourceClasses:            append([]SourceClass(nil), request.Profile.AllowedSources...),
+				SourceSince:              request.Profile.SourceSince,
+				SourceUntil:              request.Profile.SourceUntil,
+				HistoricalCandidateLimit: a.HistoricalMessageCap,
+				Limit:                    a.ContextPerTarget,
 			})
 			if retrieveErr != nil {
-				return Assembly{}, fmt.Errorf("retrieve context for target %q: %w", target.Key, retrieveErr)
+				return Assembly{}, fmt.Errorf("retrieve context for targets: %w", retrieveErr)
 			}
+			if len(targetItems) != len(result.Packet.Catalog.Targets) {
+				return Assembly{}, fmt.Errorf("retrieve context returned %d target lists, want %d",
+					len(targetItems), len(result.Packet.Catalog.Targets))
+			}
+		} else {
+			targetItems = make([][]EvidenceItem, len(result.Packet.Catalog.Targets))
+			for index, target := range result.Packet.Catalog.Targets {
+				items, retrieveErr := a.Context.RetrievePersonSweepContext(ctx, ContextRequest{
+					PersonID: request.PersonID, Target: target,
+					SourceClasses: append([]SourceClass(nil), request.Profile.AllowedSources...),
+					SourceSince:   request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
+					HistoricalCandidateLimit: a.HistoricalMessageCap, Limit: a.ContextPerTarget,
+				})
+				if retrieveErr != nil {
+					return Assembly{}, fmt.Errorf("retrieve context for target %q: %w", target.Key, retrieveErr)
+				}
+				targetItems[index] = items
+			}
+		}
+		for _, items := range targetItems {
 			allowedItems := make([]EvidenceItem, 0, len(items))
 			for _, item := range items {
 				allowed, validateErr := assemblyEvidenceAllowed(item, request.Profile, after, before)

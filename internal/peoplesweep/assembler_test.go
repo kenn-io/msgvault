@@ -40,13 +40,15 @@ func (s *assemblySourceStub) BuildPersonSweepEvidenceStatusChanges(_ context.Con
 }
 
 type assemblyContextArchive struct {
-	candidates    []int64
-	items         []EvidenceItem
-	itemsByTarget map[string][]EvidenceItem
-	searches      []ContextRequest
+	candidates     []int64
+	items          []EvidenceItem
+	itemsByTarget  map[string][]EvidenceItem
+	candidateLists int
+	searches       []ContextRequest
 }
 
 func (a *assemblyContextArchive) ListPersonSweepHistoricalCandidates(context.Context, HistoricalCandidateRequest) ([]int64, error) {
+	a.candidateLists++
 	return append([]int64(nil), a.candidates...), nil
 }
 
@@ -503,4 +505,84 @@ func TestAssemblerRejectsInvalidHostMetadataEvenWithStatusChanges(t *testing.T) 
 		Now: time.Date(2026, 8, 23, 9, 0, 0, 0, time.UTC), BackstopInterval: 24 * time.Hour,
 	})
 	assert.ErrorContains(t, err, "host metadata")
+}
+
+type multiTargetAssemblyContextArchive struct {
+	*assemblyContextArchive
+
+	batchSearches []MultiTargetContextRequest
+}
+
+func (a *multiTargetAssemblyContextArchive) SearchPersonSweepMessagesForTargets(
+	_ context.Context,
+	request MultiTargetContextRequest,
+) ([][]EvidenceItem, error) {
+	a.batchSearches = append(a.batchSearches, request)
+	out := make([][]EvidenceItem, len(request.Targets))
+	for index, target := range request.Targets {
+		if items, ok := a.itemsByTarget[target.Key]; ok {
+			out[index] = append([]EvidenceItem(nil), items...)
+			continue
+		}
+		out[index] = append([]EvidenceItem(nil), a.items...)
+	}
+	return out, nil
+}
+
+func TestAssemblerRetrievesHistoricalContextOnceAcrossTargets(t *testing.T) {
+	checks := assert.New(t)
+	requirements := require.New(t)
+	packet := packetTestPacket()
+	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	shared := packetTestEvidence(300, SourceMeetingText, "shared context")
+	firstOnly := packetTestEvidence(200, SourceConversationText, "first target context")
+	secondOnly := packetTestEvidence(100, SourceConversationText, "second target context")
+
+	build := func(archive ContextArchive) Assembly {
+		t.Helper()
+		source := &assemblySourceStub{windows: map[GenerationCursorMode]PersonWindow{
+			GenerationCursorOptimistic: {Seeds: []EvidenceItem{packet.Seeds[1]}, NextSequence: 12},
+		}}
+		result, err := (Assembler{
+			Source: source, Context: NewContextRetriever(archive),
+			MaxBytes: 16_384, MaxItems: 10, ContextPerTarget: 3,
+		}).Build(t.Context(), AssemblyRequest{
+			PersonID: 7, Catalog: packet.Catalog,
+			Cursors: []Cursor{{Key: CursorKey{PersonID: 7, SourceLane: SourceConversationText,
+				ProgramFingerprint: ProgramFingerprint(), CatalogFingerprint: packet.Catalog.Fingerprint},
+				OptimisticSequence: 10, ReconciliationComplete: true, LastBackstopAt: &now}},
+			Profile: ProviderProfile{AllowedSources: []SourceClass{SourceConversationText, SourceMeetingText},
+				SourceSince: "2020-01-01", AllowSensitive: true},
+			Now: now, BackstopInterval: 24 * time.Hour,
+		})
+		requirements.NoError(err)
+		return result
+	}
+
+	itemsByTarget := map[string][]EvidenceItem{
+		packet.Catalog.Targets[0].Key: {shared, firstOnly},
+		packet.Catalog.Targets[1].Key: {shared, secondOnly},
+	}
+	singleArchive := &assemblyContextArchive{
+		candidates:    []int64{300, 200, 100},
+		itemsByTarget: itemsByTarget,
+	}
+	multiArchive := &multiTargetAssemblyContextArchive{
+		assemblyContextArchive: &assemblyContextArchive{
+			candidates:    []int64{300, 200, 100},
+			itemsByTarget: itemsByTarget,
+		},
+	}
+
+	singleResult := build(singleArchive)
+	multiResult := build(multiArchive)
+
+	checks.Equal(1, singleArchive.candidateLists)
+	checks.Len(singleArchive.searches, len(packet.Catalog.Targets))
+	checks.Equal(1, multiArchive.candidateLists)
+	checks.Len(multiArchive.batchSearches, 1)
+	checks.Empty(multiArchive.searches)
+	checks.Equal(singleResult.Packet.Context, multiResult.Packet.Context)
+	checks.Equal(singleResult.ContextPriority, multiResult.ContextPriority)
+	checks.Equal(singleResult.Batches, multiResult.Batches)
 }
