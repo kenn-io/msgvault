@@ -1225,7 +1225,7 @@ func (f cardDAVListFixture) GetConflictView(context.Context, int64) (*carddav.Co
 		AllowedResolutions: []carddav.ResolutionChoice{carddav.ResolutionKeepLocal, carddav.ResolutionKeepRemote},
 	}, nil
 }
-func (f cardDAVListFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
+func (f cardDAVListFixture) ResolveConflictWithOptions(context.Context, int64, carddav.ResolutionChoice, carddav.ResolveConflictOptions) error {
 	return errors.New("unused")
 }
 
@@ -1280,7 +1280,7 @@ type cardDAVResolveCountFixture struct {
 	err    error
 }
 
-func (f *cardDAVResolveCountFixture) ResolveConflictAtRevision(_ context.Context, _ int64, choice carddav.ResolutionChoice, _ *int64) error {
+func (f *cardDAVResolveCountFixture) ResolveConflictWithOptions(_ context.Context, _ int64, choice carddav.ResolutionChoice, _ carddav.ResolveConflictOptions) error {
 	f.calls++
 	f.choice = choice
 	return f.err
@@ -1430,20 +1430,22 @@ func TestCardDAVPublicationPreviewAndApprovalRoutes(t *testing.T) {
 type cardDAVErrorFixture struct {
 	cardDAVListFixture
 
-	books         []carddavrecord.AddressBook
-	booksErr      error
-	rolesErr      error
-	publication   *carddav.PublicationView
-	pubErr        error
-	mutateErr     error
-	preview       *carddav.PublicationPreview
-	previewErr    error
-	approved      *string
-	unpublishOpts *carddav.UnpublishOptions
-	conflictErr   error
-	resolveErr    error
-	syncResult    carddav.SyncResult
-	syncErr       error
+	books          []carddavrecord.AddressBook
+	booksErr       error
+	rolesErr       error
+	publication    *carddav.PublicationView
+	pubErr         error
+	mutateErr      error
+	preview        *carddav.PublicationPreview
+	previewErr     error
+	approved       *string
+	unpublishOpts  *carddav.UnpublishOptions
+	conflictDetail *carddav.ConflictDetail
+	conflictErr    error
+	resolveOpts    *carddav.ResolveConflictOptions
+	resolveErr     error
+	syncResult     carddav.SyncResult
+	syncErr        error
 }
 
 func (f cardDAVErrorFixture) Sync(context.Context, carddav.SyncOptions) (carddav.SyncResult, error) {
@@ -1479,9 +1481,15 @@ func (f cardDAVErrorFixture) GetConflictView(context.Context, int64) (*carddav.C
 	if f.conflictErr != nil {
 		return nil, f.conflictErr
 	}
+	if f.conflictDetail != nil {
+		return f.conflictDetail, nil
+	}
 	return f.cardDAVListFixture.GetConflictView(context.Background(), 0)
 }
-func (f cardDAVErrorFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
+func (f cardDAVErrorFixture) ResolveConflictWithOptions(_ context.Context, _ int64, _ carddav.ResolutionChoice, opts carddav.ResolveConflictOptions) error {
+	if f.resolveOpts != nil {
+		*f.resolveOpts = opts
+	}
 	return f.resolveErr
 }
 
@@ -1532,9 +1540,11 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		{name: "role partial expectation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
 		{name: "role negative expected target", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true,"lookup_source":false,"write_target_book_id":-1}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
 		{name: "unpublish invalid expected book", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=0", service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "unpublish empty expected card etag", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_card_etag=", service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
 		{name: "unpublish invalid discard flag", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?discard_unsaved_details=maybe", service: cardDAVErrorFixture{}, want: http.StatusBadRequest, code: "invalid_discard_unsaved_details", message: `query parameter "discard_unsaved_details" must be a boolean, got "maybe"`},
 		{name: "unpublish publication changed", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=3", service: cardDAVErrorFixture{mutateErr: carddavrecord.ErrPublicationChanged}, want: http.StatusConflict, code: "carddav_publication_changed", message: "CardDAV publication changed; read it again before retrying"},
-		{name: "unpublish unsaved card details", method: http.MethodDelete, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{mutateErr: &carddav.UnsavedCardDetailsError{Details: []string{"birthday", "photo"}}}, want: http.StatusConflict, code: "carddav_unsaved_card_details", message: "Unpublishing deletes card details that msgvault does not keep in this profile: birthday, photo. Export or copy them from your address book first, or retry with discard_unsaved_details=true."},
+		{name: "unpublish unsaved card details", method: http.MethodDelete, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{mutateErr: &carddav.UnsavedCardDetailsError{Details: []string{"birthday", "photo"}, CardETag: `"etag-1"`}}, want: http.StatusConflict, code: "carddav_unsaved_card_details", message: "Unpublishing deletes card details that msgvault does not keep in this profile: birthday, photo. Export or copy them from your address book first, or read unsaved_card_details_etag and retry with discard_unsaved_details=true and expected_card_etag."},
+		{name: "conflict keep_local unsaved card details", method: http.MethodPost, path: "/api/v1/carddav/conflicts/7/resolve", body: `{"choice":"keep_local"}`, service: cardDAVErrorFixture{resolveErr: &carddav.UnsavedCardDetailsError{Details: []string{"birthday", "email label"}}}, want: http.StatusConflict, code: "carddav_unsaved_card_details", message: "Keeping the local version deletes card details that msgvault does not keep in this profile: birthday, email label. Export or copy them from your address book first, or retry with expected_review_revision and discard_unsaved_details=true."},
 		{name: "role state changed", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":false,"lookup_source":false,"write_target_book_id":3}}`, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRolesChanged}, want: http.StatusConflict, code: "carddav_roles_changed", message: "CardDAV address book roles changed; read the books again before retrying"},
 		{name: "role follow-up storage", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{booksErr: errors.New("database unavailable")}, want: http.StatusInternalServerError},
 		{name: "publication person missing", method: http.MethodGet, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{pubErr: store.ErrPersonNotFound}, want: http.StatusNotFound},
@@ -1741,22 +1751,50 @@ func TestCardDAVPublicationExposesUnsavedDetailsAndForwardsDiscardFlag(t *testin
 	t.Parallel()
 	getResp := cardDAVRouteResponse(t, cardDAVErrorFixture{
 		publication: &carddav.PublicationView{
-			PersonID:           11,
-			State:              carddav.PublicationPublished,
-			Desired:            true,
-			UnsavedCardDetails: []string{"birthday", "note"},
+			PersonID:               11,
+			State:                  carddav.PublicationPublished,
+			Desired:                true,
+			UnsavedCardDetails:     []string{"birthday", "note"},
+			UnsavedCardDetailsETag: `"etag-1"`,
 		},
 	}, http.MethodGet, "/api/v1/carddav/publications/11", "")
 	require.Equal(t, http.StatusOK, getResp.Code, getResp.Body.String())
-	assert.JSONEq(t, `{"person_id":11,"state":"published","desired":true,"unsaved_card_details":["birthday","note"]}`, getResp.Body.String())
+	assert.JSONEq(t, `{"person_id":11,"state":"published","desired":true,"unsaved_card_details":["birthday","note"],"unsaved_card_details_etag":"\"etag-1\""}`, getResp.Body.String())
 
 	var seen carddav.UnpublishOptions
 	delResp := cardDAVRouteResponse(t, cardDAVErrorFixture{
 		unpublishOpts: &seen,
 		publication:   &carddav.PublicationView{PersonID: 11, State: carddav.PublicationUnpublished},
-	}, http.MethodDelete, "/api/v1/carddav/publications/11?expected_address_book_id=3&discard_unsaved_details=true", "")
+	}, http.MethodDelete, `/api/v1/carddav/publications/11?expected_address_book_id=3&discard_unsaved_details=true&expected_card_etag=%22etag-1%22`, "")
 	require.Equal(t, http.StatusOK, delResp.Code, delResp.Body.String())
-	assert.Equal(t, carddav.UnpublishOptions{ExpectedAddressBookID: 3, DiscardUnsavedDetails: true}, seen)
+	assert.Equal(t, carddav.UnpublishOptions{
+		ExpectedAddressBookID: 3,
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      `"etag-1"`,
+	}, seen)
+
+	var seenResolve carddav.ResolveConflictOptions
+	resolveResp := cardDAVRouteResponse(t, cardDAVErrorFixture{
+		resolveOpts: &seenResolve,
+	}, http.MethodPost, "/api/v1/carddav/conflicts/7/resolve", `{"choice":"keep_local","expected_review_revision":4,"discard_unsaved_details":true}`)
+	require.Equal(t, http.StatusOK, resolveResp.Code, resolveResp.Body.String())
+	require.NotNil(t, seenResolve.ExpectedReviewRevision)
+	assert.Equal(t, int64(4), *seenResolve.ExpectedReviewRevision)
+	assert.True(t, seenResolve.DiscardUnsavedDetails)
+
+	conflictResp := cardDAVRouteResponse(t, cardDAVErrorFixture{
+		conflictDetail: &carddav.ConflictDetail{
+			ID: 7, AddressBook: carddav.AddressBookIdentity{ID: 2, Name: "Personal"},
+			ReviewRevision: 4, Status: carddavrecord.ConflictUnresolved,
+			Base:               carddav.ContactSummary{State: carddav.ConflictSideUnavailable, Emails: []string{}, Phones: []string{}},
+			Local:              carddav.ContactSummary{State: carddav.ConflictSideDeleted, Emails: []string{}, Phones: []string{}},
+			Remote:             carddav.ContactSummary{State: carddav.ConflictSidePresent, DisplayName: "Ann", Emails: []string{}, Phones: []string{}},
+			AllowedResolutions: []carddav.ResolutionChoice{carddav.ResolutionKeepLocal, carddav.ResolutionKeepRemote},
+			UnsavedCardDetails: []string{"birthday", "email label"},
+		},
+	}, http.MethodGet, "/api/v1/carddav/conflicts/7", "")
+	require.Equal(t, http.StatusOK, conflictResp.Code, conflictResp.Body.String())
+	assert.Contains(t, conflictResp.Body.String(), `"unsaved_card_details":["birthday","email label"]`)
 }
 
 func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {

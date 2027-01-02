@@ -2665,3 +2665,74 @@ func assertKeepRemoteRejected(t *testing.T, fixture *mutationFixture, service *S
 	assert.Equal(t, conflict.RemoteBody, afterConflict.RemoteBody)
 	return rejection
 }
+
+func TestKeepLocalTombstoneRefusesUnsavedCardDetailsUntilConfirmedAtRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &conflictMutationServer{}
+	service, st, book, mapping, conflict := seedLocalTombstoneConflict(t, fixture)
+
+	// Replace the remote card with unsaved details (birthday + note + HOME email label).
+	remoteWithDetails := []byte("BEGIN:VCARD\r\n" +
+		"VERSION:4.0\r\n" +
+		"UID:person\r\n" +
+		"FN:Alice Remote\r\n" +
+		"EMAIL;TYPE=HOME:alice@example.test\r\n" +
+		"BDAY:19850412\r\n" +
+		"NOTE:Do not lose\r\n" +
+		"END:VCARD\r\n")
+	fixture.mu.Lock()
+	fixture.body = append([]byte(nil), remoteWithDetails...)
+	fixture.etag = `"remote-details-1"`
+	fixture.mu.Unlock()
+	conflict, err := st.RecordCardDAVConflictContext(ctx, carddavrecord.ConflictCapture{
+		AddressBookID: book.ID, Href: mapping.Href,
+		ExpectedMappingRevision: conflict.MappingRevision,
+		BaseLocalHash:           mapping.LocalHash, LocalHash: mapping.LocalHash,
+		BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag,
+		RemoteETag: `"remote-details-1"`, RemoteBody: remoteWithDetails,
+		LocalTombstone: true,
+	})
+	require.NoError(t, err)
+
+	view, err := service.GetConflictView(ctx, conflict.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"birthday", "note", "email label"}, view.UnsavedCardDetails)
+
+	// Unconfirmed keep_local fails closed and leaves the remote card intact.
+	var unsavedErr *UnsavedCardDetailsError
+	require.ErrorAs(t, service.ResolveConflict(ctx, conflict.ID, ResolutionKeepLocal), &unsavedErr)
+	assert.Equal(t, []string{"birthday", "note", "email label"}, unsavedErr.Details)
+	assert.Equal(t, 0, fixture.deletes)
+
+	// Confirming without pinning expected_review_revision is also refused.
+	require.ErrorIs(t, service.ResolveConflictWithOptions(ctx, conflict.ID, ResolutionKeepLocal, ResolveConflictOptions{
+		DiscardUnsavedDetails: true,
+	}), ErrCardDAVUnsavedCardDetails)
+	assert.Equal(t, 0, fixture.deletes)
+
+	// If the remote card changes before confirmation, the stale revision is rejected.
+	updatedRemote := bytes.Replace(remoteWithDetails, []byte("END:VCARD"), []byte("ADR:;;123 Main St;Austin;TX;78701;US\r\nEND:VCARD"), 1)
+	fixture.mu.Lock()
+	fixture.body = append([]byte(nil), updatedRemote...)
+	fixture.etag = `"remote-details-2"`
+	fixture.mu.Unlock()
+	oldRev := view.ReviewRevision
+	require.ErrorIs(t, service.ResolveConflictWithOptions(ctx, conflict.ID, ResolutionKeepLocal, ResolveConflictOptions{
+		ExpectedReviewRevision: &oldRev,
+		DiscardUnsavedDetails:  true,
+	}), carddavrecord.ErrConflictStale)
+	assert.Equal(t, 0, fixture.deletes)
+
+	// Fresh view shows the new address detail and confirming at the new revision deletes the card.
+	refreshedView, err := service.GetConflictView(ctx, conflict.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"birthday", "address", "note", "email label"}, refreshedView.UnsavedCardDetails)
+	require.Greater(t, refreshedView.ReviewRevision, oldRev)
+	require.NoError(t, service.ResolveConflictWithOptions(ctx, conflict.ID, ResolutionKeepLocal, ResolveConflictOptions{
+		ExpectedReviewRevision: &refreshedView.ReviewRevision,
+		DiscardUnsavedDetails:  true,
+	}))
+	assert.Equal(t, 1, fixture.deletes)
+	assert.Empty(t, fixture.body)
+}

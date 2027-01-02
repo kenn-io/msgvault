@@ -22,7 +22,8 @@ var ErrCardDAVUnsavedCardDetails = errors.New("CardDAV card has details not save
 // UnsavedCardDetailsError names the unsaved card details that unpublishing
 // would delete unless the caller explicitly confirms discarding them.
 type UnsavedCardDetailsError struct {
-	Details []string
+	Details  []string
+	CardETag string
 }
 
 func (e *UnsavedCardDetailsError) Error() string {
@@ -40,6 +41,7 @@ func (e *UnsavedCardDetailsError) Unwrap() error {
 type UnpublishOptions struct {
 	ExpectedAddressBookID int64
 	DiscardUnsavedDetails bool
+	ExpectedCardETag      string
 }
 
 type Mutation struct {
@@ -55,6 +57,9 @@ type Mutation struct {
 	// DiscardUnsavedDetails confirms deleting card details not kept in the
 	// person profile when unpublishing.
 	DiscardUnsavedDetails bool
+	// ExpectedCardETag pins DiscardUnsavedDetails to the exact synced card
+	// version whose unsaved details the caller confirmed.
+	ExpectedCardETag string
 }
 
 func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
@@ -79,6 +84,7 @@ func (s *Service) UnpublishPersonWithOptions(ctx context.Context, personID int64
 		Desired:               false,
 		ExpectedAddressBookID: options.ExpectedAddressBookID,
 		DiscardUnsavedDetails: options.DiscardUnsavedDetails,
+		ExpectedCardETag:      options.ExpectedCardETag,
 	})
 }
 
@@ -204,6 +210,15 @@ func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64
 	if errors.Is(err, errWithdrawnCreate) {
 		return true, nil
 	}
+	if !publication.Desired && errors.Is(err, ErrCardDAVUnsavedCardDetails) {
+		// The card gained unsaved details before a deferred unpublish could
+		// retry; put the published state back so sync succeeds and the caller
+		// is asked to confirm the current details.
+		if restoreErr := s.store.RestoreCardDAVPublicationDesiredContext(ctx, personID); restoreErr != nil {
+			return true, restoreErr
+		}
+		return true, nil
+	}
 	return true, err
 }
 
@@ -258,7 +273,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		}
 		if existing.Desired != mutation.Desired {
 			if !mutation.Desired && existing.PendingOperation == carddavrecord.MutationCreate {
-				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID, mutation.DiscardUnsavedDetails)
+				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID, mutation.DiscardUnsavedDetails, mutation.ExpectedCardETag)
 			}
 			return carddavrecord.ErrPublicationPending
 		}
@@ -333,24 +348,18 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if resource != nil {
 		href = resource.Href
 	}
-	if !mutation.Desired && !mutation.DiscardUnsavedDetails && resource != nil &&
-		publicationErr == nil && existing.AddressBookID == book.ID {
-		envelope, envErr := s.store.GetVCardResourceEnvelopeContext(operationCtx, fmt.Sprintf("carddav:%d", book.ID), href)
-		if envErr == nil && envelope != nil {
-			if details := vcard.UnsavedCardDetails(envelope.ResourceEnvelope); len(details) > 0 {
-				return &UnsavedCardDetailsError{Details: details}
-			}
-		} else if envErr != nil && !errors.Is(envErr, store.ErrVCardResourceNotFound) {
-			return envErr
-		}
-	}
 	plan := store.CardDAVPublicationPlan{
 		PersonID: mutation.PersonID, Desired: mutation.Desired,
 		AddressBookID: book.ID, Href: href, ExpectedAddressBookID: mutation.ExpectedAddressBookID,
+		DiscardUnsavedDetails: mutation.DiscardUnsavedDetails,
+		ExpectedCardETag:      mutation.ExpectedCardETag,
 	}
 
 	prepared, err := s.store.PrepareCardDAVPublicationContext(operationCtx, plan)
 	if err != nil {
+		if unsaved, ok := errors.AsType[*store.CardDAVUnsavedCardDetailsError](err); ok {
+			return &UnsavedCardDetailsError{Details: unsaved.Details, CardETag: unsaved.CardETag}
+		}
 		return err
 	}
 	if prepared.Noop {

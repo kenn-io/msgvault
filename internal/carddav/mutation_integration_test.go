@@ -1399,6 +1399,7 @@ func TestUnpublishRefusesUnsavedCardDetailsUntilConfirmed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, PublicationPublished, view.State)
 	assert.Equal(t, []string{"birthday", "address", "photo", "note"}, view.UnsavedCardDetails)
+	require.NotEmpty(t, view.UnsavedCardDetailsETag)
 
 	// Unpublishing without confirmation fails closed and leaves the remote card intact.
 	err = service.UnpublishPerson(ctx, person.ID)
@@ -1406,11 +1407,20 @@ func TestUnpublishRefusesUnsavedCardDetailsUntilConfirmed(t *testing.T) {
 	require.ErrorAs(t, err, &unsavedErr)
 	require.ErrorIs(t, err, ErrCardDAVUnsavedCardDetails)
 	assert.Equal(t, []string{"birthday", "address", "photo", "note"}, unsavedErr.Details)
+	assert.Equal(t, view.UnsavedCardDetailsETag, unsavedErr.CardETag)
 	assert.Equal(t, 0, fixture.deletes)
 	assert.NotEmpty(t, fixture.body)
 
-	// Confirming discards the unsaved details and removes the remote card.
-	require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{DiscardUnsavedDetails: true}))
+	// Confirming without the card ETag is also refused.
+	err = service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{DiscardUnsavedDetails: true})
+	require.ErrorIs(t, err, ErrCardDAVUnsavedCardDetails)
+	assert.Equal(t, 0, fixture.deletes)
+
+	// Confirming with the matching ETag discards the unsaved details and removes the remote card.
+	require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      view.UnsavedCardDetailsETag,
+	}))
 	assert.Equal(t, 1, fixture.deletes)
 	assert.Empty(t, fixture.body)
 
@@ -1418,6 +1428,207 @@ func TestUnpublishRefusesUnsavedCardDetailsUntilConfirmed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, PublicationUnpublished, after.State)
 	assert.Empty(t, after.UnsavedCardDetails)
+	assert.Empty(t, after.UnsavedCardDetailsETag)
+}
+
+func TestUnpublishRefusesStaleETagAfterConcurrentSyncAddsDetail(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+	require.NoError(t, err)
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+	// First sync pulls a note; caller reads details and ETag to confirm.
+	fixture.etag = `"remote-note-1"`
+	fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("NOTE:Met in Austin\r\nEND:VCARD"), 1)
+	_, err = service.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+
+	firstView, err := service.PublicationView(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"note"}, firstView.UnsavedCardDetails)
+	assert.Equal(t, `"remote-note-1"`, firstView.UnsavedCardDetailsETag)
+
+	// While waiting for confirmation, another sync pulls a birthday on the phone.
+	fixture.etag = `"remote-note-and-bday-2"`
+	fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("BDAY:19850412\r\nEND:VCARD"), 1)
+	_, err = service.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+
+	// Approving with the first ETag must fail and name the newly added birthday too.
+	err = service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      firstView.UnsavedCardDetailsETag,
+	})
+	var unsavedErr *UnsavedCardDetailsError
+	require.ErrorAs(t, err, &unsavedErr)
+	assert.Equal(t, []string{"birthday", "note"}, unsavedErr.Details)
+	assert.Equal(t, `"remote-note-and-bday-2"`, unsavedErr.CardETag)
+	assert.Equal(t, 0, fixture.deletes)
+	assert.NotEmpty(t, fixture.body)
+
+	// Re-confirming against the current ETag succeeds.
+	require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      unsavedErr.CardETag,
+	}))
+	assert.Equal(t, 1, fixture.deletes)
+	assert.Empty(t, fixture.body)
+}
+
+func TestThrottledUnpublishWithUnsavedDetailsRestoresPublishedStateAndAsksAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+
+	participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+	require.NoError(t, err)
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+	fixture.etag = `"remote-note-429"`
+	fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("NOTE:Keep me\r\nEND:VCARD"), 1)
+	_, err = service.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+
+	view, err := service.PublicationView(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"note"}, view.UnsavedCardDetails)
+
+	fixture.throttleDeletes = 1
+	err = service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      view.UnsavedCardDetailsETag,
+	})
+	var status *StatusError
+	require.ErrorAs(t, err, &status)
+	assert.Equal(t, http.StatusTooManyRequests, status.StatusCode)
+
+	// The card is still live, so publication state must return to published
+	// rather than reporting unpublished or wedging the next sync.
+	after429, err := service.PublicationView(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, PublicationPublished, after429.State)
+	assert.True(t, after429.Desired)
+	assert.Equal(t, []string{"note"}, after429.UnsavedCardDetails)
+	assert.Equal(t, `"remote-note-429"`, after429.UnsavedCardDetailsETag)
+
+	setRetryGate(t, st, time.Now().Add(-time.Minute))
+	_, err = service.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, fixture.deletes)
+	assert.NotEmpty(t, fixture.body)
+
+	// Asking again requires fresh confirmation, and confirming succeeds.
+	require.ErrorIs(t, service.UnpublishPerson(ctx, person.ID), ErrCardDAVUnsavedCardDetails)
+	require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+		DiscardUnsavedDetails: true,
+		ExpectedCardETag:      after429.UnsavedCardDetailsETag,
+	}))
+	assert.Equal(t, 2, fixture.deletes)
+	assert.Empty(t, fixture.body)
+}
+
+func TestUnpublishIgnoresAppleXABUIDAndDetectsLostContactLabels(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("Apple X-ABUID does not block unpublish", func(t *testing.T) {
+		t.Parallel()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+		require.NoError(t, err)
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+		fixture.etag = `"apple-abuid"`
+		fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"),
+			[]byte("X-ABUID:12345678-1234-1234-1234-1234567890AB:ABPerson\r\nEND:VCARD"), 1)
+		_, err = service.Sync(ctx, SyncOptions{})
+		require.NoError(t, err)
+
+		view, err := service.PublicationView(ctx, person.ID)
+		require.NoError(t, err)
+		assert.Empty(t, view.UnsavedCardDetails)
+		require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+		assert.Equal(t, 1, fixture.deletes)
+	})
+
+	t.Run("lost HOME and WORK labels block unpublish unless saved", func(t *testing.T) {
+		t.Parallel()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+		require.NoError(t, err)
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+		fixture.etag = `"remote-labels"`
+		fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"),
+			[]byte("EMAIL;TYPE=HOME,INTERNET:ann-home@example.test\r\nTEL;TYPE=WORK,VOICE:+12025550100\r\nEND:VCARD"), 1)
+		_, err = service.Sync(ctx, SyncOptions{})
+		require.NoError(t, err)
+
+		view, err := service.PublicationView(ctx, person.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"email label", "phone label"}, view.UnsavedCardDetails)
+
+		var unsavedErr *UnsavedCardDetailsError
+		require.ErrorAs(t, service.UnpublishPerson(ctx, person.ID), &unsavedErr)
+		assert.Equal(t, []string{"email label", "phone label"}, unsavedErr.Details)
+		assert.Equal(t, 0, fixture.deletes)
+
+		require.NoError(t, service.UnpublishPersonWithOptions(ctx, person.ID, UnpublishOptions{
+			DiscardUnsavedDetails: true,
+			ExpectedCardETag:      view.UnsavedCardDetailsETag,
+		}))
+		assert.Equal(t, 1, fixture.deletes)
+	})
+
+	t.Run("saved TypeTokens on contact point do not warn", func(t *testing.T) {
+		t.Parallel()
+		fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+		server := httptest.NewServer(fixture.handler(t))
+		t.Cleanup(server.Close)
+		service, st, _ := newPullService(t, server, false)
+
+		participant, err := st.EnsureParticipant("ann@example.com", "Ann Example", "example.com")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+		require.NoError(t, err)
+		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressEmail, OriginalValue: "ann-home@example.test",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"home"}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, service.PublishPerson(ctx, person.ID))
+
+		view, err := service.PublicationView(ctx, person.ID)
+		require.NoError(t, err)
+		assert.Empty(t, view.UnsavedCardDetails)
+		require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+		assert.Equal(t, 1, fixture.deletes)
+	})
 }
 
 func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {

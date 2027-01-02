@@ -47,7 +47,7 @@ type CardDAVOperations interface {
 	UnpublishPersonWithOptions(ctx context.Context, personID int64, options carddav.UnpublishOptions) error
 	ListConflictViews(ctx context.Context) ([]carddav.ConflictListItem, error)
 	GetConflictView(ctx context.Context, conflictID int64) (*carddav.ConflictDetail, error)
-	ResolveConflictAtRevision(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice, expectedRevision *int64) error
+	ResolveConflictWithOptions(ctx context.Context, conflictID int64, choice carddav.ResolutionChoice, options carddav.ResolveConflictOptions) error
 }
 
 type cardDAVCandidate interface {
@@ -799,6 +799,10 @@ type CardDAVPublicationResponse struct {
 	// UnsavedCardDetails lists non-empty details on the synced card that
 	// msgvault does not store in the person profile and would lose on unpublish.
 	UnsavedCardDetails []string `json:"unsaved_card_details,omitempty" nullable:"false"`
+	// UnsavedCardDetailsETag identifies the exact synced card version that
+	// UnsavedCardDetails came from; send it as expected_card_etag with
+	// discard_unsaved_details=true when confirming unpublish.
+	UnsavedCardDetailsETag string `json:"unsaved_card_details_etag,omitempty"`
 }
 type CardDAVAddressBookIdentityResponse struct {
 	ID   int64  `json:"id" minimum:"1"`
@@ -842,9 +846,12 @@ type CardDAVConflictDetailResponse struct {
 	Local              CardDAVContactSummaryResponse      `json:"local"`
 	Remote             CardDAVContactSummaryResponse      `json:"remote"`
 	AllowedResolutions []carddav.ResolutionChoice         `json:"allowed_resolutions" enum:"keep_local,keep_remote"`
-	CreatedAt          time.Time                          `json:"created_at"`
-	UpdatedAt          time.Time                          `json:"updated_at"`
-	ResolvedAt         *time.Time                         `json:"resolved_at,omitempty"`
+	// UnsavedCardDetails lists non-empty details on the remote card that
+	// msgvault does not preserve and would lose if resolved with keep_local.
+	UnsavedCardDetails []string   `json:"unsaved_card_details,omitempty" nullable:"false"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	ResolvedAt         *time.Time `json:"resolved_at,omitempty"`
 }
 type CardDAVConflictResolutionResponse struct {
 	ID         int64                        `json:"id" minimum:"1"`
@@ -859,6 +866,9 @@ type CardDAVResolveRequest struct {
 	// ExpectedReviewRevision refuses with carddav_conflict_stale unless the
 	// conflict still has the contents the caller read.
 	ExpectedReviewRevision *int64 `json:"expected_review_revision,omitempty" nullable:"false" minimum:"0"`
+	// DiscardUnsavedDetails confirms deleting unsaved remote card details when
+	// resolving with keep_local (also requires expected_review_revision).
+	DiscardUnsavedDetails bool `json:"discard_unsaved_details,omitzero"`
 }
 type CardDAVSyncRequest struct {
 	Connection string `json:"connection,omitempty"`
@@ -1286,7 +1296,10 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 				Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
 				Schema:      &huma.Schema{Type: huma.TypeInteger, Format: apiwire.FormatInt64, Minimum: &minimum}},
 			apiwire.QueryBooleanParam("discard_unsaved_details",
-				"Confirm deleting synced card details that msgvault does not store in the person profile (required when unsaved_card_details is non-empty)."),
+				"Confirm deleting synced card details that msgvault does not store in the person profile (required with expected_card_etag when unsaved_card_details is non-empty)."),
+			&huma.Param{Name: "expected_card_etag", In: apiwire.QueryParamLocation,
+				Description: "Exact card version token from unsaved_card_details_etag (required with discard_unsaved_details=true when unsaved_card_details is non-empty).",
+				Schema:      &huma.Schema{Type: huma.TypeString, MinLength: new(1)}},
 		)
 	}
 	op.Responses = apiwire.JSONResponsesFor[Resp](api)
@@ -1457,10 +1470,10 @@ func (s *Server) writeCardDAVOperationError(
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
 		apiwire.WriteError(w, http.StatusConflict, "carddav_inference_review_required", "Inferred profile changes need review; preview the publication and approve it with the returned token")
 	case errors.Is(err, carddav.ErrCardDAVUnsavedCardDetails):
-		detailMsg := "Unpublishing deletes card details that msgvault does not keep in this profile. Export or copy them from your address book first, or retry with discard_unsaved_details=true."
+		detailMsg := "This action deletes card details that msgvault does not keep in this profile. Export or copy them from your address book first, or retry with discard_unsaved_details=true and the current card version."
 		if unsaved, ok := errors.AsType[*carddav.UnsavedCardDetailsError](err); ok && len(unsaved.Details) > 0 {
 			detailMsg = fmt.Sprintf(
-				"Unpublishing deletes card details that msgvault does not keep in this profile: %s. Export or copy them from your address book first, or retry with discard_unsaved_details=true.",
+				"Unpublishing deletes card details that msgvault does not keep in this profile: %s. Export or copy them from your address book first, or read unsaved_card_details_etag and retry with discard_unsaved_details=true and expected_card_etag.",
 				strings.Join(unsaved.Details, ", "),
 			)
 		}
@@ -1698,6 +1711,7 @@ func publicationResponse(view *carddav.PublicationView) CardDAVPublicationRespon
 		PendingOperation: view.PendingOperation, ConflictID: view.ConflictID,
 		InferenceReviewRequired: view.InferenceReviewRequired,
 		UnsavedCardDetails:      view.UnsavedCardDetails,
+		UnsavedCardDetailsETag:  view.UnsavedCardDetailsETag,
 	}
 	if view.AddressBook != nil {
 		book := addressBookIdentityResponse(*view.AddressBook)
@@ -1757,6 +1771,15 @@ func (s *Server) handleCardDAVUnpublish(w http.ResponseWriter, r *http.Request) 
 		}
 		expected = value
 	}
+	var expectedCardETag string
+	if query := r.URL.Query(); query.Has("expected_card_etag") {
+		value := strings.TrimSpace(query.Get("expected_card_etag"))
+		if value == "" {
+			apiwire.WriteError(w, http.StatusBadRequest, "bad_request", "expected_card_etag must not be empty")
+			return
+		}
+		expectedCardETag = value
+	}
 	discardUnsaved, _, err := apiwire.QueryBool(r, "discard_unsaved_details")
 	if err != nil {
 		apiwire.RejectBadParam(w, err)
@@ -1766,6 +1789,7 @@ func (s *Server) handleCardDAVUnpublish(w http.ResponseWriter, r *http.Request) 
 		return svc.UnpublishPersonWithOptions(r.Context(), id, carddav.UnpublishOptions{
 			ExpectedAddressBookID: expected,
 			DiscardUnsavedDetails: discardUnsaved,
+			ExpectedCardETag:      expectedCardETag,
 		})
 	})
 }
@@ -1821,8 +1845,8 @@ func conflictDetailResponse(c carddav.ConflictDetail) CardDAVConflictDetailRespo
 		ID: c.ID, AddressBook: addressBookIdentityResponse(c.AddressBook), ReviewRevision: c.ReviewRevision, Status: c.Status,
 		Resolution: c.Resolution, Base: contactSummaryResponse(c.Base),
 		Local: contactSummaryResponse(c.Local), Remote: contactSummaryResponse(c.Remote),
-		AllowedResolutions: c.AllowedResolutions, CreatedAt: c.CreatedAt,
-		UpdatedAt: c.UpdatedAt, ResolvedAt: c.ResolvedAt,
+		AllowedResolutions: c.AllowedResolutions, UnsavedCardDetails: c.UnsavedCardDetails,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, ResolvedAt: c.ResolvedAt,
 	}
 }
 func (s *Server) handleCardDAVConflicts(w http.ResponseWriter, r *http.Request) {
@@ -1877,7 +1901,21 @@ func (s *Server) handleCardDAVResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
-	if err = svc.ResolveConflictAtRevision(r.Context(), id, req.Choice, req.ExpectedReviewRevision); err != nil {
+	if err = svc.ResolveConflictWithOptions(r.Context(), id, req.Choice, carddav.ResolveConflictOptions{
+		ExpectedReviewRevision: req.ExpectedReviewRevision,
+		DiscardUnsavedDetails:  req.DiscardUnsavedDetails,
+	}); err != nil {
+		if errors.Is(err, carddav.ErrCardDAVUnsavedCardDetails) {
+			detailMsg := "Keeping the local version deletes card details that msgvault does not keep in this profile. Export or copy them from your address book first, or retry with expected_review_revision and discard_unsaved_details=true."
+			if unsaved, ok := errors.AsType[*carddav.UnsavedCardDetailsError](err); ok && len(unsaved.Details) > 0 {
+				detailMsg = fmt.Sprintf(
+					"Keeping the local version deletes card details that msgvault does not keep in this profile: %s. Export or copy them from your address book first, or retry with expected_review_revision and discard_unsaved_details=true.",
+					strings.Join(unsaved.Details, ", "),
+				)
+			}
+			apiwire.WriteError(w, http.StatusConflict, "carddav_unsaved_card_details", detailMsg)
+			return
+		}
 		s.writeCardDAVOperationError(w, err, "CardDAV conflict resolution failed")
 		return
 	}

@@ -56,6 +56,7 @@ type ConflictDetail struct {
 	Local              ContactSummary
 	Remote             ContactSummary
 	AllowedResolutions []ResolutionChoice
+	UnsavedCardDetails []string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	ResolvedAt         *time.Time

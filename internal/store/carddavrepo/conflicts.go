@@ -28,6 +28,7 @@ type ConflictDetailSource struct {
 	ID              int64
 	AddressBookID   int64
 	AddressBookName string
+	PersonID        *int64
 	MappingRevision int64
 	ReviewRevision  int64
 	LocalBody       []byte
@@ -129,8 +130,10 @@ func (r *Repository) GetConflictDetailSource(
 	var source ConflictDetailSource
 	var resolution sql.NullString
 	var resolvedAt sql.NullTime
+	var personID sql.NullInt64
 	var baseBody []byte
 	err := r.core.QueryRowContext(ctx, `SELECT c.id, c.address_book_id, b.display_name,
+		COALESCE(r.person_id, (SELECT person_id FROM carddav_resources WHERE address_book_id = c.address_book_id AND href = c.href)),
 		c.mapping_revision, c.review_revision, c.local_body, c.remote_body,
 		c.local_tombstone, c.remote_tombstone, c.status, c.resolution,
 		c.created_at, c.updated_at, c.resolved_at, r.remote_body
@@ -143,6 +146,7 @@ func (r *Repository) GetConflictDetailSource(
 			AND r.remote_etag = c.base_remote_etag
 		WHERE c.id = ?`, id).Scan(
 		&source.ID, &source.AddressBookID, &source.AddressBookName,
+		&personID,
 		&source.MappingRevision, &source.ReviewRevision, &source.LocalBody, &source.RemoteBody,
 		&source.LocalTombstone, &source.RemoteTombstone, &source.Status, &resolution,
 		&source.CreatedAt, &source.UpdatedAt, &resolvedAt, &baseBody)
@@ -151,6 +155,10 @@ func (r *Repository) GetConflictDetailSource(
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get CardDAV conflict detail source: %w", err)
+	}
+	if personID.Valid && personID.Int64 > 0 {
+		value := personID.Int64
+		source.PersonID = &value
 	}
 	source.Resolution = carddavrecord.ConflictResolution(resolution.String)
 	if resolvedAt.Valid {

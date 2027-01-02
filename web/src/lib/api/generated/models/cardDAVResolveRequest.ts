@@ -5,6 +5,7 @@ import type { CardDAVResolveRequestChoice } from "./cardDAVResolveRequestChoice"
 
 export interface CardDAVResolveRequest {
   choice: CardDAVResolveRequestChoice;
+  discard_unsaved_details?: boolean;
   /** @minimum 0 */
   expected_review_revision?: number;
 }

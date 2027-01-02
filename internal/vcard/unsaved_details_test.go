@@ -110,4 +110,74 @@ func TestUnsavedCardDetails(t *testing.T) {
 
 		assert.Equal(t, []string{"address"}, UnsavedCardDetails(envelope))
 	})
+
+	t.Run("ignores Apple X-ABUID bookkeeping and transport TYPE boilerplate", func(t *testing.T) {
+		raw := []byte("BEGIN:VCARD\r\n" +
+			"VERSION:3.0\r\n" +
+			"UID:urn:uuid:ann-apple\r\n" +
+			"X-ABUID:12345678-1234-1234-1234-1234567890AB:ABPerson\r\n" +
+			"FN:Ann Example\r\n" +
+			"EMAIL;TYPE=INTERNET;TYPE=pref:ann@example.test\r\n" +
+			"TEL;TYPE=VOICE;TYPE=pref:+15550100\r\n" +
+			"END:VCARD\r\n")
+		envelope, err := ParseResourceEnvelope(raw)
+		require.NoError(t, err)
+		for _, occ := range envelope.PropertyTree {
+			switch occ.Property.Name {
+			case "FN":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_names", RowID: 1, Field: "formatted", Kind: HandlingNative,
+				})
+			case "EMAIL":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 10, Field: "original_value", Kind: HandlingNative,
+				})
+			case "TEL":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 11, Field: "original_value", Kind: HandlingNative,
+				})
+			}
+		}
+
+		assert.Empty(t, UnsavedCardDetails(envelope))
+		assert.Empty(t, UnsavedRawCardDetails(raw))
+	})
+
+	t.Run("flags unsaved HOME and WORK labels on mapped EMAIL and TEL unless saved", func(t *testing.T) {
+		raw := []byte("BEGIN:VCARD\r\n" +
+			"VERSION:4.0\r\n" +
+			"UID:urn:uuid:ann-labels\r\n" +
+			"FN:Ann Example\r\n" +
+			"EMAIL;TYPE=HOME,INTERNET:ann@example.test\r\n" +
+			"TEL;TYPE=WORK;TYPE=VOICE:+15550100\r\n" +
+			"END:VCARD\r\n")
+		envelope, err := ParseResourceEnvelope(raw)
+		require.NoError(t, err)
+		for _, occ := range envelope.PropertyTree {
+			switch occ.Property.Name {
+			case "FN":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_names", RowID: 1, Field: "formatted", Kind: HandlingNative,
+				})
+			case "EMAIL":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 10, Field: "original_value", Kind: HandlingNative,
+				})
+			case "TEL":
+				envelope.NativeMappings = append(envelope.NativeMappings, NativeMapping{
+					Identity: occ.Identity, Table: "person_contact_points", RowID: 11, Field: "original_value", Kind: HandlingNative,
+				})
+			}
+		}
+
+		assert.Equal(t, []string{"email label", "phone label"}, UnsavedCardDetails(envelope))
+		assert.Equal(t, []string{"phone label"}, UnsavedCardDetailsWithSaved(envelope, map[int64][]string{
+			10: {"home"},
+		}))
+		assert.Empty(t, UnsavedCardDetailsWithSaved(envelope, map[int64][]string{
+			10: {"HOME"},
+			11: {"work"},
+		}))
+		assert.Equal(t, []string{"email label", "phone label"}, UnsavedRawCardDetails(raw))
+	})
 }

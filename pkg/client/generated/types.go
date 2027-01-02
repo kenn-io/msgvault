@@ -1812,9 +1812,10 @@ type CardDAVConflictDetailResponse struct {
 	ResolvedAt         *time.Time                                        `json:"resolved_at,omitempty"`
 
 	// ReviewRevision Advances when a sync replaces this conflict's contents; send it as expected_review_revision when resolving
-	ReviewRevision int64                               `json:"review_revision" validate:"gte=0"`
-	Status         CardDAVConflictDetailResponseStatus `json:"status" validate:"required"`
-	UpdatedAt      time.Time                           `json:"updated_at" validate:"required"`
+	ReviewRevision     int64                               `json:"review_revision" validate:"gte=0"`
+	Status             CardDAVConflictDetailResponseStatus `json:"status" validate:"required"`
+	UnsavedCardDetails []string                            `json:"unsaved_card_details,omitempty"`
+	UpdatedAt          time.Time                           `json:"updated_at" validate:"required"`
 }
 
 func (c CardDAVConflictDetailResponse) Validate() error {
@@ -2245,6 +2246,7 @@ type CardDAVPublicationResponse struct {
 	PersonID                int64                                       `json:"person_id" validate:"gte=1"`
 	State                   CardDAVPublicationResponseState             `json:"state" validate:"required"`
 	UnsavedCardDetails      []string                                    `json:"unsaved_card_details,omitempty"`
+	UnsavedCardDetailsEtag  *string                                     `json:"unsaved_card_details_etag,omitzero"`
 }
 
 func (c CardDAVPublicationResponse) Validate() error {
@@ -2284,6 +2286,7 @@ func (c CardDAVPublicationResponse) Validate() error {
 
 type CardDAVResolveRequest struct {
 	Choice                 CardDAVResolveRequestChoice `json:"choice" validate:"required"`
+	DiscardUnsavedDetails  *bool                       `json:"discard_unsaved_details,omitempty"`
 	ExpectedReviewRevision *int64                      `json:"expected_review_revision,omitempty" validate:"omitempty,gte=0"`
 }
 

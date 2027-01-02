@@ -22,6 +22,8 @@ var unsavedDetailPriority = map[string]int{
 	"chat handle":     13,
 	"categories":      14,
 	"related contact": 15,
+	"email label":     16,
+	"phone label":     17,
 	"custom label":    98,
 	"custom field":    99,
 }
@@ -30,23 +32,109 @@ var unsavedDetailPriority = map[string]int{
 // synced vCard envelope that are not mapped to msgvault person profile records
 // and would be lost if the card is deleted on unpublish.
 func UnsavedCardDetails(envelope ResourceEnvelope) []string {
-	residue := ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
-	if len(residue) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(residue))
-	details := make([]string, 0, len(residue))
-	for _, occurrence := range residue {
-		label, ok := unsavedCardDetail(occurrence.Property)
-		if !ok {
-			continue
+	return UnsavedCardDetailsWithSaved(envelope, nil)
+}
+
+// UnsavedCardDetailsWithSaved is like UnsavedCardDetails, using saved contact
+// point TYPE tokens (keyed by person_contact_points row ID) so labels already
+// stored in the person profile are not reported as unsaved.
+func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, savedContactPointTypes map[int64][]string) []string {
+	seen := make(map[string]struct{})
+	var details []string
+	add := func(label string) {
+		if label == "" {
+			return
 		}
 		if _, dup := seen[label]; dup {
-			continue
+			return
 		}
 		seen[label] = struct{}{}
 		details = append(details, label)
 	}
+
+	residue := ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
+	for _, occurrence := range residue {
+		if label, ok := unsavedCardDetail(occurrence.Property); ok {
+			add(label)
+		}
+	}
+
+	mappedRowByIdentity := make(map[string]int64, len(envelope.NativeMappings))
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.Table == "person_contact_points" {
+			mappedRowByIdentity[mapping.Identity.Key()] = mapping.RowID
+		}
+	}
+	for _, occurrence := range envelope.PropertyTree {
+		name := strings.ToUpper(strings.TrimSpace(occurrence.Property.Name))
+		if name != "EMAIL" && name != "TEL" {
+			continue
+		}
+		rowID, mapped := mappedRowByIdentity[occurrence.Identity.Key()]
+		if !mapped {
+			continue
+		}
+		if hasUnsavedTypeLabel(occurrence.Property, savedContactPointTypes[rowID]) {
+			add(contactLabelName(name))
+		}
+	}
+
+	return sortUnsavedCardDetails(details)
+}
+
+// UnsavedRawCardDetails returns plain-language names of details on a raw vCard
+// body (without NativeMappings) that msgvault's core person fields (FN and
+// EMAIL/TEL values) do not keep.
+func UnsavedRawCardDetails(body []byte) []string {
+	return UnsavedRawCardDetailsWithSaved(body, nil)
+}
+
+// UnsavedRawCardDetailsWithSaved is like UnsavedRawCardDetails, consulting
+// saved TYPE tokens keyed by "EMAIL\x00<lowercased-value>" or
+// "TEL\x00<lowercased-value>".
+func UnsavedRawCardDetailsWithSaved(body []byte, savedLabelsByValue map[string][]string) []string {
+	if len(body) == 0 {
+		return nil
+	}
+	envelope, err := ParseResourceEnvelope(body)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var details []string
+	add := func(label string) {
+		if label == "" {
+			return
+		}
+		if _, dup := seen[label]; dup {
+			return
+		}
+		seen[label] = struct{}{}
+		details = append(details, label)
+	}
+	for _, occurrence := range envelope.PropertyTree {
+		name := strings.ToUpper(strings.TrimSpace(occurrence.Property.Name))
+		switch name {
+		case "FN":
+			continue
+		case "EMAIL", "TEL":
+			if !hasUnsavedPropertyContent(name, occurrence.Property) {
+				continue
+			}
+			key := rawContactLabelKey(envelope.RenderMetadata.StoredVersion, name, occurrence.Property)
+			if hasUnsavedTypeLabel(occurrence.Property, savedLabelsByValue[key]) {
+				add(contactLabelName(name))
+			}
+		default:
+			if label, ok := unsavedCardDetail(occurrence.Property); ok {
+				add(label)
+			}
+		}
+	}
+	return sortUnsavedCardDetails(details)
+}
+
+func sortUnsavedCardDetails(details []string) []string {
 	if len(details) == 0 {
 		return nil
 	}
@@ -67,9 +155,72 @@ func UnsavedCardDetails(envelope ResourceEnvelope) []string {
 	return details
 }
 
+func rawContactLabelKey(version Version, name string, property Property) string {
+	decoded, err := DecodeLegacyRawValue(property)
+	if err == nil {
+		property.RawValue = decoded
+	}
+	value, uri, err := ContactPointValue(version, property)
+	if err != nil {
+		value = property.RawValue
+	} else if uri != "" {
+		value = strings.TrimPrefix(uri, "tel:")
+	}
+	return name + "\x00" + strings.ToLower(strings.TrimSpace(value))
+}
+
+func contactLabelName(name string) string {
+	if name == "TEL" {
+		return "phone label"
+	}
+	return "email label"
+}
+
+func unsavedTypeLabels(property Property) []string {
+	var tokens []string
+	for _, param := range property.ParametersNamed("TYPE") {
+		for _, value := range param.Values {
+			raw := cmp.Or(value.Decoded, value.Raw)
+			for part := range strings.SplitSeq(raw, ",") {
+				token := strings.ToLower(strings.TrimSpace(part))
+				if token == "" || token == "internet" || token == "voice" || token == "pref" {
+					continue
+				}
+				if !slices.Contains(tokens, token) {
+					tokens = append(tokens, token)
+				}
+			}
+		}
+	}
+	return tokens
+}
+
+func hasUnsavedTypeLabel(property Property, saved []string) bool {
+	tokens := unsavedTypeLabels(property)
+	if len(tokens) == 0 {
+		return false
+	}
+	if len(saved) == 0 {
+		return true
+	}
+	savedSet := make(map[string]struct{}, len(saved))
+	for _, token := range saved {
+		normalized := strings.ToLower(strings.TrimSpace(token))
+		if normalized != "" {
+			savedSet[normalized] = struct{}{}
+		}
+	}
+	for _, token := range tokens {
+		if _, ok := savedSet[token]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
 func unsavedCardDetail(property Property) (string, bool) {
 	name := strings.ToUpper(strings.TrimSpace(property.Name))
-	if name == "" || IsCardDAVServerOwned(name) || isRuntimeProperty(name) || name == "CLIENTPIDMAP" {
+	if name == "" || IsCardDAVServerOwned(name) || isRuntimeProperty(name) || name == "CLIENTPIDMAP" || name == "X-ABUID" {
 		return "", false
 	}
 	if name == "KIND" {
