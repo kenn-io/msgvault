@@ -34,6 +34,7 @@ type VisibleHTMLResult struct {
 	Text      string
 	Omitted   bool
 	Unchecked bool
+	Failed    bool
 }
 
 // ExtractHTMLVisibleText converts rawHTML to plain text (keeping visible links)
@@ -46,18 +47,18 @@ func ExtractHTMLVisibleText(rawHTML string) VisibleHTMLResult {
 	}
 	doc, err := html.Parse(strings.NewReader(cleaned))
 	if err != nil {
-		return VisibleHTMLResult{Unchecked: true}
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
 	}
 	styles := &inlineStyles{parsed: map[string][]inlineDeclaration{}}
 	var report hiddenHTMLRemoveReport
 	findHiddenHTMLText(doc, htmlTextState{}, styles, true, &report)
 	var visible strings.Builder
 	if err := html.Render(&visible, doc); err != nil {
-		return VisibleHTMLResult{Unchecked: true}
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
 	}
 	text, err := htmltext.Convert(visible.String(), htmltext.Options{KeepLinks: true})
 	if err != nil {
-		return VisibleHTMLResult{Unchecked: true}
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
 	}
 	return VisibleHTMLResult{
 		Text:      text,

@@ -500,6 +500,9 @@ func TestRichDraftDeleteParentItem(t *testing.T) {
 func TestDraftHTMLLineBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, markup, plain, edited, want string }{
 		{"nested block", "<div>A<div>B</div>C</div>", "A\nB\nC", "A\nC", "<div>A<br>C</div>"},
+		{"nested block between surviving links", `<div><a href="https://example.test/a">A</a><div>B</div><a href="https://example.test/c">C</a></div>`, "A\nB\nC", "A\nC", `<div><a href="https://example.test/a">A</a><br><a href="https://example.test/c">C</a></div>`},
+		{"nested block before surviving link", `<div>A<div>B</div><a href="https://example.test/c">C</a></div>`, "A\nB\nC", "A\nC", `<div>A<br><a href="https://example.test/c">C</a></div>`},
+		{"nested block after pre-existing empty link", `<div><a href="https://example.test/empty"></a><div>B</div>C</div>`, "B\nC", "C", `<div><a href="https://example.test/empty"></a>C</div>`},
 		{"last line", "A<br>B<br>C", "A\nB\nC", "A\nB", "A<br>B"},
 		{"numeric items", "<p>Hello</p><ol><li>1</li><li>2</li></ol>", "Hello\n1. 1\n2. 2", "Hi\n1. 1\n2. 2", "<p>Hi</p><ol><li>1</li><li>2</li></ol>"},
 		{"implicit item ends", "<ul><li>A<li>B<li>C</ul>", "- A\n- B\n- C", "- A\n- C", "<ul><li>A<li>C</ul>"},
@@ -678,6 +681,13 @@ func TestRichDraftDeleteLineRemovesLinkInEveryLayout(t *testing.T) {
 			plain:  "Open draft now.",
 			edit:   "Open now.",
 			want:   `<p>Open now.</p>`,
+		},
+		{
+			name:   "replacing linked text with space removes anchor and keeps word separation",
+			markup: `<p>A<a href="` + reviewURL + `">foo</a>B</p>`,
+			plain:  "AfooB",
+			edit:   "A B",
+			want:   `<p>A B</p>`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

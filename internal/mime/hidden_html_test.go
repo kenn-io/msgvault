@@ -267,6 +267,7 @@ func TestExtractHTMLVisibleText(t *testing.T) {
 			wantText      string
 			wantOmitted   bool
 			wantUnchecked bool
+			wantFailed    bool
 		}{
 			{
 				name:     "visible text and link without hidden content",
@@ -307,6 +308,7 @@ func TestExtractHTMLVisibleText(t *testing.T) {
 				html:          `<p>Meet at South Hall.</p>` + strings.Repeat("<div>", 513),
 				wantText:      "",
 				wantUnchecked: true,
+				wantFailed:    true,
 			},
 			{
 				name:          "oversized inline style on root marks unchecked",
@@ -328,6 +330,7 @@ func TestExtractHTMLVisibleText(t *testing.T) {
 				assert.Equal(t, tc.wantText, got.Text)
 				assert.Equal(t, tc.wantOmitted, got.Omitted)
 				assert.Equal(t, tc.wantUnchecked, got.Unchecked)
+				assert.Equal(t, tc.wantFailed, got.Failed)
 			})
 		}
 	})

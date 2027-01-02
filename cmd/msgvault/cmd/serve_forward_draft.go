@@ -231,18 +231,18 @@ func forwardQuotedText(parent *msgmime.Message) (string, []draftlint.Warning) {
 		return parent.BodyText, nil
 	}
 	visible := msgmime.ExtractHTMLVisibleText(parent.BodyHTML)
+	if visible.Failed {
+		return msgmime.HTMLBodyText(parent.BodyHTML), []draftlint.Warning{{
+			Code:     draftlint.CodeHiddenHTMLUnchecked,
+			Severity: "warn",
+			Message:  "Could not check the HTML-only message for hidden text; review the forwarded quote for content that was hidden in the original.",
+		}}
+	}
 	if visible.Unchecked {
-		if visible.Text == "" {
-			return msgmime.HTMLBodyText(parent.BodyHTML), []draftlint.Warning{{
-				Code:     draftlint.CodeHiddenHTMLUnchecked,
-				Severity: "warn",
-				Message:  "Could not check the HTML-only message for hidden text; review the forwarded quote for content that was hidden in the original.",
-			}}
-		}
 		return visible.Text, []draftlint.Warning{{
 			Code:     draftlint.CodeHiddenHTMLUnchecked,
 			Severity: "warn",
-			Message:  "Some inline styles in the HTML-only message could not be checked for hidden text and were omitted; review the forwarded quote.",
+			Message:  "Some inline styles in the HTML-only message could not be checked, so potentially visible text and links may have been omitted; compare the forwarded quote with the original before sending.",
 		}}
 	}
 	if visible.Omitted {

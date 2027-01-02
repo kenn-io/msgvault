@@ -736,7 +736,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			continue
 		}
 		markAt := result.Len()
-		var spanOut strings.Builder
+		var spanOut, decodedOut strings.Builder
 		pos := 0
 		for _, e := range span.edits {
 			// Translate offsets through wrapping and decoded nonbreaking spaces.
@@ -747,6 +747,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			start += sort.SearchInts(span.nonBreakingSpaces, start)
 			end += sort.SearchInts(span.nonBreakingSpaces, end)
 			spanOut.WriteString(html.EscapeString(span.value[pos:start]))
+			decodedOut.WriteString(span.value[pos:start])
 			var before, after byte
 			if start > 0 {
 				before = span.value[start-1]
@@ -755,11 +756,13 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				after = span.value[end]
 			}
 			spanOut.WriteString(draftHTMLText(e.New, before, after))
+			decodedOut.WriteString(e.New)
 			pos = end
 		}
 		spanOut.WriteString(html.EscapeString(span.value[pos:]))
+		decodedOut.WriteString(span.value[pos:])
 		written := spanOut.String()
-		if (deletingLines || span.inLink) && strings.TrimSpace(span.value) != "" && strings.TrimSpace(written) == "" {
+		if (deletingLines || span.inLink) && strings.TrimSpace(span.value) != "" && strings.TrimSpace(decodedOut.String()) == "" {
 			marks[markAt] = deletingLines && draftDeletesBlankAfter(plain, span.end, edits)
 		}
 		result.WriteString(written)
@@ -810,6 +813,7 @@ type draftBlock struct {
 	inline, split                             bool // split: a block was removed after inline content
 	unsafe                                    bool // misnested or unsupported markup inside an <a>
 	innerTags                                 []string
+	whitespace                                string
 	step, next                                int // an ordered list's direction and next item number
 	sublists                                  []byte
 }
@@ -904,7 +908,7 @@ func countDraftItems(rest string) int {
 // A list item that lost its text but holds a sub-list leaves only the sub-list,
 // so no empty bullet remains. An emptied <a> whose inner markup cannot be
 // removed cleanly refuses the edit instead of leaving a hidden href behind.
-func (s *draftBlocks) close(endTag string) {
+func (s *draftBlocks) close(endTag, rest string) {
 	child := s.stack[len(s.stack)-1]
 	s.stack = s.stack[:len(s.stack)-1]
 	parent := &s.stack[len(s.stack)-1]
@@ -920,11 +924,30 @@ func (s *draftBlocks) close(endTag string) {
 				return
 			}
 			s.out = s.out[:child.output]
+			if !s.removeBlocks && child.whitespace != "" {
+				var before, after byte
+				if child.output > 0 && s.out[child.output-1] != '>' {
+					before = s.out[child.output-1]
+				}
+				if len(rest) > 0 && rest[0] != '<' {
+					after = rest[0]
+				}
+				ws := strings.ReplaceAll(child.whitespace, "\u00a0", " ")
+				s.out = append(s.out, draftHTMLText(ws, before, after)...)
+			}
 			return
 		}
 		// Keep pre-existing empty links as well as links that still hold content,
-		// and prevent an enclosing block deletion from swallowing them.
-		parent.content = true
+		// and prevent an enclosing block deletion from swallowing them. Only
+		// links with visible content participate in inline line-separation tracking.
+		if child.content {
+			if parent.split {
+				s.out = slices.Insert(s.out, child.output, '<', 'b', 'r', '>')
+			}
+			parent.content, parent.inline, parent.split, parent.afterDeletion = true, true, false, false
+		} else {
+			parent.content = true
+		}
 		s.out = append(s.out, endTag...)
 		return
 	}
@@ -984,7 +1007,7 @@ func (s *draftBlocks) tag(tok *xhtml.Tokenizer, kind xhtml.TokenType, raw, rest 
 	nextItem := kind == xhtml.StartTagToken && tag == "li"
 	listEnd := kind == xhtml.EndTagToken && (tag == "ul" || tag == "ol")
 	if s.stack[len(s.stack)-1].tag == "li" && (nextItem || listEnd) {
-		s.close("")
+		s.close("", rest)
 	}
 	top := &s.stack[len(s.stack)-1]
 	if tag == "a" {
@@ -998,7 +1021,7 @@ func (s *draftBlocks) tag(tok *xhtml.Tokenizer, kind xhtml.TokenType, raw, rest 
 		}
 		if kind == xhtml.EndTagToken {
 			if top.tag == "a" {
-				s.close(raw)
+				s.close(raw, rest)
 				return true
 			}
 			if existing := s.openLinkFrame(); existing != nil {
@@ -1014,7 +1037,7 @@ func (s *draftBlocks) tag(tok *xhtml.Tokenizer, kind xhtml.TokenType, raw, rest 
 			return true
 		}
 		if kind == xhtml.EndTagToken && top.tag == tag {
-			s.close(raw)
+			s.close(raw, rest)
 			return true
 		}
 		if kind == xhtml.EndTagToken && top.tag == "a" {
@@ -1086,8 +1109,11 @@ func cleanDeletedBlocks(raw string, marks map[int]bool, removeBlocks bool) (stri
 		at += len(tok.Raw())
 		switch kind {
 		case xhtml.TextToken:
-			if strings.TrimSpace(string(tok.Text())) != "" {
+			text := string(tok.Text())
+			if strings.TrimSpace(text) != "" {
 				s.content()
+			} else if top := &s.stack[len(s.stack)-1]; top.tag == "a" && text != "" {
+				top.whitespace += text
 			}
 		case xhtml.StartTagToken, xhtml.EndTagToken, xhtml.SelfClosingTagToken:
 			if s.tag(tok, kind, raw[start:at], raw[at:]) {
