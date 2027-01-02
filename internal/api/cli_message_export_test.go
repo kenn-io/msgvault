@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -137,4 +138,33 @@ func TestRemoteMessageExportsAreLimited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		assert.Equal(t, http.StatusTooManyRequests, status(t, "reader-key"))
 	})
+}
+
+func TestMessageExportUnknownAndEmptyPerson(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	home := t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}},
+		Store:  st,
+		Logger: testLogger(),
+	})
+
+	// Unknown person ID returns 404 person_not_found rather than 500.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z&person_id=999999", nil)
+	rec := httptest.NewRecorder()
+	srv.handleCLIMessageExport(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"person_not_found"`)
+
+	// Existing person with no bound participants returns 200 with an empty stream.
+	var personID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid) VALUES (?) RETURNING id`), "empty-export-person").Scan(&personID))
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		fmt.Sprintf("/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z&person_id=%d", personID), nil)
+	rec = httptest.NewRecorder()
+	srv.handleCLIMessageExport(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"complete"`)
+	assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"person_id":%d`, personID))
 }

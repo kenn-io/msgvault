@@ -7,4 +7,8 @@ export type GetCLIMessageParams = {
    * Message numeric ID or source message ID
    */
   id: string;
+  /**
+   * Include sender authentication and sender class metadata (default true)
+   */
+  include_sender_class?: boolean;
 };

@@ -144,6 +144,13 @@ type sigMessage struct {
 	RemoteDeleted    int64          `json:"remote_deleted,omitzero"`
 	ScheduledDate    int64          `json:"scheduled_date,omitzero"`
 	SharedContacts   string         `json:"shared_contacts,omitzero"` // Signal's own JSON, unparsed
+	Poll             *sigPoll       `json:"poll,omitzero"`
+}
+
+// sigPoll holds the question and options of a Signal poll message.
+type sigPoll struct {
+	Question string   `json:"question,omitzero"`
+	Options  []string `json:"options,omitzero"`
 }
 
 // sigAttachment is one attachment row.

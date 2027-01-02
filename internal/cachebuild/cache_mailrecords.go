@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -81,8 +82,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 	fullReason := refresh.Reason
 	var changed, reread []int64
 	if refresh.KeepThrough > 0 {
-		pattern := filepath.Join(analyticsDir, tableMessageRecords, "*.parquet")
-		files, globErr := filepath.Glob(pattern)
+		files, globErr := duckdbutil.ListParquetFiles(filepath.Join(analyticsDir, tableMessageRecords), false)
 		if globErr != nil {
 			return false, fmt.Errorf("list committed message records: %w", globErr)
 		}
@@ -155,8 +155,8 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 						return false, fmt.Errorf("read changed message records: %w", err)
 					}
 				}
-				keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s') WHERE message_id <= %d",
-					quoteCacheSQL(filepath.ToSlash(pattern)), refresh.KeepThrough)
+				keep := fmt.Sprintf("INSERT INTO tmp_message_records SELECT * FROM read_parquet('%s', hive_partitioning=false) WHERE message_id <= %d",
+					quoteCacheSQL(duckdbutil.ParquetGlob(analyticsDir, tableMessageRecords, "*.parquet")), refresh.KeepThrough)
 				if len(changed) > 0 {
 					if err := stageChangedMailRecordIDs(ctx, db, changed); err != nil {
 						return false, err
@@ -306,8 +306,7 @@ func changedMailFactIDs(
 		return nil, nil
 	}
 
-	messagesGlob := filepath.Join(analyticsDir, TableMessages, "*", "*.parquet")
-	files, err := filepath.Glob(messagesGlob)
+	files, err := duckdbutil.ListParquetFiles(filepath.Join(analyticsDir, TableMessages), true)
 	if err != nil {
 		return nil, fmt.Errorf("list committed messages for mail records check: %w", err)
 	}
@@ -352,7 +351,7 @@ func changedMailFactIDs(
 		}
 	}
 
-	parquetPattern := quoteCacheSQL(filepath.ToSlash(filepath.Join(analyticsDir, TableMessages, "**", "*.parquet")))
+	parquetPattern := quoteCacheSQL(duckdbutil.ParquetGlob(analyticsDir, TableMessages, "**", "*.parquet"))
 	diffRows, err := db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT s.id
 		FROM tmp_mail_fact_checks s
@@ -391,8 +390,7 @@ func changedMailFactIDs(
 // title differs from the committed cache. Titles feed the credential check,
 // and comparing them catches renames whatever their timestamps say.
 func retitledConversations(ctx context.Context, snapshot *cacheSourceSnapshot, analyticsDir string) (string, error) {
-	pattern := filepath.Join(analyticsDir, TableConversations, "*.parquet")
-	files, err := filepath.Glob(pattern)
+	files, err := duckdbutil.ListParquetFiles(filepath.Join(analyticsDir, TableConversations), false)
 	if err != nil {
 		return "", fmt.Errorf("list committed conversations: %w", err)
 	}
@@ -402,7 +400,7 @@ func retitledConversations(ctx context.Context, snapshot *cacheSourceSnapshot, a
 	var committedJSON, currentJSON string
 	if err := snapshot.DuckDB().QueryRowContext(ctx, `SELECT COALESCE(CAST(json_group_object(id, titles) AS VARCHAR), '{}')
 		FROM (SELECT CAST(id AS VARCHAR) AS id, list(DISTINCT title) AS titles
-			FROM read_parquet('`+quoteCacheSQL(filepath.ToSlash(pattern))+`') GROUP BY id)`).Scan(&committedJSON); err != nil {
+			FROM read_parquet('`+quoteCacheSQL(duckdbutil.ParquetGlob(analyticsDir, TableConversations, "*.parquet"))+`', hive_partitioning=false) GROUP BY id)`).Scan(&committedJSON); err != nil {
 		return "", fmt.Errorf("read committed conversation titles: %w", err)
 	}
 	if err := snapshot.QueryRowContext(ctx, `SELECT COALESCE(json_group_object(id, COALESCE(title, '')), '{}')

@@ -205,8 +205,9 @@ Fastmail alias inventory, person promotion, and typed attributes.
 
 New Gmail, IMAP, Microsoft 365, Teams, Slack, Beeper, Matrix, Inline, MBOX,
 EML, EMLX, WhatsApp, Signal, Google Voice, Telegram, LINE, Reddit, X DMs,
-Slackdump, Discord package, SMS Backup & Restore, Facebook Messenger, and
-iMazing sources confirm the source identifier automatically by default. When
+Slackdump, Discord package, SMS Backup & Restore, Facebook Messenger,
+Instagram, and iMazing sources confirm the source identifier automatically by
+default. When
 that is not correct, pass `--no-default-identity` on supported add or import
 commands. iMessage imports are exempt because iMessage contacts are not
 self-identifying.

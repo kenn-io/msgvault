@@ -57,6 +57,7 @@ func runDaemonSource(ctx context.Context, t *testing.T, a *storeAPIAdapter, args
 			out.WriteString(event.Data)
 		case cliStreamStderr:
 			errOut.WriteString(event.Data)
+		case "exit_code":
 		default:
 			assert.Fail(t, "unexpected event", event.Type)
 		}

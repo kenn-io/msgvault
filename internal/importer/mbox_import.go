@@ -203,6 +203,7 @@ func ImportMbox(
 	}
 
 	initialCheckpoint := cp
+	validated := false
 	startRun := func() error {
 		if syncID != 0 {
 			return nil
@@ -213,6 +214,10 @@ func ImportMbox(
 			return fmt.Errorf("start sync: %w", err)
 		}
 		st = st.ScopedToSync(src.ID, syncID)
+		// Record setup failures without superseding an unfinished import.
+		if !validated {
+			return nil
+		}
 		if err := saveMboxCheckpoint(ctx, st, syncID, cpFile, ident, &initialCheckpoint); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
@@ -229,11 +234,6 @@ func ImportMbox(
 		}
 		if err != nil {
 			log.Warn("failed to record sync end", "error", err)
-		}
-	}
-	if active != nil {
-		if err := startRun(); err != nil {
-			return nil, err
 		}
 	}
 	// Failures are named by their place in the file, so Sources can show
@@ -323,6 +323,12 @@ func ImportMbox(
 		return nil, fmt.Errorf("seek mbox: %w", err)
 	}
 
+	validated = true
+	if active != nil {
+		if err := startRun(); err != nil {
+			return nil, err
+		}
+	}
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
 	var lastCheckpointOffset int64
@@ -989,7 +995,7 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{},
+			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{}, false,
 		)
 	}
 }

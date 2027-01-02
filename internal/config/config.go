@@ -1524,6 +1524,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 			cfg.deferDaemonError(fmt.Errorf("invalid schedule %q for account %q: %w", acc.Schedule, acc.Email, err))
 		}
 	}
+	cfg.validateScheduledSourceCronExprs()
 	cfg.Analytics.ApplyDefaults()
 	if err := cfg.Analytics.Validate(); err != nil {
 		return nil, err
@@ -1834,27 +1835,32 @@ func (c *Config) applySynctechSMSDefaults() {
 	}
 }
 
+func isURLStyleDSN(trimmed string) bool {
+	if scheme, ok := sqliteutil.HasURLScheme(trimmed); ok && !strings.EqualFold(scheme, "file") {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "file:") || strings.HasPrefix(trimmed, ":memory:")
+}
+
 // DatabaseDSN returns the database connection string or file path.
 func (c *Config) DatabaseDSN() string {
-	if c.Data.DatabaseURL != "" {
+	if trimmed := strings.TrimSpace(c.Data.DatabaseURL); trimmed != "" {
+		if isURLStyleDSN(trimmed) {
+			return trimmed
+		}
 		return c.Data.DatabaseURL
 	}
-	return filepath.Join(c.Data.DataDir, "msgvault.db")
+	path := filepath.Join(c.Data.DataDir, "msgvault.db")
+	if strings.ContainsAny(path, "?#") {
+		return sqliteutil.FileURI(path)
+	}
+	return path
 }
 
 // DatabaseLabel returns the database location for output and logs. A server URL
-// loses its user name, password and options.
+// or libpq keyword DSN loses its password and options.
 func (c *Config) DatabaseLabel() string {
-	dsn := c.DatabaseDSN()
-	scheme, _, ok := strings.Cut(dsn, "://")
-	if !ok || strings.HasPrefix(dsn, "file:") {
-		return dsn
-	}
-	server, err := url.Parse(dsn)
-	if err != nil {
-		return scheme + "://<redacted>"
-	}
-	return (&url.URL{Scheme: server.Scheme, Host: server.Host, Path: server.Path}).String()
+	return sqliteutil.RedactDatabaseDSN(c.DatabaseDSN())
 }
 
 // DatabasePath returns the on-disk SQLite filesystem path for backup
@@ -1862,12 +1868,12 @@ func (c *Config) DatabaseLabel() string {
 // path and the SQLite "file:" URI form, decoding any percent-encoded
 // bytes (e.g. "file:/var/lib/my%20vault.db" -> "/var/lib/my vault.db")
 // and dropping the URI query string. Returns an error for non-file
-// DSNs (e.g. "postgres://..."), which the SQLite-only backup helpers
-// cannot operate on.
+// DSNs (e.g. "postgres://..." or "host=..."), which the SQLite-only backup
+// helpers cannot operate on.
 func (c *Config) DatabasePath() (string, error) {
 	dsn := c.DatabaseDSN()
-	if strings.Contains(dsn, "://") && !strings.HasPrefix(dsn, "file:") {
-		// postgres://, mysql://, etc. — non-file DSN; backup is
+	if sqliteutil.IsPostgresDSN(dsn) || sqliteutil.ValidateSQLiteDSN(dsn) != nil {
+		// postgres://, host=..., mysql://, etc. — non-file DSN; backup is
 		// SQLite-specific and the caller can't operate on these.
 		return "", fmt.Errorf(
 			"backup operations require a SQLite filesystem DSN; "+
@@ -1877,6 +1883,30 @@ func (c *Config) DatabasePath() (string, error) {
 	}
 	_, path, err := sqliteutil.ResolveDSN(dsn)
 	return path, err
+}
+
+func (c *Config) validateScheduledSourceCronExprs() {
+	check := func(kind, name, schedule string) {
+		if schedule == "" {
+			return
+		}
+		if err := cronexpr.Validate(schedule); err != nil {
+			if name != "" {
+				c.deferDaemonError(fmt.Errorf("invalid schedule %q for %s %q: %w", schedule, kind, name, err))
+			} else {
+				c.deferDaemonError(fmt.Errorf("invalid schedule %q for %s: %w", schedule, kind, err))
+			}
+		}
+	}
+	if c.Feeds.Enabled {
+		check("feeds", "", c.Feeds.Schedule)
+	}
+	if c.GitHub.Enabled {
+		check("github", "", c.GitHub.Schedule)
+	}
+	for _, src := range c.ScheduledWhatsAppAppleSources() {
+		check("whatsapp_apple", src.Name, src.Schedule)
+	}
 }
 
 // AttachmentsDir returns the path to the attachments directory.
@@ -3201,9 +3231,18 @@ func resolveRelative(path, base string) string {
 }
 
 // resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
-// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
+// with base. URL-style DSNs (including file: and :memory:) are trimmed;
+// PostgreSQL libpq keyword DSNs and rejected keyword DSNs are returned
+// unchanged without trimming or path resolution.
 func resolveDatabaseURL(dsn, base string) string {
-	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" {
+		return dsn
+	}
+	if isURLStyleDSN(trimmed) {
+		return trimmed
+	}
+	if sqliteutil.IsPostgresDSN(dsn) || sqliteutil.ValidateSQLiteDSN(dsn) != nil {
 		return dsn
 	}
 	return resolveRelative(expandPath(dsn), base)

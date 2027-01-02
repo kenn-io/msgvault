@@ -16,7 +16,7 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 90
+const SchemaVersion = 91
 
 // TextFoldVersion identifies the text folding behind the stored folded copies:
 // the metadata FTS indexes, the people directory, and filename suggestions.

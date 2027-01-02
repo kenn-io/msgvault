@@ -3,6 +3,7 @@ package signalexport
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -14,9 +15,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/signalandroid"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -1472,5 +1475,364 @@ func TestReaderBoundsAndValidation(t *testing.T) {
 		cancel()
 		_, err := openReader(ctx, fixture(t))
 		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+func TestImportSignalExportMentions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+
+	// Bob's 16-byte ACI: 02020202-0202-0202-0202-020202020202 -> base64 "AgICAgICAgICAgICAgICAg==".
+	const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+	const group = `{"recipient":{"id":"4","group":{"masterKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","snapshot":{"title":{"title":"Dinner"}}}}}`
+	const groupChat = `{"chat":{"id":"5","recipientId":"4"}}`
+	// Include an emoji (2 UTF-16 code units) before the second mention and a non-mention style range.
+	const msg = `{"chatItem":{"chatId":"5","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"\ufffc and 🍷 \ufffc can bring wine","bodyRanges":[{"start":0,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="},{"start":9,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="},{"start":11,"length":3,"style":"BOLD"}]}}}}`
+	writeLines(t, root, []string{header, account, self, alice, bob, group, groupChat, msg})
+
+	opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: t.TempDir()}
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+	// Only the BOLD formatting range is omitted; mention ranges are resolved into body text.
+	assert.EqualValues(1, s.Omitted["formatting"])
+
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("@Bob Wine and 🍷 @Example can bring wine", body)
+
+	_, hits, err := st.SearchMessagesContext(t.Context(), "Bob", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}
+
+func TestImportSignalExportPhoneTakeoverDoesNotMergeDistinctContacts(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+
+	// Bob exists from another source (SMS) with his own phone number.
+	const bobPhone = "+12025550199"
+	bobPID, err := st.EnsureParticipantByPhone(t.Context(), bobPhone, "Bob SMS", "sms")
+	require.NoError(err)
+	smsSource, err := st.GetOrCreateSourceContext(t.Context(), "sms", "+12025550100")
+	require.NoError(err)
+	smsConvID, err := st.EnsureConversationWithTypeContext(t.Context(), smsSource.ID, "sms:bob", "direct_chat", "Bob SMS")
+	require.NoError(err)
+	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        smsSource.ID,
+			ConversationID:  smsConvID,
+			SourceMessageID: "sms-bob-1",
+			MessageType:     "sms",
+			SenderID:        sql.NullInt64{Int64: bobPID, Valid: true},
+		},
+		BodyText: sql.NullString{String: "Bob SMS note", Valid: true},
+	})
+	require.NoError(err)
+
+	// Export 1: Ann has her own phone number (+12025550101) and ACI (0101...).
+	first := t.TempDir()
+	const chatAlice = `{"chat":{"id":"10","recipientId":"2"}}`
+	const msg1 = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Ann before move"}}}}`
+	writeLines(t, first, []string{header, account, self, alice, chatAlice, msg1})
+	opts := ImportOptions{Phone: "+12025550100", RootDir: first, AttachmentsDir: t.TempDir()}
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+
+	annPID, _, err := st.ParticipantByIdentifierContext(t.Context(), signalandroid.ACIIdentifierType, "01010101-0101-0101-0101-010101010101")
+	require.NoError(err)
+	require.NotZero(annPID)
+	require.NotEqual(bobPID, annPID)
+
+	// Export 2: Ann takes over Bob's old number (+12025550199).
+	second := t.TempDir()
+	const aliceMoved = `{"recipient":{"id":"2","contact":{"aci":"AQEBAQEBAQEBAQEBAQEBAQ==","e164":"12025550199","profileGivenName":"Example"}}}`
+	const msg2 = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000002000","incoming":{},"standardMessage":{"text":{"body":"Ann after move"}}}}`
+	writeLines(t, second, []string{header, account, self, aliceMoved, chatAlice, msg1, msg2})
+	opts.RootDir = second
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesAdded)
+
+	// Both contacts stay separate with their own names and messages.
+	var bobName, annName string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), bobPID).Scan(&bobName))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), annPID).Scan(&annName))
+	assert.Equal("Bob SMS", bobName)
+	assert.Equal("Example", annName)
+
+	var bobCount, annCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE sender_id = ?`), bobPID).Scan(&bobCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE sender_id = ?`), annPID).Scan(&annCount))
+	assert.Equal(1, bobCount)
+	assert.Equal(2, annCount)
+}
+
+func TestImportSignalExportPNIOwnerNotAbsorbedOrCombined(t *testing.T) {
+	for _, aliceKind := range []string{"email-backed", "phone-backed"} {
+		t.Run(aliceKind, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			attachDir := t.TempDir()
+
+			const aliceACI = "01010101-0101-0101-0101-010101010101"
+			const bobPhone = "+12025550199"
+			const bobPNIB64 = "CQkJCQkJCQkJCQkJCQkJCQ==" // 09090909-0909-0909-0909-090909090909
+
+			// Seed Alice with her own email or phone and ACI.
+			var alicePID int64
+			var err error
+			if aliceKind == "email-backed" {
+				alicePID, err = st.EnsureParticipantContext(t.Context(), "alice@example.com", "Alice Email", "")
+			} else {
+				alicePID, err = st.EnsureParticipantByPhone(t.Context(), "+12025550101", "Alice Phone", "sms")
+			}
+			require.NoError(err)
+			require.NoError(st.SetParticipantIdentifierContext(t.Context(), alicePID, signalandroid.ACIIdentifierType, aliceACI))
+
+			// Export 1: Bob has phone + PNI (no ACI) and his own direct chat.
+			first := t.TempDir()
+			const bobContact = `{"recipient":{"id":"3","contact":{"e164":"12025550199","pni":"` + bobPNIB64 + `","profileGivenName":"Bob"}}}`
+			const bobChat = `{"chat":{"id":"11","recipientId":"3"}}`
+			const bobMsg = `{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Bob earlier chat"}}}}`
+			writeLines(t, first, []string{header, account, self, bobContact, bobChat, bobMsg})
+			s, err := Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: first, AttachmentsDir: attachDir})
+			require.NoError(err)
+			require.EqualValues(1, s.MessagesAdded)
+
+			bobPID, err := st.ParticipantByPhoneContext(t.Context(), bobPhone)
+			require.NoError(err)
+			require.NotZero(bobPID)
+			require.NotEqual(alicePID, bobPID)
+
+			// Export 2: Alice's ACI appears with Bob's phone and PNI.
+			second := t.TempDir()
+			const aliceConflicted = `{"recipient":{"id":"2","contact":{"aci":"AQEBAQEBAQEBAQEBAQEBAQ==","e164":"12025550199","pni":"` + bobPNIB64 + `","profileGivenName":"Alice"}}}`
+			const aliceChat = `{"chat":{"id":"10","recipientId":"2"}}`
+			const aliceMsg = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000002000","incoming":{},"standardMessage":{"text":{"body":"Alice chat"}}}}`
+			writeLines(t, second, []string{header, account, self, aliceConflicted, aliceChat, aliceMsg})
+			s, err = Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: second, AttachmentsDir: attachDir})
+			require.NoError(err)
+			require.EqualValues(1, s.MessagesAdded)
+
+			// Both contacts and both direct chats must stay separate.
+			var pCount, convCount int
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participants WHERE id IN (?, ?)`), alicePID, bobPID).Scan(&pCount))
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM conversations`).Scan(&convCount))
+			assert.Equal(2, pCount)
+			assert.Equal(2, convCount)
+		})
+	}
+}
+
+func TestImportSignalExportLongTextMentionRepairAndIntegrity(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attachDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+	const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+	const chatAlice = `{"chat":{"id":"7","recipientId":"2"}}`
+	origBody := []byte("Long body mentioning \ufffc in full")
+	origSum := sha256.Sum256(origBody)
+	origHashB64 := base64.StdEncoding.EncodeToString(origSum[:])
+
+	// First import has missing long_text file and mentions Alice (AQEB...).
+	origItem := fmt.Sprintf(`{"chatItem":{"chatId":"7","authorId":"2","dateSent":"1700000000000","incoming":{},"standardMessage":{"text":{"body":"Preview \ufffc","bodyRanges":[{"start":21,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="}]},"longText":{"contentType":"text/plain","fileName":"long.txt","locatorInfo":{"plaintextHash":%q}}}}}`, origHashB64)
+	writeLines(t, root, []string{header, account, self, alice, bob, chatAlice, origItem})
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+	require.Equal(1, s.AttachmentsMissing)
+
+	// Replay supplies the original long_text file, but incoming mentionAci was mutated to Bob (AgIC...).
+	writeMedia(t, root, origBody)
+	mutatedItem := fmt.Sprintf(`{"chatItem":{"chatId":"7","authorId":"2","dateSent":"1700000000000","incoming":{},"standardMessage":{"text":{"body":"Preview \ufffc","bodyRanges":[{"start":21,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="}]},"longText":{"contentType":"text/plain","fileName":"long.txt","locatorInfo":{"plaintextHash":%q}}}}}`, origHashB64)
+	writeLines(t, root, []string{header, account, self, alice, bob, chatAlice, mutatedItem})
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesChanged)
+	assert.Equal(1, s.AttachmentsStored)
+
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+	assert.Equal("Long body mentioning @Example in full", body, "repair must use saved mention ranges, not mutated incoming ranges")
+
+	// Tampering with the stored body must be detected on an unchanged replay even when mentions exist.
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = 'Tampered text'`)
+	require.NoError(err)
+	writeLines(t, root, []string{header, account, self, alice, bob, chatAlice, origItem})
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.EqualValues(1, s.MessagesChanged)
+}
+
+func TestImportSignalExportLateRecipientAndPreFixPlaceholderRepair(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, attachDir := t.TempDir(), t.TempDir()
+	opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+	const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+	const group = `{"recipient":{"id":"4","group":{"masterKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","snapshot":{"title":{"title":"Dinner"}}}}}`
+	const groupChat = `{"chat":{"id":"5","recipientId":"4"}}`
+	const mentionMsg = `{"chatItem":{"chatId":"5","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Hello \ufffc","bodyRanges":[{"start":6,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="}]}}}}`
+
+	// Place Bob's recipient record after >250 messages (first batch boundary).
+	lines := []string{header, account, self, alice, group, groupChat, mentionMsg}
+	for i := range 260 {
+		lines = append(lines, fmt.Sprintf(`{"chatItem":{"chatId":"5","authorId":"2","dateSent":"%d","incoming":{},"standardMessage":{"text":{"body":"filler %d"}}}}`, 1700000002000+i*1000, i))
+	}
+	lines = append(lines, bob)
+	writeLines(t, root, lines)
+
+	s, err := Import(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(261, s.MessagesAdded)
+
+	var msgID int64
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT m.id, mb.body_text
+		FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE mb.body_text LIKE 'Hello%'`).Scan(&msgID, &body))
+	assert.Equal("Hello @Bob Wine", body)
+
+	// Simulate a pre-fix archived body with raw U+FFFC placeholder and replay.
+	require.NoError(st.RepairMessageBodyContext(t.Context(), msgID, sql.NullString{String: "Hello \ufffc", Valid: true}, sql.NullString{String: "Hello \ufffc", Valid: true}))
+	s, err = Import(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(s.MessagesChanged)
+
+	repaired, err := st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("Hello @Bob Wine", repaired)
+	_, hits, err := st.SearchMessagesContext(t.Context(), "Bob", 0, 10)
+	require.NoError(err)
+	assert.EqualValues(1, hits)
+}
+
+func TestImportSignalExportRecordedPhoneConflictPreservesOriginalPNIOwner(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	attachDir := t.TempDir()
+
+	const bobPNIB64 = "CQkJCQkJCQkJCQkJCQkJCQ==" // 09090909-0909-0909-0909-090909090909
+
+	// Seed Alice with her own phone and ACI.
+	alicePID, err := st.EnsureParticipantByPhone(t.Context(), "+12025550101", "Alice", "sms")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifierContext(t.Context(), alicePID, signalandroid.ACIIdentifierType, "01010101-0101-0101-0101-010101010101"))
+
+	// Export 1: Bob has phone +12025550199 + PNI (no ACI).
+	first := t.TempDir()
+	const bobContact = `{"recipient":{"id":"3","contact":{"e164":"12025550199","pni":"` + bobPNIB64 + `","profileGivenName":"Bob"}}}`
+	const bobChat = `{"chat":{"id":"11","recipientId":"3"}}`
+	const bobMsg1 = `{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Bob first"}}}}`
+	writeLines(t, first, []string{header, account, self, bobContact, bobChat, bobMsg1})
+	s, err := Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: first, AttachmentsDir: attachDir})
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Export 2: Alice also claims +12025550199, recording a phone conflict.
+	second := t.TempDir()
+	const aliceConflicted = `{"recipient":{"id":"2","contact":{"aci":"AQEBAQEBAQEBAQEBAQEBAQ==","e164":"12025550199","profileGivenName":"Alice"}}}`
+	const aliceChat = `{"chat":{"id":"10","recipientId":"2"}}`
+	const aliceMsg = `{"chatItem":{"chatId":"10","authorId":"2","dateSent":"1700000002000","incoming":{},"standardMessage":{"text":{"body":"Alice conflicted"}}}}`
+	writeLines(t, second, []string{header, account, self, aliceConflicted, aliceChat, aliceMsg})
+	s, err = Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: second, AttachmentsDir: attachDir})
+	require.NoError(err)
+	require.EqualValues(1, s.MessagesAdded)
+
+	// Export 3: Original PNI owner Bob (still no ACI) replays msg1 and adds msg2.
+	third := t.TempDir()
+	const bobMsg2 = `{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000003000","incoming":{},"standardMessage":{"text":{"body":"Bob second"}}}}`
+	writeLines(t, third, []string{header, account, self, bobContact, bobChat, bobMsg1, bobMsg2})
+	s, err = Import(t.Context(), st, ImportOptions{Phone: "+12025550100", RootDir: third, AttachmentsDir: attachDir})
+	require.NoError(err)
+	assert.Zero(s.Skipped["ambiguous_message"])
+	assert.EqualValues(1, s.MessagesExisting)
+	assert.EqualValues(1, s.MessagesAdded)
+}
+
+func TestImportSignalExportMixedMentionRepairAndPackedLongText(t *testing.T) {
+	t.Run("partially resolved mentions repair once missing recipient appears", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root, attachDir := t.TempDir(), t.TempDir()
+		opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+		const bob = `{"recipient":{"id":"3","contact":{"aci":"AgICAgICAgICAgICAgICAg==","e164":"12025550102","profileGivenName":"Bob","profileFamilyName":"Wine"}}}`
+		const group = `{"recipient":{"id":"4","group":{"masterKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","snapshot":{"title":{"title":"Dinner"}}}}}`
+		const groupChat = `{"chat":{"id":"5","recipientId":"4"}}`
+		const msg = `{"chatItem":{"chatId":"5","authorId":"2","dateSent":"1700000001000","incoming":{},"standardMessage":{"text":{"body":"Hi \ufffc and \ufffc","bodyRanges":[{"start":3,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="},{"start":9,"length":1,"mentionAci":"AgICAgICAgICAgICAgICAg=="}]}}}}`
+
+		// First import lacks Bob's recipient record, producing mixed "@Example and @Signal user".
+		writeLines(t, root, []string{header, account, self, alice, group, groupChat, msg})
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		require.EqualValues(1, s.MessagesAdded)
+		var body string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+		assert.Equal("Hi @Example and @Signal user", body)
+
+		// Replay with Bob present repairs the remaining "@Signal user" placeholder.
+		writeLines(t, root, []string{header, account, self, alice, bob, group, groupChat, msg})
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.MessagesChanged)
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+		assert.Equal("Hi @Example and @Bob Wine", body)
+	})
+
+	t.Run("packed long text verifies and repairs even without export files", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		root, attachDir := t.TempDir(), t.TempDir()
+		opts := ImportOptions{Phone: "+12025550100", RootDir: root, AttachmentsDir: attachDir}
+
+		const chatAlice = `{"chat":{"id":"7","recipientId":"2"}}`
+		origBody := []byte("Packed long text for \ufffc")
+		origHashB64, _ := writeMedia(t, root, origBody)
+		item := fmt.Sprintf(`{"chatItem":{"chatId":"7","authorId":"2","dateSent":"1700000000000","incoming":{},"standardMessage":{"text":{"body":"Preview \ufffc","bodyRanges":[{"start":21,"length":1,"mentionAci":"AQEBAQEBAQEBAQEBAQEBAQ=="}]},"longText":{"contentType":"text/plain","fileName":"long.txt","locatorInfo":{"plaintextHash":%q}}}}}`, origHashB64)
+		writeLines(t, root, []string{header, account, self, alice, chatAlice, item})
+
+		s, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		require.EqualValues(1, s.MessagesAdded)
+
+		// Seal loose attachment into a pack and delete export files/.
+		layout, err := packstore.NewLayout(attachDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
+		require.NoError(err)
+		maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
+		require.NoError(err)
+		t.Cleanup(func() { require.NoError(maintainer.Close()) })
+		stats, err := maintainer.Pack(t.Context(), packstore.PackOptions{})
+		require.NoError(err)
+		require.Equal(1, stats.BlobsPacked)
+		require.NoError(os.RemoveAll(filepath.Join(root, "files")))
+
+		// Pre-fix raw U+FFFC body must repair from the sealed pack.
+		var msgID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+		require.NoError(st.RepairMessageBodyContext(t.Context(), msgID, sql.NullString{String: string(origBody), Valid: true}, sql.NullString{String: string(origBody), Valid: true}))
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.MessagesChanged)
+		repaired, err := st.GetMessageBodyText(t.Context(), msgID)
+		require.NoError(err)
+		assert.Equal("Packed long text for @Example", repaired)
+
+		// Tampered body must be detected against the sealed pack bytes.
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = 'Corrupted' WHERE message_id = ?`), msgID)
+		require.NoError(err)
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.EqualValues(1, s.MessagesChanged)
 	})
 }

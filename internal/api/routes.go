@@ -924,7 +924,12 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			apiwire.QueryRefArrayParam("direction", "Person relation: from_person, to_person, or group"),
 			apiwire.QueryIntegerParam(apiwire.LimitParam, "Maximum occurrences to return, default 20, max 100"),
 		}
-	case "getCLIMessage", "getCLIMessageRaw":
+	case "getCLIMessage":
+		return []*huma.Param{
+			apiwire.QueryStringParam("id", "Message numeric ID or source message ID", true),
+			apiwire.QueryBooleanParam("include_sender_class", "Include sender authentication and sender class metadata (default true)"),
+		}
+	case "getCLIMessageRaw":
 		return []*huma.Param{apiwire.QueryStringParam("id", "Message numeric ID or source message ID", true)}
 	case "getCLIMessageOriginal":
 		return []*huma.Param{

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type PersonCategory struct {
@@ -14,6 +16,20 @@ type PersonCategory struct {
 	PersonID        int64         `json:"person_id"`
 	OriginalValue   string        `json:"original_value"`
 	NormalizedValue string        `json:"normalized_value"`
+}
+
+// PersonCategoryVCardProjection contains the property value rendered from a
+// stored category. CardDAV inference review uses the same projection.
+type PersonCategoryVCardProjection struct {
+	Property string `json:"property"`
+	Value    string `json:"value"`
+}
+
+func (category PersonCategory) VCardProjection() (PersonCategoryVCardProjection, bool) {
+	return PersonCategoryVCardProjection{
+		Property: "CATEGORIES",
+		Value:    vcard.EscapeText(category.OriginalValue),
+	}, true
 }
 
 type PersonCategoryInput struct {
@@ -34,13 +50,20 @@ func (s *Store) AddPersonCategoryContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		var err error
 		result, err = s.addPersonCategoryTx(ctx, tx, personID, input)
 		if err != nil {
 			return err
+		}
+		if result.Envelope.ActiveUntil == nil && result.Envelope.SupersededAt == nil && provenanceIsInferred(result.Envelope.Source) {
+			if _, ok := result.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
 			return err
@@ -69,10 +92,25 @@ func (s *Store) SupersedePersonCategoryContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.supersedePersonCategoryTx(
-			ctx, tx, personID, categoryID, activeUntil,
-		); err != nil {
+		if err := s.lockEmploymentPeopleTx(ctx, tx, personID); err != nil {
+			if errors.Is(err, ErrPersonNotFound) {
+				return ErrProfileValueNotFound
+			}
 			return err
+		}
+		before, err := getPersonCategoryTx(ctx, tx, personID, categoryID)
+		if err != nil {
+			return err
+		}
+		if err := s.supersedePersonCategoryTx(ctx, tx, personID, categoryID, activeUntil); err != nil {
+			return err
+		}
+		if before.Envelope.ActiveUntil == nil && before.Envelope.SupersededAt == nil && provenanceIsInferred(before.Envelope.Source) {
+			if _, ok := before.VCardProjection(); ok {
+				if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, personID); err != nil {
+					return err
+				}
+			}
 		}
 		return s.bumpPersonRevisionsTx(ctx, tx, personID)
 	})

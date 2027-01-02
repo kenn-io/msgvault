@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -47,6 +48,11 @@ type fakeGraph struct {
 	omitReadInDelta bool
 
 	draft          bool
+	draftByID      map[string]bool
+	omitIsDraft    bool
+	rawByID        map[string]string
+	beforeDelta    func(folder string)
+	goneOnceValue  map[string]bool
 	invite         bool
 	withAttachment map[string]bool      // message IDs whose MIME carries a file
 	shifted        map[string]bool      // message IDs whose file moves to another part
@@ -152,7 +158,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.writeJSON(w, map[string]any{"value": out})
 	case strings.HasPrefix(p, "/me/mailFolders/") && strings.HasSuffix(p, "/messages/delta"):
-		f.delta(w, strings.Split(p, "/")[3], q)
+		folder := strings.Split(p, "/")[3]
+		if f.beforeDelta != nil {
+			f.beforeDelta(folder)
+		}
+		f.delta(w, folder, q)
 	case strings.HasPrefix(p, "/me/mailFolders/"):
 		id := strings.TrimPrefix(p, "/me/mailFolders/")
 		if slices.Contains(f.folders, id) {
@@ -177,6 +187,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad", http.StatusBadRequest)
 			return
 		}
+		if f.goneOnceValue[id] {
+			delete(f.goneOnceValue, id)
+			http.Error(w, "gone once", http.StatusNotFound)
+			return
+		}
 		if f.goneOnValue[id] {
 			delete(f.folder, id)
 		}
@@ -185,6 +200,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := raw(id, f.version[id])
+		if custom, ok := f.rawByID[id]; ok {
+			body = custom
+		}
 		if f.invite {
 			body = "From: a@example.com\r\nSubject: Tour\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=visit.ics\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:visit@example.org\r\nORGANIZER:mailto:a@example.com\r\nDTSTAMP:20270101T120000Z\r\nDTSTART:20270102T120000Z\r\nSUMMARY:Tour\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 		}
@@ -214,7 +232,10 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":{"code":"ErrorItemNotFound"}}`, http.StatusNotFound)
 			return
 		}
-		item := map[string]any{"isDraft": f.draft, "parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"parentFolderId": folder, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		if !f.omitIsDraft {
+			item["isDraft"] = f.isDraft(id)
+		}
 		if f.categories != nil {
 			assert.Contains(f.t, strings.Split(q.Get("$select"), ","), "categories")
 		}
@@ -261,6 +282,13 @@ func (f *fakeGraph) write(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusBadRequest)
 	}
+}
+
+func (f *fakeGraph) isDraft(id string) bool {
+	if v, ok := f.draftByID[id]; ok {
+		return v
+	}
+	return f.draft
 }
 
 // delta answers a walk (no token) or a round (token = log position).
@@ -323,7 +351,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 			}
 			seen[id] = true
 			if f.folder[id] == folder {
-				item := map[string]any{"isDraft": f.draft, "id": id}
+				item := map[string]any{"id": id}
+				if !f.omitIsDraft {
+					item["isDraft"] = f.isDraft(id)
+				}
 				if categories, ok := f.categories[id]; ok {
 					item["categories"] = categories
 				}
@@ -362,7 +393,10 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	end := min(skip+f.pageSize, len(ids))
 	var out []map[string]any
 	for _, id := range ids[skip:end] {
-		item := map[string]any{"isDraft": f.draft, "id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		item := map[string]any{"id": id, "receivedDateTime": "2024-01-01T10:00:00Z"}
+		if !f.omitIsDraft {
+			item["isDraft"] = f.isDraft(id)
+		}
 		if categories, ok := f.categories[id]; ok {
 			item["categories"] = categories
 		}
@@ -1032,8 +1066,8 @@ func TestImportRemovedFolderIsRetired(t *testing.T) {
 }
 
 // A folder deleted and created again under the same name has a new ID. The
-// new folder takes over the old label by name, so the old ID is not retired.
-// The walk of the new folder still reconciles the old folder's messages.
+// removed folder keeps its provider ID so folder retirement reconciles its
+// archived messages, while the new folder gets its own label for the name.
 func TestImportRecreatedFolderReconcilesOldMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1688,4 +1722,1026 @@ func TestImportMoveOnFirstDelta(t *testing.T) {
 			assert.Equal(t, map[string]string{"pickup": "Archive"}, state(t, st))
 		})
 	}
+}
+
+// Sending a draft during the first sync (after Drafts is walked, before Sent
+// Items is walked) refreshes the archived message with the final subject, body,
+// recipients, attachments, and delivered RFC Message-ID.
+func TestImportDraftSentDuringFirstSyncRefreshesContentAndMessageID(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: early@example.org\r\nSubject: Draft title\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n" +
+			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+			"--b\r\nContent-Type: text/plain\r\n\r\nunfinished draft text\r\n" +
+			"--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=draft.txt\r\n" +
+			"Content-Transfer-Encoding: base64\r\n\r\nZHJhZnQ=\r\n--b--\r\n",
+	}
+	f.put("m1", "drafts")
+	sent := false
+	f.beforeDelta = func(folder string) {
+		if folder == "sentitems" && !sent {
+			sent = true
+			// User finishes and sends the draft while the first sync is still running.
+			f.folder["m1"] = "sentitems"
+			f.log = append(f.log, change{"m1", "drafts"})
+			f.draftByID["m1"] = false
+			f.rawByID["m1"] = "From: me@example.com\r\nTo: final@example.org\r\nSubject: Final title\r\n" +
+				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n" +
+				"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: text/plain\r\n\r\nfinal pickup directions\r\n" +
+				"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=final.pdf\r\n" +
+				"Content-Transfer-Encoding: base64\r\n\r\nZmluYWw=\r\n--b--\r\n"
+		}
+	}
+
+	_, err := f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "Sentitems"}, state(t, st))
+
+	var id int64
+	var rfcID, subject, body string
+	var isSent bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT m.id, COALESCE(m.rfc822_message_id, ''), COALESCE(m.subject, ''), COALESCE(b.body_text, ''), m.is_sent
+		FROM messages m
+		LEFT JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&id, &rfcID, &subject, &body, &isSent))
+	assert.True(isSent)
+	assert.Equal("Final title", subject)
+	assert.Contains(body, "final pickup directions")
+	assert.NotContains(body, "unfinished draft text")
+	assert.Equal("delivery@example.org", rfcID)
+
+	detail, err := st.GetMessage(id)
+	require.NoError(err)
+	assert.Equal([]string{"final@example.org"}, detail.To)
+	var attNames []string
+	attRows, err := st.DB().QueryContext(t.Context(), st.Rebind(`SELECT filename FROM attachments WHERE message_id = ? ORDER BY filename`), id)
+	require.NoError(err)
+	defer func() { _ = attRows.Close() }()
+	for attRows.Next() {
+		var name string
+		require.NoError(attRows.Scan(&name))
+		attNames = append(attNames, name)
+	}
+	require.NoError(attRows.Err())
+	assert.Equal([]string{"final.pdf"}, attNames)
+	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{id})
+	require.NoError(err)
+	assert.Equal("delivery@example.org", rfcMap[id])
+}
+
+// Sending an archived draft updates its stored RFC Message-ID on incremental
+// sync while keeping its internal message ID intact.
+func TestImportSentDraftUpdatesRFCMessageIDOnIncrementalSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	var draftID int64
+	var beforeRFC string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id, COALESCE(rfc822_message_id, '') FROM messages WHERE source_message_id = ?`), "m1").Scan(&draftID, &beforeRFC))
+	require.Equal("note@example.org", beforeRFC)
+
+	f.mu.Lock()
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"updated pickup directions\r\n"
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var afterID int64
+	var afterRFC string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id, COALESCE(rfc822_message_id, '') FROM messages WHERE source_message_id = ?`), "m1").Scan(&afterID, &afterRFC))
+	assert.Equal(draftID, afterID, "sending a draft keeps its internal archive ID")
+	assert.Equal("delivery@example.org", afterRFC)
+
+	detail, err := st.GetMessage(afterID)
+	require.NoError(err)
+	assert.Contains(detail.BodyText, "updated pickup directions")
+	rfcMap, err := st.RFC822MessageIDsContext(t.Context(), []int64{afterID})
+	require.NoError(err)
+	assert.Equal("delivery@example.org", rfcMap[afterID])
+
+	var lookedUp int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT id FROM messages WHERE rfc822_message_id = ?`), "delivery@example.org").Scan(&lookedUp))
+	assert.Equal(draftID, lookedUp)
+	var oldCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM messages WHERE rfc822_message_id = ?`), "note@example.org").Scan(&oldCount))
+	assert.Zero(oldCount)
+}
+
+// Deleting a folder with its mail and renaming another existing folder to that
+// name between two syncs still retires the deleted folder by ID and marks its
+// deleted mail as deleted from source.
+func TestImportRemovedFolderReplacedByRenamedFolderMarksDeletedMail(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.names = map[string]string{
+		"clients-old":  "Clients",
+		"clients-2026": "Clients 2026",
+	}
+	f.folders = []string{"inbox", "clients-old", "clients-2026"}
+	f.put("m1", "clients-old")
+	f.put("m2", "clients-old")
+	f.put("m3", "clients-2026")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Delete "Clients" with m1 (m2 moved to Inbox), and rename "Clients 2026" to "Clients".
+	f.mu.Lock()
+	f.folders = []string{"inbox", "clients-2026"}
+	f.names["clients-2026"] = "Clients"
+	f.folder["m2"] = "inbox"
+	delete(f.folder, "m1")
+	f.badLookup = map[string]bool{"m1": true}
+	f.mu.Unlock()
+
+	// Even if retirement fails transiently after labels update, the removed
+	// folder keeps its provider ID so the next sync still retires it.
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	f.mu.Lock()
+	delete(f.badLookup, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "deleted", "m2": "Inbox", "m3": "Clients"}, state(t, st))
+
+	var liveProviderID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_label_id FROM labels WHERE name = ?`), "Clients").Scan(&liveProviderID))
+	assert.Equal("clients-2026", liveProviderID)
+}
+
+// A removed folder after an interrupted first walk (where page 1 stored
+// messages but observation storage failed before a delta cursor was saved)
+// is still retired when deleted and replaced by a new folder with the same name.
+func TestImportRemovedUncursoredFolderIsRetired(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail observation storage mid-walk")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.names = map[string]string{"proj-old": "Project", "proj-new": "Project"}
+	f.folders = []string{"inbox", "proj-old"}
+	f.put("m1", "proj-old")
+
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_first_observation
+		BEFORE INSERT ON provider_mailbox_observations
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated observation write failure');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated observation write failure")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_first_observation`)
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "proj-new"}
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{"m1": "deleted"}, state(t, st))
+}
+
+// File-import labels sharing an msmail source (such as an MBOX import with
+// --label LocalExport) must not be treated as removed Graph folders.
+func TestImportFileImportLabelNotRetiredByMicrosoftSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox"}
+	f.put("m1", "inbox")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	localLabel, err := st.EnsureLabel(t.Context(), sum.SourceID, "LocalExport", "LocalExport", "user")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), sum.SourceID, "mbox-conv", "Imported")
+	require.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        sum.SourceID,
+		SourceMessageID: `mbox:"/exports/local.mbox"#1`,
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Imported", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(msgID, []int64{localLabel}))
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1":                           "Inbox",
+		`mbox:"/exports/local.mbox"#1`: "LocalExport",
+	}, state(t, st))
+}
+
+// Importing an MBOX labelled "Inbox" into an msmail account must not cause
+// EnsureMicrosoftMailFoldersContext to rename live mail to "Inbox (deleted)"
+// on the next sync.
+func TestImportMBOXInboxLabelNotRenamedToDeletedOnMicrosoftSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"graph-inbox-id"}
+	f.names = map[string]string{"graph-inbox-id": "Inbox"}
+	f.put("m1", "graph-inbox-id")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate an MBOX import with --label Inbox on the same msmail source
+	// (EnsureLabel adopts source_label_id="Inbox" on the existing Inbox label).
+	mboxInbox, err := st.EnsureLabel(t.Context(), sum.SourceID, "Inbox", "Inbox", "user")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), sum.SourceID, "mbox-inbox-conv", "Imported Inbox")
+	require.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        sum.SourceID,
+		SourceMessageID: `mbox:"/exports/inbox.mbox"#1`,
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Imported Inbox Mail", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(msgID, []int64{mboxInbox}))
+
+	// Next incremental Microsoft sync must keep both live mail and MBOX mail
+	// under "Inbox" instead of renaming the label to "Inbox (deleted)".
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	assert.Equal(map[string]string{
+		"m1":                           "Inbox",
+		`mbox:"/exports/inbox.mbox"#1`: "Inbox",
+	}, state(t, st))
+
+	var deletedLabelCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM labels WHERE name LIKE '%(deleted)%'`).Scan(&deletedLabelCount))
+	assert.Zero(deletedLabelCount, "MBOX Inbox label must not be renamed to Inbox (deleted)")
+}
+
+// When an MBOX import overwrites a Graph folder's source_label_id, deleting
+// that Graph folder and renaming another existing folder to its name still
+// walks the renamed folder so deleted Outlook mail is marked deleted while
+// the imported MBOX message remains live.
+func TestImportSharedMBOXLabelAndRenamedFolderRetiresDeletedMail(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Import a real MBOX file into the same msmail source with --label Clients,
+	// which overwrites clients-old's source_label_id with "Clients".
+	mboxPath := filepath.Join(t.TempDir(), "clients.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Archived Client Mail\r\n" +
+		"Message-ID: <mbox-client-1@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported from local mbox.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients"},
+		NoResume:   true,
+	})
+	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-client-1@example.org").Scan(&mboxMsgID))
+	require.NotEmpty(mboxMsgID)
+
+	// Delete clients-old (and m1) and rename other-id from Other -> Clients.
+	// Fail LookupMessage on m1 during the first attempt to confirm the required
+	// walk is persisted in the checkpoint and completes on the next sync.
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.badLookup = map[string]bool{"m1": true}
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.Error(err)
+
+	f.mu.Lock()
+	delete(f.badLookup, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1":      "deleted",
+		"m2":      "Clients",
+		mboxMsgID: "Clients",
+	}, state(t, st))
+}
+
+// If saving the rewalk checkpoint fails (even when FailSyncWithCheckpoint also
+// fails), the label merge must not have committed yet so the next sync still
+// performs the replacement walk and marks deleted Outlook mail deleted.
+func TestImportMergedFolderCheckpointFailurePreservesRewalk(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to reject sync_runs updates")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	mboxPath := filepath.Join(t.TempDir(), "clients.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Archived Client Mail\r\n" +
+		"Message-ID: <mbox-client-cp@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported from local mbox.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients"},
+		NoResume:   true,
+	})
+	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-client-cp@example.org").Scan(&mboxMsgID))
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	// Reject only cursor_before updates so StartSyncContext succeeds and both
+	// UpdateSyncCheckpoint and FailSyncWithCheckpoint fail when ensureLabels
+	// persists the rewalk checkpoint.
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_sync_runs_checkpoint
+		BEFORE UPDATE OF cursor_before ON sync_runs
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated checkpoint failure');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated checkpoint failure")
+
+	// Confirm the label merge did not commit when the checkpoint write failed.
+	var otherLabelCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM labels WHERE name = 'Other'`).Scan(&otherLabelCount))
+	assert.Equal(1, otherLabelCount, "label merge must not commit if checkpoint persistence fails")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_sync_runs_checkpoint`)
+	require.NoError(err)
+
+	// Next sync must still see the unmerged label, run the replacement walk,
+	// mark m1 deleted, and keep both m2 and the MBOX message live under Clients.
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m1":      "deleted",
+		"m2":      "Clients",
+		mboxMsgID: "Clients",
+	}, state(t, st))
+}
+
+// When an MBOX import with multiple labels overwrites both a removed folder's
+// and a renamed surviving folder's source_label_id (--label Clients --label Other),
+// deleting Clients and renaming Other -> Clients still walks the surviving
+// folder so deleted mail is retired, surviving mail moves to Clients, and the
+// imported MBOX message stays live.
+func TestImportSharedMBOXOverwritingBothFolderLabelsReconcilesRename(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "clients-old", "other-id"}
+	f.names = map[string]string{
+		"clients-old": "Clients",
+		"other-id":    "Other",
+	}
+	f.put("m1", "clients-old")
+	f.put("m2", "other-id")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	mboxPath := filepath.Join(t.TempDir(), "both.mbox")
+	rawMbox := "From sender@example.org Mon Jan  1 12:00:00 2024\r\n" +
+		"From: sender@example.org\r\nTo: me@example.com\r\nSubject: Shared Labels Mail\r\n" +
+		"Message-ID: <mbox-both-labels@example.org>\r\nDate: Mon, 1 Jan 2024 12:00:00 +0000\r\n\r\n" +
+		"Imported with both labels.\r\n"
+	require.NoError(os.WriteFile(mboxPath, []byte(rawMbox), 0o600))
+	_, err = importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{
+		SourceType: SourceType,
+		Identifier: "me@example.com",
+		Labels:     []string{"Clients", "Other"},
+		NoResume:   true,
+	})
+	require.NoError(err)
+
+	var mboxMsgID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT source_message_id FROM messages WHERE rfc822_message_id = ?`), "mbox-both-labels@example.org").Scan(&mboxMsgID))
+	require.NotEmpty(mboxMsgID)
+
+	f.mu.Lock()
+	f.folders = []string{"inbox", "other-id"}
+	f.names["other-id"] = "Clients"
+	delete(f.folder, "m1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var m1Deleted, mboxDeleted bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`), "m1").Scan(&m1Deleted))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`), mboxMsgID).Scan(&mboxDeleted))
+	assert.True(m1Deleted, "deleted Outlook message m1 must be marked deleted")
+	assert.False(mboxDeleted, "imported MBOX message must stay live")
+
+	var m2Label string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT l.name FROM messages m
+		JOIN message_labels ml ON ml.message_id = m.id
+		JOIN labels l ON l.id = ml.label_id
+		WHERE m.source_message_id = ?`), "m2").Scan(&m2Label))
+	assert.Equal("Clients", m2Label, "surviving Outlook message m2 must move to renamed folder Clients")
+}
+
+func TestIsFileImportMessageID(t *testing.T) {
+	hash64 := strings.Repeat("a1", 32)
+	assert.True(t, isFileImportMessageID(store.MboxMessageKey(hash64, 1)))
+	assert.True(t, isFileImportMessageID("mbox-"+hash64+"-42"))
+	assert.True(t, isFileImportMessageID(`mbox:"/exports/local.mbox"#1`))
+	assert.True(t, isFileImportMessageID("eml-"+hash64))
+	assert.True(t, isFileImportMessageID("maildir-"+hash64))
+	assert.True(t, isFileImportMessageID("emlx-"+hash64))
+	assert.True(t, isFileImportMessageID("pst-0123456789ab-2097540"))
+
+	assert.False(t, isFileImportMessageID("m1"))
+	assert.False(t, isFileImportMessageID("AAMkAGI2TG93AAA-1_2"))
+	assert.False(t, isFileImportMessageID("eml-not-a-sha256"))
+	assert.False(t, isFileImportMessageID("pst-short-123"))
+}
+
+// Renaming an existing Outlook folder onto a label created by an MBOX import
+// (when no Outlook folder was removed) must not mark the MBOX message deleted.
+func TestImportMBOXLabelPreservedWhenExistingFolderRenamedOntoIt(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "other-id"}
+	f.names = map[string]string{"other-id": "Other"}
+	f.put("m2", "other-id")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	clientsLabel, err := st.EnsureLabel(t.Context(), sum.SourceID, "Clients", "Clients", "user")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), sum.SourceID, "mbox-clients", "Imported")
+	require.NoError(err)
+	msgID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        sum.SourceID,
+		SourceMessageID: `mbox:"/exports/clients.mbox"#1`,
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "MBOX Clients Mail", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(msgID, []int64{clientsLabel}))
+
+	// Rename other-id from Other -> Clients without deleting any Outlook folder.
+	f.mu.Lock()
+	f.names["other-id"] = "Clients"
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(map[string]string{
+		"m2":                             "Clients",
+		`mbox:"/exports/clients.mbox"#1`: "Clients",
+	}, state(t, st))
+}
+
+// A crash during retryMessages after setFolder moves a legacy draft out of
+// Drafts (when the prior retry marker did not yet carry retryDraftPrefix) must
+// still preserve draft delivery evidence for the next sync.
+func TestImportExistingRetryPreservesDraftEvidenceBeforeSetFolder(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail message body write during retry")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Legacy draft: is_sent=TRUE, Drafts label is the only draft evidence.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+	require.NoError(err)
+
+	// Queue a non-draft retry marker (as from an earlier failed draft edit download).
+	f.mu.Lock()
+	f.badValue = map[string]bool{"m1": true}
+	f.mu.Unlock()
+	f.put("m1", "drafts")
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	// Deliver m1, clear badValue, and fail message_bodies update during retryMessages.
+	f.mu.Lock()
+	delete(f.badValue, "m1")
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered from retry\r\n"
+	f.folder["m1"] = "sentitems"
+	f.log = append(f.log, change{"m1", "drafts"}, change{"m1", "sentitems"})
+	f.mu.Unlock()
+
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_retry_body
+		BEFORE UPDATE ON message_bodies
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated retry crash');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated retry crash")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_retry_body`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered from retry")
+}
+
+// A storage failure during MIME download after setFolder moves a legacy draft
+// out of Drafts must still preserve the draft retry marker so the next sync
+// refreshes its delivered body and RFC Message-ID.
+func TestImportLegacyDraftStorageFailurePreservesRetryMarker(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail message body write mid-delivery")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"sentitems", "drafts"}
+	f.draftByID = map[string]bool{"m1": true}
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Legacy draft: is_sent defaulted to TRUE, so only the Drafts label marks it.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.draftByID["m1"] = false
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered after crash\r\n"
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER fail_delivered_body
+		BEFORE UPDATE ON message_bodies
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated body write failure');
+		END`)
+	require.NoError(err)
+
+	_, err = f.sync(t, st)
+	require.ErrorContains(err, "simulated body write failure")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_delivered_body`)
+	require.NoError(err)
+
+	// Even if Sent Items cursor expires, the checkpointed draft retry marker
+	// persisted before setFolder ensures the next sync finishes the refresh.
+	f.mu.Lock()
+	f.expired["sentitems"] = true
+	f.mu.Unlock()
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered after crash")
+}
+
+// A completed file-import sync run on a shared msmail source must not hide
+// the prior Microsoft Graph cursor or pending draft-delivery retry.
+func TestImportFileImportRunDoesNotHideMicrosoftCheckpoint(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"sentitems", "drafts", "proj-old"}
+	f.names = map[string]string{"proj-old": "Project", "proj-new": "Project"}
+	f.draftByID = map[string]bool{"d1": true}
+	f.rawByID = map[string]string{
+		"d1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("d1", "drafts")
+	f.put("p1", "proj-old")
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate a legacy draft delivered between Sent Items and Drafts.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "d1")
+	require.NoError(err)
+	delivered := false
+	f.beforeDelta = func(folder string) {
+		if folder == "drafts" && !delivered {
+			delivered = true
+			f.draftByID["d1"] = false
+			f.rawByID["d1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+				"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+				"delivered body\r\n"
+			f.folder["d1"] = "sentitems"
+			f.log = append(f.log, change{"d1", "drafts"}, change{"d1", "sentitems"})
+		}
+	}
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	f.mu.Lock()
+	f.beforeDelta = nil
+	f.mu.Unlock()
+
+	// Complete an intervening MBOX import run on the same source with empty cursor.
+	mboxRun, err := st.StartSyncContext(t.Context(), sum.SourceID, "import-mbox")
+	require.NoError(err)
+	require.NoError(st.CompleteSyncContext(t.Context(), mboxRun, ""))
+
+	// Delete proj-old and recreate Project as proj-new.
+	f.mu.Lock()
+	f.folders = []string{"sentitems", "drafts", "proj-new"}
+	delete(f.folder, "p1")
+	f.mu.Unlock()
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	assert.Equal("deleted", state(t, st)["p1"])
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "d1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered body")
+}
+
+// Legacy drafts delivered between Sent Items and Drafts in sync 1 retain a
+// persistent delivery retry so sync 2 refreshes content and RFC Message-ID
+// whether sync 2 runs incrementally or after an expired Sent Items cursor.
+func TestImportLegacyDraftSentBetweenSentItemsAndDraftsAcrossSyncs(t *testing.T) {
+	for _, expireCursor := range []bool{false, true} {
+		name := "incremental"
+		if expireCursor {
+			name = "expired_cursor"
+		}
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"sentitems", "drafts"}
+			f.draftByID = map[string]bool{"m1": true}
+			f.rawByID = map[string]string{
+				"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+					"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+					"draft body\r\n",
+			}
+			f.put("m1", "drafts")
+			_, err := f.sync(t, st)
+			require.NoError(err)
+
+			// Simulate a legacy archive row where is_sent defaulted to TRUE.
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+			require.NoError(err)
+
+			// Deliver m1 after Sent Items runs but before Drafts runs in sync 1.
+			delivered := false
+			f.beforeDelta = func(folder string) {
+				if folder == "drafts" && !delivered {
+					delivered = true
+					f.draftByID["m1"] = false
+					f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+						"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+						"delivered body\r\n"
+					f.folder["m1"] = "sentitems"
+					f.log = append(f.log, change{"m1", "drafts"}, change{"m1", "sentitems"})
+				}
+			}
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			f.mu.Lock()
+			f.beforeDelta = nil
+			if expireCursor {
+				f.expired["sentitems"] = true
+			}
+			f.mu.Unlock()
+
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			var rfcID, body string
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+				FROM messages m JOIN message_bodies b ON b.message_id = m.id
+				WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+			assert.Equal("delivery@example.org", rfcID)
+			assert.Contains(body, "delivered body")
+		})
+	}
+}
+
+// Moving an unsent draft invitation to Deleted Items or Archive without an
+// isDraft field from Graph must not flip is_sent to true or extract a calendar event.
+func TestImportDiscardedDraftWithoutIsDraftDoesNotCreateCalendarEvent(t *testing.T) {
+	inviteRaw := "From: me@example.com\r\nTo: guest@example.org\r\nSubject: Unsent Invite\r\n" +
+		"Message-ID: <draft-invite@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n" +
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nMETHOD:REQUEST\r\n" +
+		"BEGIN:VEVENT\r\nUID:unsent-invite-1@example.org\r\nDTSTAMP:20240101T100000Z\r\n" +
+		"DTSTART:20240102T150000Z\r\nDTEND:20240102T160000Z\r\nSUMMARY:Unsent Invite\r\n" +
+		"ORGANIZER:mailto:me@example.com\r\nATTENDEE:mailto:guest@example.org\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+
+	for _, dest := range []string{"deleteditems", "archive"} {
+		t.Run(dest, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"drafts", dest}
+			f.omitIsDraft = true
+			f.rawByID = map[string]string{"m1": inviteRaw}
+			f.put("m1", "drafts")
+			_, err := f.sync(t, st)
+			require.NoError(err)
+
+			f.put("m1", dest)
+			_, err = f.sync(t, st)
+			require.NoError(err)
+
+			var isSent bool
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+				SELECT is_sent FROM messages WHERE source_message_id = ?`), "m1").Scan(&isSent))
+			assert.False(isSent, "discarding a draft without isDraft must not mark it sent")
+
+			var calCount int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `
+				SELECT COUNT(*) FROM messages WHERE message_type = 'calendar_event'`).Scan(&calCount))
+			assert.Zero(calCount, "discarded unsent invitation must not create a calendar event")
+		})
+	}
+}
+
+// Legacy drafts (archived before is_sent existed) and walks where Graph omits
+// isDraft still refresh content and delivered RFC Message-ID on delivery.
+func TestImportLegacyDraftAndMissingIsDraftRefreshOnDelivery(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"drafts", "sentitems"}
+	f.omitIsDraft = true
+	f.rawByID = map[string]string{
+		"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+			"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"draft body\r\n",
+	}
+	f.put("m1", "drafts")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// Simulate a legacy archive row where is_sent defaulted to TRUE while still
+	// carrying the Drafts folder label.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET is_sent = TRUE WHERE source_message_id = ?`), "m1")
+	require.NoError(err)
+
+	f.mu.Lock()
+	f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+		"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+		"delivered body\r\n"
+	f.expired["sentitems"] = true
+	f.mu.Unlock()
+	f.put("m1", "sentitems")
+
+	_, err = f.sync(t, st)
+	require.NoError(err)
+
+	var rfcID, body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+	assert.Equal("delivery@example.org", rfcID)
+	assert.Contains(body, "delivered body")
+}
+
+// A transient 404 on $value while LookupMessage still finds the message keeps
+// a retry marker so the next sync finishes refreshing its MIME and Message-ID.
+func TestImportTransientMIME404RetriesRefreshOnNextSync(t *testing.T) {
+	t.Run("inbox update", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.folders = []string{"inbox"}
+		f.rawByID = map[string]string{
+			"m1": "From: a@example.org\r\nTo: me@example.com\r\nSubject: Original\r\n" +
+				"Message-ID: <orig@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+				"initial body\r\n",
+		}
+		f.put("m1", "inbox")
+		_, err := f.sync(t, st)
+		require.NoError(err)
+
+		f.mu.Lock()
+		f.rawByID["m1"] = "From: a@example.org\r\nTo: me@example.com\r\nSubject: Updated\r\n" +
+			"Message-ID: <orig@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+			"refreshed after transient 404\r\n"
+		f.goneOnceValue = map[string]bool{"m1": true}
+		f.mu.Unlock()
+		f.put("m1", "inbox")
+
+		_, err = f.sync(t, st)
+		require.NoError(err)
+
+		// Verify the 404 actually happened and Sync 2 left the old body intact.
+		f.mu.Lock()
+		assert.Empty(f.goneOnceValue, "transient 404 must have been triggered")
+		f.mu.Unlock()
+		var midBody string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(b.body_text, '') FROM messages m
+			JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), "m1").Scan(&midBody))
+		assert.Contains(midBody, "initial body")
+		assert.Equal(map[string]string{"m1": "Inbox"}, state(t, st))
+
+		// Next sync has no delta changes; only the queued retry refreshes m1.
+		_, err = f.sync(t, st)
+		require.NoError(err)
+
+		var finalBody string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(b.body_text, '') FROM messages m
+			JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), "m1").Scan(&finalBody))
+		assert.Contains(finalBody, "refreshed after transient 404")
+	})
+
+	t.Run("delivered draft", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		f := newFakeGraph(t)
+		f.folders = []string{"drafts", "sentitems"}
+		f.draftByID = map[string]bool{"m1": true}
+		f.rawByID = map[string]string{
+			"m1": "From: me@example.com\r\nTo: a@example.org\r\nSubject: Draft\r\n" +
+				"Message-ID: <note@example.org>\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\n\r\n" +
+				"draft body\r\n",
+		}
+		f.put("m1", "drafts")
+		_, err := f.sync(t, st)
+		require.NoError(err)
+
+		// Deliver m1 only in Sent Items delta (no Drafts removal event) so the
+		// Sent Items transient-404 path alone is responsible for queuing the retry.
+		f.mu.Lock()
+		f.draftByID["m1"] = false
+		f.rawByID["m1"] = "From: me@example.com\r\nTo: a@example.org\r\nSubject: Sent\r\n" +
+			"Message-ID: <delivery@example.org>\r\nDate: Mon, 1 Jan 2024 10:05:00 +0000\r\n\r\n" +
+			"delivered after transient 404\r\n"
+		f.folder["m1"] = "sentitems"
+		f.log = append(f.log, change{"m1", "sentitems"})
+		f.goneOnceValue = map[string]bool{"m1": true}
+		f.mu.Unlock()
+
+		_, err = f.sync(t, st)
+		require.NoError(err)
+
+		f.mu.Lock()
+		assert.Empty(f.goneOnceValue, "transient 404 must have been triggered")
+		f.mu.Unlock()
+		var midRFC, midBody string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+			FROM messages m JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), "m1").Scan(&midRFC, &midBody))
+		assert.Equal("note@example.org", midRFC)
+		assert.Contains(midBody, "draft body")
+
+		// Next sync retries the queued draft MIME refresh.
+		_, err = f.sync(t, st)
+		require.NoError(err)
+
+		var rfcID, body string
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(m.rfc822_message_id, ''), COALESCE(b.body_text, '')
+			FROM messages m JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), "m1").Scan(&rfcID, &body))
+		assert.Equal("delivery@example.org", rfcID)
+		assert.Contains(body, "delivered after transient 404")
+	})
 }

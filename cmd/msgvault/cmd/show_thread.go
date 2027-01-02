@@ -81,7 +81,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("get thread: %w", err)
 			}
-			messages, err := loadThreadMessages(cmd.Context(), client, page)
+			messages, err := loadThreadMessages(cmd.Context(), client, page, asJSON)
 			if err != nil {
 				return err
 			}
@@ -174,13 +174,13 @@ func writeThreadMessage(w io.Writer, msg *query.MessageDetail, stripQuoted bool)
 	return err
 }
 
-func loadThreadMessages(ctx context.Context, client *daemonclient.Client, page *query.ThreadPage) ([]*query.MessageDetail, error) {
+func loadThreadMessages(ctx context.Context, client *daemonclient.Client, page *query.ThreadPage, includeSenderClass bool) ([]*query.MessageDetail, error) {
 	messages := make([]*query.MessageDetail, len(page.Messages))
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(4)
 	for i, listed := range page.Messages {
 		group.Go(func() error {
-			detail, err := client.GetCLIMessage(ctx, strconv.FormatInt(listed.ID, 10))
+			detail, err := client.GetCLIMessageWithOptions(ctx, strconv.FormatInt(listed.ID, 10), includeSenderClass)
 			if err != nil {
 				return fmt.Errorf("get thread message %d: %w", listed.ID, err)
 			}

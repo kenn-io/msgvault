@@ -48,6 +48,7 @@ type reader struct {
 	line                   int
 	header                 backupInfo
 	peers                  map[decimal]peer
+	peersByACI             map[string]peer
 	tokenClaims            map[string]int
 	chats                  map[decimal]decimal
 	self                   decimal
@@ -71,6 +72,7 @@ func openReader(ctx context.Context, path string) (r *reader, retErr error) {
 		omitted:     map[string]int64{},
 		root:        root,
 		peers:       map[decimal]peer{},
+		peersByACI:  map[string]peer{},
 		tokenClaims: map[string]int{},
 		chats:       map[decimal]decimal{},
 		maxEntries:  100000,
@@ -267,6 +269,9 @@ func (r *reader) frame(b []byte, visit func(*chatItem, []byte, int) error) error
 				return err
 			}
 			r.peers[rec.ID] = p
+			if p.aci != "" {
+				r.peersByACI[p.aci] = p
+			}
 			if p.key != "" {
 				r.tokenClaims[p.key]++
 			}

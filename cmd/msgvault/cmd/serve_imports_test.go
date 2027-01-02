@@ -259,6 +259,7 @@ func TestFailedJSONImportReportsErrorCode(t *testing.T) {
 				err := tc.command.Execute()
 				_, printed := errors.AsType[proxiedChildError](err)
 				require.True(printed, "the client must not print the error again: %v", err)
+				require.Equal(4, ExitCode(err))
 				require.Empty(stdout.String())
 				if !asJSON {
 					require.Contains(stderr.String(), "Error: open ")
@@ -268,8 +269,8 @@ func TestFailedJSONImportReportsErrorCode(t *testing.T) {
 					Error cliErrorRecord `json:"error"`
 				}
 				require.NoError(json.Unmarshal(stderr.Bytes(), &result), stderr.String())
-				require.Equal("unavailable", result.Error.Code)
-				require.Equal(7, result.Error.ExitCode)
+				require.Equal("not_found", result.Error.Code)
+				require.Equal(4, result.Error.ExitCode)
 				require.Contains(result.Error.Message, "missing.zip")
 				require.Empty(result.Error.Hint, "the daemon is running, so starting it is no help")
 			})
@@ -311,7 +312,7 @@ func TestImportCommandRunsOnDaemonArchiveFromCallerDirectory(t *testing.T) {
 	var stderr bytes.Buffer
 	command.SetErr(&stderr)
 	command.SetArgs([]string{"absent"})
-	assert.Equal(1, ExitCode(command.Execute()))
+	assert.Equal(4, ExitCode(command.Execute()))
 	assert.Contains(stderr.String(), "Error: source directory not found")
 }
 

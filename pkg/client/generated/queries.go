@@ -269,6 +269,9 @@ type ListCLIIdentitiesQuery struct {
 type GetCLIMessageQuery struct {
 	// ID Message numeric ID or source message ID
 	ID string `json:"id" validate:"required"`
+
+	// IncludeSenderClass Include sender authentication and sender class metadata (default true)
+	IncludeSenderClass *bool `json:"include_sender_class,omitempty"`
 }
 
 func (g GetCLIMessageQuery) Validate() error {

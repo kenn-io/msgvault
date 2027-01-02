@@ -560,6 +560,12 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	assert.NotRegexp(t, `CORRELATED SCALAR SUBQUERY [0-9]+\nSCAN p\b`, normalizedPlan)
 	// Both real history and draft-inclusive envelope use must probe the address index.
 	assert.Equal(t, 2, strings.Count(normalizedPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email"), normalizedPlan)
+	for _, before := range []int64{0, 1000} {
+		outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"first@example.test"}, nil, 0, before, 9)
+		outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+		assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+		assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+	}
 	source, err := st.GetOrCreateSource("gmail", "plan@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
@@ -570,6 +576,11 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	_, err = st.db.ExecContext(t.Context(), `WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM n WHERE id<600)
 		INSERT INTO messages(conversation_id, source_id, message_type, sender_id)
 		SELECT ?, ?, 'email', id FROM n`, conv, source.ID)
+	require.NoError(err)
+	_, err = st.db.ExecContext(t.Context(), `INSERT INTO message_recipients(message_id, participant_id, recipient_type, email_address)
+		SELECT id, CASE WHEN id % 3 = 0 THEN 1 ELSE 2 END, 'to',
+		       CASE WHEN id % 3 = 0 THEN 'sender-1@example.test' ELSE 'sender-2@example.test' END
+		FROM messages`)
 	require.NoError(err)
 	for _, stats := range []string{"absent", "analyzed"} {
 		if stats == "analyzed" {
@@ -585,6 +596,14 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 				query := fmt.Sprintf(identitySenderSelection, strings.TrimSuffix(strings.Repeat("?,", count), ","))
 				assert.Contains(t, plan(query, args...), "SEARCH m USING INDEX idx_messages_sender")
 			})
+		}
+		for _, scoped := range [][]int64{nil, {source.ID}} {
+			for _, before := range []int64{0, 1000} {
+				outQuery, outArgs := st.senderOutboundCandidateQuery([]string{"sender-1@example.test"}, scoped, 0, before, 9)
+				outPlan := strings.ReplaceAll(plan(outQuery, outArgs...), "USING COVERING INDEX", "USING INDEX")
+				assert.Contains(t, outPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email", outPlan)
+				assert.NotContains(t, outPlan, "USE TEMP B-TREE", outPlan)
+			}
 		}
 	}
 }

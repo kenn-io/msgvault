@@ -196,7 +196,13 @@ Reopening a reply loop clears the decision for one exact question.`,
 			return withLoopsClient(cmd, func(client *daemonclient.Client) error {
 				if _, err := client.ReopenLoop(cmd.Context(), id); err != nil {
 					if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Code == daemonclient.LoopDecisionNotFoundCode {
-						return errors.New(strconv.FormatInt(id, 10) + " has no done or snooze decision.")
+						return &cliError{
+							Kind:     cliNotFoundKind,
+							Code:     apiErr.Code,
+							Message:  strconv.FormatInt(id, 10) + " has no done or snooze decision.",
+							ExitCode: 4,
+							Err:      err,
+						}
 					}
 					return err
 				}
@@ -230,7 +236,13 @@ func runCommitmentDecision(cmd *cobra.Command, id, state string, until *time.Tim
 
 func loopActionError(id int64, err error) error {
 	if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Code == daemonclient.LoopNotFoundCode {
-		return errors.New(strconv.FormatInt(id, 10) + " isn't an open loop.")
+		return &cliError{
+			Kind:     cliNotFoundKind,
+			Code:     apiErr.Code,
+			Message:  strconv.FormatInt(id, 10) + " isn't an open loop.",
+			ExitCode: 4,
+			Err:      err,
+		}
 	}
 	return err
 }

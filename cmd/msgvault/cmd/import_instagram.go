@@ -21,9 +21,10 @@ your_instagram_activity/messages are supported; HTML, ZIP files, and other
 layouts are not imported.
 
 --account identifies the Instagram handle and --self-name marks sent messages
-on an exact decoded display-name match without confirming participant identity.
-Each run rereads the export, adding missing messages and media without deleting
-archived history.
+on an exact decoded display-name match. By default, the account owner's
+identity is confirmed automatically for this source unless
+--no-default-identity is set. Each run rereads the export, adding missing
+messages and media without deleting archived history.
 
 Examples:
   msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
@@ -41,6 +42,7 @@ Examples:
 	command.Flags().StringVar(&opts.Account, "account", "", "Instagram account handle (@ is optional; required)")
 	command.Flags().StringVar(&opts.SelfName, "self-name", "", "exact Instagram export display name for sent messages (required)")
 	command.Flags().IntVar(&opts.Limit, "limit", 0, "limit number of new messages per run (0 = unlimited)")
+	command.Flags().BoolVar(&opts.NoDefaultIdentity, "no-default-identity", false, "do not save the account's default identity automatically")
 	return command
 }
 
