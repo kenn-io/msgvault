@@ -322,8 +322,8 @@ func scanMediaChunk(rows *sql.Rows, result map[int64]waMedia) error {
 
 // fetchTemplates returns business template text, footer, and button labels from
 // message_template and message_template_button for a batch of message row IDs.
-func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
-	result := make(map[int64]string)
+func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64][3]string, error) {
+	result := make(map[int64][3]string)
 	if len(messageRowIDs) == 0 {
 		return result, nil
 	}
@@ -335,15 +335,6 @@ func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		hasColumn(ctx, db, "message_template_button", "text_data")
 	if (!hasContent && !hasFooter) && !hasButtons {
 		return result, nil
-	}
-
-	partsByMsg := make(map[int64][]string)
-	addPart := func(rowID int64, s string) {
-		s = strings.TrimSpace(s)
-		if s == "" || slices.Contains(partsByMsg[rowID], s) {
-			return
-		}
-		partsByMsg[rowID] = append(partsByMsg[rowID], s)
 	}
 
 	const chunkSize = 500
@@ -371,7 +362,7 @@ func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 				}
 				return nil, fmt.Errorf("fetch templates: %w", err)
 			}
-			if err := scanTemplateChunk(rows, addPart); err != nil {
+			if err := scanTemplateChunk(rows, result); err != nil {
 				return nil, err
 			}
 		}
@@ -381,6 +372,19 @@ func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		orderCol := "rowid"
 		if hasColumn(ctx, db, "message_template_button", "_id") {
 			orderCol = "_id"
+		}
+		addButton := func(rowID int64, s string) {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return
+			}
+			cur := result[rowID]
+			if cur[2] == "" {
+				cur[2] = s
+			} else if !slices.Contains(strings.Split(cur[2], "\n"), s) {
+				cur[2] += "\n" + s
+			}
+			result[rowID] = cur
 		}
 		for i := 0; i < len(messageRowIDs); i += chunkSize {
 			chunk := messageRowIDs[i:min(i+chunkSize, len(messageRowIDs))]
@@ -398,19 +402,16 @@ func fetchTemplates(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 				}
 				return nil, fmt.Errorf("fetch template buttons: %w", err)
 			}
-			if err := scanSingleTextChunk(rows, "template button", addPart); err != nil {
+			if err := scanSingleTextChunk(rows, "template button", addButton); err != nil {
 				return nil, err
 			}
 		}
 	}
 
-	for rowID, parts := range partsByMsg {
-		result[rowID] = strings.Join(parts, "\n")
-	}
 	return result, nil
 }
 
-func scanTemplateChunk(rows *sql.Rows, addPart func(int64, string)) error {
+func scanTemplateChunk(rows *sql.Rows, result map[int64][3]string) error {
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var rowID int64
@@ -418,11 +419,19 @@ func scanTemplateChunk(rows *sql.Rows, addPart func(int64, string)) error {
 		if err := rows.Scan(&rowID, &content, &footer); err != nil {
 			return fmt.Errorf("scan template: %w", err)
 		}
+		cur := result[rowID]
 		if content.Valid {
-			addPart(rowID, content.String)
+			if s := strings.TrimSpace(content.String); s != "" && cur[0] == "" {
+				cur[0] = s
+			}
 		}
 		if footer.Valid {
-			addPart(rowID, footer.String)
+			if s := strings.TrimSpace(footer.String); s != "" && cur[1] == "" {
+				cur[1] = s
+			}
+		}
+		if cur[0] != "" || cur[1] != "" {
+			result[rowID] = cur
 		}
 	}
 	return rows.Err()
@@ -666,10 +675,10 @@ func formatVCardContacts(raw string) string {
 	return strings.Join(formatted, "\n\n")
 }
 
-// fetchLocations returns formatted location text from message_location for a
+// fetchLocations returns structured location parts from message_location for a
 // batch of message row IDs.
-func fetchLocations(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64]string, error) {
-	result := make(map[int64]string)
+func fetchLocations(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map[int64][4]string, error) {
+	result := make(map[int64][4]string)
 	if len(messageRowIDs) == 0 || !hasColumn(ctx, db, "message_location", "message_row_id") {
 		return result, nil
 	}
@@ -712,7 +721,7 @@ func fetchLocations(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 	return result, nil
 }
 
-func scanLocationChunk(rows *sql.Rows, result map[int64]string) error {
+func scanLocationChunk(rows *sql.Rows, result map[int64][4]string) error {
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var rowID int64
@@ -726,35 +735,19 @@ func scanLocationChunk(rows *sql.Rows, result map[int64]string) error {
 			finalLat.Valid && finalLon.Valid && (finalLat.Float64 != 0 || finalLon.Float64 != 0) {
 			useLat, useLon = finalLat, finalLon
 		}
-		if formatted := formatLocationText(name.String, addr.String, url.String, useLat, useLon); formatted != "" {
-			result[rowID] = formatted
+		parts := [4]string{
+			strings.TrimSpace(name.String),
+			strings.TrimSpace(addr.String),
+			strings.TrimSpace(url.String),
+		}
+		if useLat.Valid && useLon.Valid && (useLat.Float64 != 0 || useLon.Float64 != 0) {
+			parts[3] = fmt.Sprintf("%.6f, %.6f", useLat.Float64, useLon.Float64)
+		}
+		if parts != ([4]string{}) {
+			result[rowID] = parts
 		}
 	}
 	return rows.Err()
-}
-
-func formatLocationText(name, addr, url string, lat, lon sql.NullFloat64) string {
-	name = strings.TrimSpace(name)
-	addr = strings.TrimSpace(addr)
-	url = strings.TrimSpace(url)
-	hasCoords := lat.Valid && lon.Valid && (lat.Float64 != 0 || lon.Float64 != 0)
-
-	var lines []string
-	if name != "" {
-		lines = append(lines, "Location: "+name)
-	} else if addr != "" || hasCoords || url != "" {
-		lines = append(lines, "Location")
-	}
-	if addr != "" && addr != name {
-		lines = append(lines, addr)
-	}
-	if hasCoords {
-		lines = append(lines, fmt.Sprintf("%.6f, %.6f", lat.Float64, lon.Float64))
-	}
-	if url != "" {
-		lines = append(lines, url)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func sqlInPlaceholders(ids []int64) (string, []any) {

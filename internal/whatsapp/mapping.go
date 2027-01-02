@@ -38,56 +38,142 @@ func mapConversation(chat waChat) (sourceConvID, convType, title string) {
 	return sourceConvID, convType, title
 }
 
-// composeAndroidMessageText builds the searchable plain-text body for an
-// Android WhatsApp message from text_data, media captions, voice transcripts,
-// business templates, interactive UI elements, contact cards, and locations.
-func composeAndroidMessageText(
+const (
+	partTextData      = "text_data"
+	partMediaCaption  = "media_caption"
+	partTranscription = "transcription"
+	partVCard         = "vcard"
+	partLocName       = "loc_name"
+	partLocAddress    = "loc_address"
+	partLocURL        = "loc_url"
+	partLocCoords     = "loc_coords"
+	partTplContent    = "tpl_content"
+	partTplFooter     = "tpl_footer"
+	partTplButtons    = "tpl_buttons"
+	partUI            = "ui"
+)
+
+func joinUniqueTrimmed(sep string, values ...string) string {
+	var out []string
+	for _, s := range values {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, sep)
+}
+
+func extractAndroidBodyParts(
 	waMsg waMessage,
 	media waMedia,
 	hasMedia bool,
-	templateText, uiText, vcardText, locationText string,
-) sql.NullString {
-	var parts []string
-	addVerbatim := func(s string) {
-		if s == "" || slices.Contains(parts, s) {
-			return
+	tpl [3]string,
+	uiText, vcardText string,
+	loc [4]string,
+) map[string]string {
+	parts := make(map[string]string)
+	set := func(k, v string) {
+		if v != "" {
+			parts[k] = v
 		}
-		parts = append(parts, s)
 	}
-	addTrimmed := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" || slices.Contains(parts, s) {
-			return
-		}
-		parts = append(parts, s)
-	}
-	// Preserve text_data and media_caption verbatim so existing whitespace and
-	// indentation match prior imports byte-for-byte.
-	if waMsg.TextData.Valid && waMsg.TextData.String != "" {
-		addVerbatim(waMsg.TextData.String)
+	if waMsg.TextData.Valid {
+		set(partTextData, waMsg.TextData.String)
 	}
 	if hasMedia {
-		if media.MediaCaption.Valid && media.MediaCaption.String != "" {
-			addVerbatim(media.MediaCaption.String)
+		if media.MediaCaption.Valid {
+			set(partMediaCaption, media.MediaCaption.String)
 		}
 		if media.RawTranscriptionText.Valid {
-			addTrimmed(media.RawTranscriptionText.String)
+			set(partTranscription, strings.TrimSpace(media.RawTranscriptionText.String))
 		}
 	}
-	// Always include contact card and location details even when a live
-	// location carries a text_data caption; deduplication keeps text clean.
-	addTrimmed(vcardText)
-	addTrimmed(locationText)
-	// Preserve message.text_data on type 62 (and any message with text_data),
-	// falling back to business template and UI element text when text_data is empty.
-	if !waMsg.TextData.Valid || strings.TrimSpace(waMsg.TextData.String) == "" {
-		addTrimmed(templateText)
-		addTrimmed(uiText)
+	set(partVCard, strings.TrimSpace(vcardText))
+	set(partLocName, loc[0])
+	set(partLocAddress, loc[1])
+	set(partLocURL, loc[2])
+	set(partLocCoords, loc[3])
+	set(partTplContent, tpl[0])
+	set(partTplFooter, tpl[1])
+	set(partTplButtons, tpl[2])
+	set(partUI, strings.TrimSpace(uiText))
+	if len(parts) == 0 {
+		return nil
 	}
+	return parts
+}
+
+func composeAndroidBodyParts(parts map[string]string) sql.NullString {
 	if len(parts) == 0 {
 		return sql.NullString{}
 	}
-	return sql.NullString{String: strings.Join(parts, "\n\n"), Valid: true}
+	var blocks []string
+	add := func(s string) {
+		if s != "" && !slices.Contains(blocks, s) {
+			blocks = append(blocks, s)
+		}
+	}
+	add(parts[partTextData])
+	add(parts[partMediaCaption])
+	add(strings.TrimSpace(parts[partTranscription]))
+	add(strings.TrimSpace(parts[partVCard]))
+	add(joinUniqueTrimmed("\n", parts[partLocName], parts[partLocAddress], parts[partLocURL], parts[partLocCoords]))
+	if strings.TrimSpace(parts[partTextData]) == "" {
+		tplLines := []string{parts[partTplContent], parts[partTplFooter]}
+		if parts[partTplButtons] != "" {
+			tplLines = append(tplLines, strings.Split(parts[partTplButtons], "\n")...)
+		}
+		add(joinUniqueTrimmed("\n", tplLines...))
+		add(strings.TrimSpace(parts[partUI]))
+	}
+	if len(blocks) == 0 {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: strings.Join(blocks, "\n\n"), Valid: true}
+}
+
+func mergeAndroidBodyParts(saved, incoming map[string]string, aliasOnly bool) map[string]string {
+	out := make(map[string]string, len(saved)+len(incoming))
+	for k, v := range saved {
+		if v != "" {
+			out[k] = v
+		}
+	}
+	for k, v := range incoming {
+		if v == "" || (aliasOnly && out[k] != "") {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func androidAllLegacyPartsPresent(messageType int, priorTextData string, incoming map[string]string) bool {
+	if len(incoming) == 0 || (priorTextData != "" && incoming[partTextData] == "") {
+		return false
+	}
+	switch messageType {
+	case 5, 16:
+		return incoming[partLocName] != "" && incoming[partLocAddress] != "" &&
+			incoming[partLocURL] != "" && incoming[partLocCoords] != ""
+	case 27, 32:
+		return incoming[partTextData] != "" ||
+			(incoming[partTplContent] != "" && incoming[partTplFooter] != "" && incoming[partTplButtons] != "")
+	case 46, 55, 62:
+		return incoming[partTextData] != "" || incoming[partUI] != ""
+	case 2, 82:
+		return incoming[partTranscription] != ""
+	case 4, 14:
+		return incoming[partVCard] != ""
+	case 1, 3, 9, 13, 20, 42, 43:
+		return incoming[partMediaCaption] != ""
+	default:
+		return incoming[partTextData] != ""
+	}
 }
 
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
