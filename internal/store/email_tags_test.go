@@ -525,3 +525,91 @@ func TestMicrosoftMailCategoriesDeduplicateSnapshotCaseVariants(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM labels WHERE source_id=?`), source.ID).Scan(&count))
 	assert.Equal(1, count)
 }
+
+func TestEmailTagsGmailRecreatedLabelDoesNotInheritOldMail(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, source, first := tagFixture(t, "gmail", "message-1")
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags fixture")
+	require.NoError(err)
+	second, err := st.UpsertMessage(&store.Message{SourceID: source.ID, SourceMessageID: "message-2", ConversationID: conversation, MessageType: "email"})
+	require.NoError(err)
+
+	labels, err := st.EnsureLabelsBatch(t.Context(), source.ID, map[string]store.LabelInfo{
+		"INBOX":   {Name: "INBOX", Type: "system"},
+		"Label_1": {Name: "Clients", Type: "user"},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(first, []int64{labels["INBOX"], labels["Label_1"]}))
+	require.NoError(st.ReplaceMessageLabels(second, []int64{labels["INBOX"]}))
+
+	// Gmail deleted Label_1 ("Clients") and created Label_2 ("Clients").
+	// Applying Label_2 to second via message-tags must detach Label_1 from first.
+	target, err := st.EmailTagTargetContext(t.Context(), second, "")
+	require.NoError(err)
+	revBefore, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	require.NoError(st.SaveEmailTagsContext(t.Context(), target, &emailtags.MessageTagResult{
+		Provider:      "gmail",
+		Tags:          []string{"INBOX", "Label_2"},
+		AvailableTags: []emailtags.MessageTag{{ID: "Label_2", Name: "Clients"}},
+		Verified:      true,
+	}))
+
+	revAfter, err := st.DerivedDataRevisionContext(t.Context())
+	require.NoError(err)
+	assert.Greater(revAfter, revBefore)
+
+	firstMsg, err := st.GetMessage(first)
+	require.NoError(err)
+	assert.Equal([]string{"INBOX"}, firstMsg.Labels)
+
+	secondMsg, err := st.GetMessage(second)
+	require.NoError(err)
+	assert.ElementsMatch([]string{"INBOX", "Clients"}, secondMsg.Labels)
+
+	assert.Equal([]int64{second}, searchIDs(t, st, "label:Clients"))
+}
+
+func TestEmailTagsGmailRenamedLabelPreservesMembersWhenNewLabelTakesOldName(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st, source, first := tagFixture(t, "gmail", "message-1")
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Tags fixture")
+	require.NoError(err)
+	second, err := st.UpsertMessage(&store.Message{SourceID: source.ID, SourceMessageID: "message-2", ConversationID: conversation, MessageType: "email"})
+	require.NoError(err)
+
+	labels, err := st.EnsureLabelsBatch(t.Context(), source.ID, map[string]store.LabelInfo{
+		"INBOX":   {Name: "INBOX", Type: "system"},
+		"Label_1": {Name: "Clients", Type: "user"},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageLabels(first, []int64{labels["INBOX"], labels["Label_1"]}))
+	require.NoError(st.ReplaceMessageLabels(second, []int64{labels["INBOX"]}))
+
+	// Gmail renamed Label_1 to "Archive" (still live in AvailableTags) and
+	// created Label_2 named "Clients". first keeps Label_1 under "Archive".
+	target, err := st.EmailTagTargetContext(t.Context(), second, "")
+	require.NoError(err)
+	require.NoError(st.SaveEmailTagsContext(t.Context(), target, &emailtags.MessageTagResult{
+		Provider: "gmail",
+		Tags:     []string{"INBOX", "Label_2"},
+		AvailableTags: []emailtags.MessageTag{
+			{ID: "Label_1", Name: "Archive"},
+			{ID: "Label_2", Name: "Clients"},
+		},
+		Verified: true,
+	}))
+
+	firstMsg, err := st.GetMessage(first)
+	require.NoError(err)
+	assert.ElementsMatch([]string{"INBOX", "Archive"}, firstMsg.Labels)
+
+	secondMsg, err := st.GetMessage(second)
+	require.NoError(err)
+	assert.ElementsMatch([]string{"INBOX", "Clients"}, secondMsg.Labels)
+
+	assert.Equal([]int64{first}, searchIDs(t, st, "label:Archive"))
+	assert.Equal([]int64{second}, searchIDs(t, st, "label:Clients"))
+}

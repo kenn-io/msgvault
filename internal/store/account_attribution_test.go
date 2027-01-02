@@ -605,16 +605,33 @@ func TestAccountAttributionLabelDefinitionChanges(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(searchIDs(t, f.st, "received:"+attrSink), id, "clearing the Sent role re-derives members")
 
-	// A Gmail name upsert that turns a label into SENT.
+	// A Gmail name upsert that adopts an imported (un-ID'd) label into SENT.
 	g := newAttrFixtureOn(t, f.st, "gmail", "gmail-owner@example.net")
 	g.confirm("gmail-owner@example.net")
-	userLabel, err := f.st.EnsureLabel(t.Context(), g.source.ID, "Label_7", "Sent Mail", "user")
-	require.NoError(err)
-	gid := g.persist(attrMail{raw: "Delivered-To: gmail-owner@example.net\r\n\r\nbody", labels: []int64{userLabel}})
+	var importedSent int64
+	require.NoError(f.st.DB().QueryRowContext(t.Context(), f.st.Rebind(
+		`INSERT INTO labels (source_id, name, label_type) VALUES (?, 'Sent Mail', 'user') RETURNING id`), g.source.ID).Scan(&importedSent))
+	gid := g.persist(attrMail{raw: "Delivered-To: gmail-owner@example.net\r\n\r\nbody", labels: []int64{importedSent}})
 	assert.Contains(searchIDs(t, f.st, "received:gmail-owner@example.net"), gid)
 	_, err = f.st.EnsureLabel(t.Context(), g.source.ID, "SENT", "Sent Mail", "system")
 	require.NoError(err)
 	assert.NotContains(searchIDs(t, f.st, "received:gmail-owner@example.net"), gid)
+
+	// Replacing a deleted Gmail label that carried outbound evidence drops its
+	// stale memberships and refreshes former members back to received.
+	gr := newAttrFixtureOn(t, f.st, "gmail", "gmail-replaced@example.net")
+	gr.confirm("gmail-replaced@example.net")
+	replacedLabels, err := f.st.EnsureLabelsBatch(t.Context(), gr.source.ID, map[string]store.LabelInfo{
+		"Label_old": {Name: "Outgoing", Type: "user", SystemRole: store.LabelSystemRoleSent},
+	})
+	require.NoError(err)
+	grid := gr.persist(attrMail{raw: "Delivered-To: gmail-replaced@example.net\r\n\r\nbody", labels: []int64{replacedLabels["Label_old"]}})
+	assert.NotContains(searchIDs(t, f.st, "received:gmail-replaced@example.net"), grid)
+	_, err = f.st.EnsureLabelsBatch(t.Context(), gr.source.ID, map[string]store.LabelInfo{
+		"Label_new": {Name: "Outgoing", Type: "user"},
+	})
+	require.NoError(err)
+	assert.Contains(searchIDs(t, f.st, "received:gmail-replaced@example.net"), grid, "former members of a replaced Gmail label lose its outbound evidence")
 
 	// mergeLabelByName folds a Sent label into a non-Sent one.
 	m := newAttrFixtureOn(t, f.st, "mbox", "merge@example.net")

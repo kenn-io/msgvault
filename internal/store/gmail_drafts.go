@@ -609,7 +609,7 @@ func prepareGmailDraftMessage(
 			Info:          LabelInfo{Name: "DRAFT", Type: "system"},
 		})
 	}
-	labelIDs, err := ensureMessageLabelRefsWith(boundQuerier{ctx: ctx, q: tx}, sourceID, refs, labelFlipsTx(ctx, tx, sourceID))
+	labelIDs, _, err := ensureMessageLabelRefsWith(boundQuerier{ctx: ctx, q: tx}, sourceID, refs, labelFlipsTx(ctx, tx, sourceID))
 	if err != nil {
 		return nil, fmt.Errorf("resolve Gmail draft labels: %w", err)
 	}

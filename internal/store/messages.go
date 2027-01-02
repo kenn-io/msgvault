@@ -3150,12 +3150,17 @@ func (s *Store) PersistRepairMessageWithParticipantsContext(
 				data.Message.SourceID, data.Message.SourceMessageID,
 			)
 		}
-		labelIDs, err := ensureMessageLabelRefsWith(
+		labelIDs, removed, err := ensureMessageLabelRefsWith(
 			boundQuerier{ctx: ctx, q: tx}, expected.SourceID, data.LabelRefs,
 			labelFlipsTx(ctx, tx, expected.SourceID),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("resolve repair message labels: %w", err)
+		}
+		if removed {
+			if err := s.bumpDerivedDataRevisionContext(ctx, tx, true); err != nil {
+				return nil, err
+			}
 		}
 		prepared := *data
 		prepared.LabelIDs = labelIDs
@@ -4151,14 +4156,22 @@ func (s *Store) EnsureLabel(
 		return 0, err
 	}
 	err = s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
-		if err := labelFlipsTx(ctx, tx, sourceID).captureLabels([]string{sourceLabelID}, []string{name}); err != nil {
+		flips := labelFlipsTx(ctx, tx, sourceID)
+		if err := flips.captureLabels([]string{sourceLabelID}, []string{name}); err != nil {
 			return err
 		}
+		var removed bool
 		var txErr error
-		id, txErr = ensureLabelWith(
-			boundQuerier{ctx: ctx, q: tx}, sourceID, sourceLabelID, name, labelType, nil,
+		id, removed, txErr = ensureLabelWith(
+			boundQuerier{ctx: ctx, q: tx}, sourceID, sourceLabelID, name, labelType, nil, flips,
 		)
-		return txErr
+		if txErr != nil {
+			return txErr
+		}
+		if removed {
+			return s.bumpDerivedDataRevisionContext(ctx, tx, true)
+		}
+		return nil
 	})
 	return id, err
 }
@@ -4171,16 +4184,22 @@ func (s *Store) EnsureLabel(
 // Labels are identified by source_label_id (Gmail label ID) but have a
 // UNIQUE constraint on (source_id, name). This function handles:
 //   - Existing label found by source_label_id: updates name if renamed
-//   - Name conflict with different source_label_id: upserts, adopting
-//     the new source_label_id (handles deleted+recreated labels, imports)
+//   - Name conflict with a deleted Gmail label (distinct non-empty
+//     source_label_id on a Gmail source): removes the stale label and its
+//     message associations so the new or renamed label does not inherit mail
+//     from the deleted label
+//   - Name conflict with an un-ID'd label (NULL/empty source_label_id, e.g.
+//     from an import or source merge) or on non-Gmail sources: adopts or merges
+//     the row in place by name
 func ensureLabelWith(
 	q querier,
 	sourceID int64,
 	sourceLabelID, name, labelType string,
 	systemRole *string,
-) (int64, error) {
+	flips *labelOutboundFlips,
+) (int64, bool, error) {
 	if err := preserveArchivedLabelName(q, sourceID, name); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// Look up by canonical identifier (Gmail label ID).
 	var id int64
@@ -4201,47 +4220,78 @@ func ensureLabelWith(
 						UPDATE labels SET label_type = ?, system_role = ?
 						WHERE id = ?
 					`, labelType, labelSystemRoleValue(*systemRole), id); err != nil {
-						return 0, fmt.Errorf("update label type and role: %w", err)
+						return 0, false, fmt.Errorf("update label type and role: %w", err)
 					}
-					return id, nil
+					return id, false, nil
 				}
 				if _, err = q.Exec(`
 					UPDATE labels SET label_type = ?
 					WHERE id = ?
 				`, labelType, id); err != nil {
-					return 0, fmt.Errorf("update label type: %w", err)
+					return 0, false, fmt.Errorf("update label type: %w", err)
 				}
 			}
-			return id, nil
+			return id, false, nil
 		}
-		// Label was renamed — update the name. If another row already
-		// claims the target name, merge it: move its message-label
-		// associations to the canonical row and delete the stale one.
-		if err = mergeLabelByName(q, sourceID, name, id); err != nil {
-			return 0, err
+		// Label was renamed — update the name. If another row already claims
+		// the target name, either drop it (a deleted Gmail label) or merge its
+		// message-label associations into the canonical row.
+		membershipsRemoved, err := mergeLabelByName(q, sourceID, name, id, flips)
+		if err != nil {
+			return 0, false, err
 		}
 		if systemRole != nil {
 			if _, err = q.Exec(`
 				UPDATE labels SET name = ?, label_type = ?, system_role = ?
 				WHERE id = ?
 			`, name, labelType, labelSystemRoleValue(*systemRole), id); err != nil {
-				return 0, fmt.Errorf("update label name and role: %w", err)
+				return 0, false, fmt.Errorf("update label name and role: %w", err)
 			}
 		} else if _, err = q.Exec(`
 			UPDATE labels SET name = ?, label_type = ?
 			WHERE id = ?
 		`, name, labelType, id); err != nil {
-			return 0, fmt.Errorf("update label name: %w", err)
+			return 0, false, fmt.Errorf("update label name: %w", err)
 		}
-		return id, nil
+		return id, membershipsRemoved, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, false, err
 	}
 
-	// Not found by source_label_id — upsert by name. Handles the case
-	// where a label with this name exists from a previous import or
-	// with a stale/NULL source_label_id.
+	// Not found by source_label_id. On Gmail, an existing row with this name
+	// and a different non-empty provider ID belonged to a deleted Gmail label:
+	// drop it and its stale memberships rather than attaching old mail to the
+	// newly created label. Imported/merged rows without a provider ID are still
+	// adopted in place below.
+	membershipsRemoved := false
+	if sourceLabelID != "" {
+		var conflictID int64
+		var conflictSourceLabelID sql.NullString
+		err = q.QueryRow(`
+			SELECT id, source_label_id FROM labels
+			WHERE source_id = ? AND name = ?
+		`, sourceID, name).Scan(&conflictID, &conflictSourceLabelID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, false, fmt.Errorf("find conflicting label: %w", err)
+		}
+		if err == nil && conflictSourceLabelID.Valid && conflictSourceLabelID.String != "" {
+			isGmail, err := isGmailSource(q, sourceID)
+			if err != nil {
+				return 0, false, err
+			}
+			if isGmail {
+				membershipsRemoved, err = dropDeletedGmailLabel(q, conflictID, flips)
+				if err != nil {
+					return 0, false, err
+				}
+			}
+		}
+	}
+
+	// Upsert by name. Handles the case where a label with this name exists
+	// from a previous import or with a NULL/empty source_label_id, or on
+	// non-Gmail sources.
 	if systemRole != nil {
 		if _, err = q.Exec(`
 			INSERT INTO labels (source_id, source_label_id, name, label_type, system_role)
@@ -4251,7 +4301,7 @@ func ensureLabelWith(
 				label_type = excluded.label_type,
 				system_role = excluded.system_role
 		`, sourceID, sourceLabelID, name, labelType, labelSystemRoleValue(*systemRole)); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	} else if _, err = q.Exec(`
 		INSERT INTO labels (source_id, source_label_id, name, label_type)
@@ -4260,16 +4310,49 @@ func ensureLabelWith(
 			source_label_id = excluded.source_label_id,
 			label_type = excluded.label_type
 	`, sourceID, sourceLabelID, name, labelType); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
 	err = q.QueryRow(`
 		SELECT id FROM labels WHERE source_id = ? AND name = ?
 	`, sourceID, name).Scan(&id)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, membershipsRemoved, nil
+}
+
+func isGmailSource(q querier, sourceID int64) (bool, error) {
+	var sourceType string
+	err := q.QueryRow(`SELECT source_type FROM sources WHERE id = ?`, sourceID).Scan(&sourceType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read source type for source %d: %w", sourceID, err)
+	}
+	return sourceType == "gmail", nil
+}
+
+// dropDeletedGmailLabel removes a replaced Gmail label row and its stale
+// message associations so a newly created or renamed label taking the same
+// name does not inherit archived mail from the deleted label.
+func dropDeletedGmailLabel(q querier, labelID int64, flips *labelOutboundFlips) (bool, error) {
+	if err := flips.captureDeletedLabelMembers(labelID); err != nil {
+		return false, err
+	}
+	res, err := q.Exec(`DELETE FROM message_labels WHERE label_id = ?`, labelID)
+	if err != nil {
+		return false, fmt.Errorf("delete stale label associations: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count deleted label associations: %w", err)
+	}
+	if _, err := q.Exec(`DELETE FROM labels WHERE id = ?`, labelID); err != nil {
+		return false, fmt.Errorf("delete stale label: %w", err)
+	}
+	return affected > 0, nil
 }
 
 // preserveArchivedLabelName keeps merged role evidence separate when a live
@@ -4317,22 +4400,35 @@ func labelSystemRoleMatches(existing sql.NullString, systemRole string) bool {
 	return existing.Valid && existing.String == systemRole
 }
 
-// mergeLabelByName finds a label with the given name (excluding keepID)
-// and merges it into keepID: message-label associations are reassigned
-// and the stale row is deleted. No-op if no conflicting label exists.
+// mergeLabelByName resolves a label with the given name (excluding keepID):
+// on Gmail, a conflicting row with a non-empty provider ID belonged to a
+// deleted Gmail label, so its stale memberships and row are dropped rather than
+// reassigned onto keepID; otherwise (imported/un-ID'd labels or non-Gmail
+// sources) its message-label associations are reassigned to keepID and the
+// stale row is deleted. No-op if no conflicting label exists.
 func mergeLabelByName(
-	q querier, sourceID int64, name string, keepID int64,
-) error {
+	q querier, sourceID int64, name string, keepID int64, flips *labelOutboundFlips,
+) (bool, error) {
 	var conflictID int64
+	var conflictSourceLabelID sql.NullString
 	err := q.QueryRow(`
-		SELECT id FROM labels
+		SELECT id, source_label_id FROM labels
 		WHERE source_id = ? AND name = ? AND id != ?
-	`, sourceID, name, keepID).Scan(&conflictID)
+	`, sourceID, name, keepID).Scan(&conflictID, &conflictSourceLabelID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("find conflicting label: %w", err)
+		return false, fmt.Errorf("find conflicting label: %w", err)
+	}
+	if conflictSourceLabelID.Valid && conflictSourceLabelID.String != "" {
+		isGmail, err := isGmailSource(q, sourceID)
+		if err != nil {
+			return false, err
+		}
+		if isGmail {
+			return dropDeletedGmailLabel(q, conflictID, flips)
+		}
 	}
 	// Drop associations that would conflict after reassignment (message
 	// already linked to keepID). This is the portable equivalent of
@@ -4345,20 +4441,20 @@ func mergeLabelByName(
 			SELECT message_id FROM message_labels WHERE label_id = ?
 		)
 	`, conflictID, keepID); err != nil {
-		return fmt.Errorf("drop conflicting associations: %w", err)
+		return false, fmt.Errorf("drop conflicting associations: %w", err)
 	}
 	// Reassign the remaining associations (no PK violations possible now).
 	if _, err = q.Exec(`
 		UPDATE message_labels SET label_id = ? WHERE label_id = ?
 	`, keepID, conflictID); err != nil {
-		return fmt.Errorf("reassign label associations: %w", err)
+		return false, fmt.Errorf("reassign label associations: %w", err)
 	}
 	if _, err = q.Exec(`
 		DELETE FROM labels WHERE id = ?
 	`, conflictID); err != nil {
-		return fmt.Errorf("delete conflicting label: %w", err)
+		return false, fmt.Errorf("delete conflicting label: %w", err)
 	}
-	return nil
+	return false, nil
 }
 
 // LabelInfo holds the name and type for a label to be ensured.
@@ -4387,9 +4483,16 @@ func (s *Store) EnsureLabelsBatch(
 ) (map[string]int64, error) {
 	var result map[string]int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		var removed bool
 		var err error
-		result, err = ensureLabelsBatchWith(boundQuerier{ctx: ctx, q: tx}, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
-		return err
+		result, removed, err = ensureLabelsBatchWith(boundQuerier{ctx: ctx, q: tx}, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
+		if err != nil {
+			return err
+		}
+		if removed {
+			return s.bumpDerivedDataRevisionContext(ctx, tx, true)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -4399,9 +4502,11 @@ func (s *Store) EnsureLabelsBatch(
 
 // ensureLabelsBatchWith captures the outbound evidence of every label it can
 // touch into flips, which the attribution entry applies before commit.
+// It also reports whether stale message_labels rows were removed from replaced
+// Gmail labels so the caller can advance derived_data_revision.
 func ensureLabelsBatchWith(
 	q querier, sourceID int64, labels map[string]LabelInfo, flips *labelOutboundFlips,
-) (map[string]int64, error) {
+) (map[string]int64, bool, error) {
 	sourceLabelIDs := make([]string, 0, len(labels))
 	names := make([]string, 0, len(labels))
 	for sourceLabelID, info := range labels {
@@ -4409,7 +4514,7 @@ func ensureLabelsBatchWith(
 		names = append(names, info.Name)
 	}
 	if err := flips.captureLabels(sourceLabelIDs, names); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	result := make(map[string]int64, len(labels))
 	// Phase 1: Move all renamed labels to temporary names so that cross-renames
@@ -4425,42 +4530,46 @@ func ensureLabelsBatchWith(
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("check label %s: %w", sourceLabelID, err)
+			return nil, false, fmt.Errorf("check label %s: %w", sourceLabelID, err)
 		}
 		tempName := fmt.Sprintf("\x01__msgvault_pending_rename__%d", id)
 		if _, err = q.Exec(`UPDATE labels SET name = ? WHERE id = ?`, tempName, id); err != nil {
-			return nil, fmt.Errorf("clear name for label %s: %w", sourceLabelID, err)
+			return nil, false, fmt.Errorf("clear name for label %s: %w", sourceLabelID, err)
 		}
 	}
 
 	// Phase 2: Apply final descriptors. Any remaining name conflict belongs to
 	// a label outside this snapshot. ensureLabelWith preserves archived roles
 	// before reconciling ordinary provider name conflicts.
+	membershipsRemoved := false
 	for sourceLabelID, info := range labels {
-		id, err := ensureLabelWith(
-			q, sourceID, sourceLabelID, info.Name, info.Type, &info.SystemRole,
+		id, removed, err := ensureLabelWith(
+			q, sourceID, sourceLabelID, info.Name, info.Type, &info.SystemRole, flips,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if removed {
+			membershipsRemoved = true
 		}
 		result[sourceLabelID] = id
 	}
-	return result, nil
+	return result, membershipsRemoved, nil
 }
 
 func ensureMessageLabelRefsWith(
 	q querier, sourceID int64, refs []MessageLabelRef, flips *labelOutboundFlips,
-) ([]int64, error) {
+) ([]int64, bool, error) {
 	labels := make(map[string]LabelInfo, len(refs))
 	for _, ref := range refs {
 		if ref.SourceLabelID == "" {
-			return nil, errors.New("message label reference requires a source label ID")
+			return nil, false, errors.New("message label reference requires a source label ID")
 		}
 		labels[ref.SourceLabelID] = ref.Info
 	}
-	resolved, err := ensureLabelsBatchWith(q, sourceID, labels, flips)
+	resolved, removed, err := ensureLabelsBatchWith(q, sourceID, labels, flips)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ids := make([]int64, 0, len(refs))
 	seen := make(map[int64]struct{}, len(refs))
@@ -4472,7 +4581,7 @@ func ensureMessageLabelRefsWith(
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
-	return ids, nil
+	return ids, removed, nil
 }
 
 // MessageLabelIDsContext returns the labels currently assigned to a message.

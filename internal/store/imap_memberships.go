@@ -1599,11 +1599,12 @@ func ensureIMAPMailboxLabel(ctx context.Context, tx *loggedTx, sourceID int64, m
 	// have no ctx of their own, so it takes a querier rather than a context.
 	// boundQuerier carries ctx to its statements without changing that
 	// signature or any other caller.
-	if err := labelFlipsTx(ctx, tx, sourceID).captureLabels(nil, []string{mailbox}); err != nil {
+	flips := labelFlipsTx(ctx, tx, sourceID)
+	if err := flips.captureLabels(nil, []string{mailbox}); err != nil {
 		return 0, err
 	}
-	labelID, err = ensureLabelWith(
-		boundQuerier{ctx: ctx, q: tx}, sourceID, mailbox, mailbox, "user", nil,
+	labelID, _, err = ensureLabelWith(
+		boundQuerier{ctx: ctx, q: tx}, sourceID, mailbox, mailbox, "user", nil, flips,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("ensure label for IMAP mailbox %q: %w", mailbox, err)
