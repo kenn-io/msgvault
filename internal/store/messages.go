@@ -4915,6 +4915,30 @@ func (s *Store) SetMessageReplyContext(ctx context.Context, messageID, replyToMe
 	})
 }
 
+// ClearMessageReplyContext clears reply_to_message_id on an archived message
+// when a later import proves an earlier reply link points to the wrong message
+// and no single replacement target can be determined unambiguously.
+func (s *Store) ClearMessageReplyContext(ctx context.Context, messageID int64) error {
+	return s.withConversationPolicyReplyTx(ctx, 0, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		var convID, priorReply sql.NullInt64
+		err := q.QueryRow(`SELECT conversation_id, reply_to_message_id FROM messages WHERE id=?`, messageID).Scan(&convID, &priorReply)
+		if errors.Is(err, sql.ErrNoRows) || !priorReply.Valid {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(`UPDATE messages SET reply_to_message_id=NULL WHERE id=?`, messageID); err != nil {
+			return err
+		}
+		return markConversationPolicyActivityDirtyWith(q, convID.Int64)
+	})
+}
+
 // ClearMessageRepliesContext removes generic reply links from the supplied
 // source messages. Importers use it before recomputing heuristic links from a
 // complete provider snapshot, so a newly ambiguous relationship is not kept.

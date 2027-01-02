@@ -230,13 +230,17 @@ messages (types 15 and 64), disappearing-message timer changes (types 36 and
 56), polls (type 66), albums (type 99), advanced chat privacy notices (type
 112), and hidden protocol rows (types 87 and 116). Any remaining imported
 message without text or attachment metadata is reported as an empty message in
-the summary.
+the summary. Re-importing an incomplete Android database keeps previously
+archived captions, footers, addresses, transcripts, and stored files; importing
+a complete database restores missing fields.
 
 **Skipped Apple message types.** Apple `ChatStorage.sqlite` imports archive
 text (type 0), URLs (type 7), and captioned images, videos, documents, and GIFs
 (types 1, 2, 8, and 11). Uncaptioned media messages, voice notes (type 3), and
 stickers (type 15) are skipped and reported separately in the summary, along
-with system notices, calls, deleted rows, contact cards, and locations.
+with system notices, calls, deleted rows, contact cards, and locations. Because
+uncaptioned rows are skipped, Apple imports keep captions that were later
+removed, even with `--full`.
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers.

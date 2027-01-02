@@ -1095,3 +1095,416 @@ func TestImportAppleUncaptionedDoesNotClearAndroidOrMissingMediaItemAndFractiona
 	require.Len(t, vidAtts, 1)
 	assert.Equal(t, int64(12500), vidAtts[0].DurationMS)
 }
+
+func createAndroidFullAndIncompleteDBs(t *testing.T) (string, string) {
+	t.Helper()
+	fullDB := createAndroidBaseDB(t, `
+		CREATE TABLE message_template (
+			message_row_id INTEGER PRIMARY KEY,
+			content_text_data TEXT,
+			footer_text_data TEXT
+		);
+		CREATE TABLE message_template_button (
+			_id INTEGER PRIMARY KEY,
+			message_row_id INTEGER,
+			text_data TEXT
+		);
+		CREATE TABLE message_location (
+			message_row_id INTEGER PRIMARY KEY,
+			latitude REAL,
+			longitude REAL,
+			place_name TEXT,
+			place_address TEXT,
+			url TEXT,
+			live_location_final_latitude REAL,
+			live_location_final_longitude REAL
+		);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'tpl-1', 1, 1700000001000, 27, NULL, 0, 0),
+			(2, 10, 0, 'loc-1', 1, 1700000002000, 5, NULL, 0, 0),
+			(3, 10, 0, 'img-1', 1, 1700000003000, 1, NULL, 0, 0),
+			(4, 10, 0, 'doc-pre', 1, 1700000004000, 9, NULL, 0, 0),
+			(5, 10, 0, 'voice-1', 1, 1700000005000, 2, NULL, 0, 0),
+			(6, 10, 0, 'img-missing-row', 1, 1700000006000, 1, NULL, 0, 0),
+			(7, 10, 0, 'loc-missing-row', 1, 1700000007000, 5, NULL, 0, 0);
+		INSERT INTO message_template VALUES (1, 'Parcel arriving', 'Carrier Footer');
+		INSERT INTO message_template_button VALUES (10, 1, 'Track now');
+		INSERT INTO message_location VALUES
+			(2, 37.7749, -122.4194, 'Cafe Atlas', '99 Harbor Way', 'https://maps.example.com/atlas', NULL, NULL),
+			(7, 42.3601, -71.0589, 'Old Mill', '42 River Lane', 'https://maps.example.com/mill', NULL, NULL);
+		INSERT INTO message_media VALUES
+			(3, 'image/jpeg', 4096, 'Media/WhatsApp Images/pier.jpg', 800, 600, NULL, 'Sunset pier caption', NULL, NULL),
+			(4, 'application/pdf', 2048, 'Media/WhatsApp Documents/contract.pdf', NULL, NULL, NULL, 'Preupgrade contract caption', NULL, NULL),
+			(5, 'audio/ogg; codecs=opus', 1024, 'Media/WhatsApp Voice Notes/note.opus', NULL, NULL, 8, NULL, 'bring the cello tonight', NULL),
+			(6, 'image/jpeg', 3072, 'Media/WhatsApp Images/lantern.jpg', 640, 480, NULL, 'Lantern gallery caption', NULL, NULL);
+	`)
+
+	incompletePath := filepath.Join(t.TempDir(), "incomplete.db")
+	db, err := sql.Open("sqlite3", incompletePath)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+
+	_, err = db.ExecContext(t.Context(), `
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER, subject TEXT, group_type INTEGER DEFAULT 0, sort_timestamp INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, status INTEGER, starred INTEGER);
+		CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, mime_type TEXT, file_size INTEGER, file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER, media_caption TEXT);
+		CREATE TABLE message_template (message_row_id INTEGER PRIMARY KEY, content_text_data TEXT);
+		CREATE TABLE message_template_button (_id INTEGER PRIMARY KEY, message_row_id INTEGER, text_data TEXT);
+		CREATE TABLE message_location (message_row_id INTEGER PRIMARY KEY, latitude REAL, longitude REAL, place_name TEXT);
+		INSERT INTO jid VALUES (1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
+		INSERT INTO chat VALUES (10, 1, 0, NULL, 0, 1700000000000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'tpl-1', 1, 1700000001000, 27, NULL, 0, 0),
+			(2, 10, 0, 'loc-1', 1, 1700000002000, 5, NULL, 0, 0),
+			(3, 10, 0, 'img-1', 1, 1700000003000, 1, NULL, 0, 0),
+			(4, 10, 0, 'doc-pre', 1, 1700000004000, 9, NULL, 0, 0),
+			(5, 10, 0, 'voice-1', 1, 1700000005000, 2, NULL, 0, 0),
+			(6, 10, 0, 'img-missing-row', 1, 1700000006000, 1, NULL, 0, 0),
+			(7, 10, 0, 'loc-missing-row', 1, 1700000007000, 5, NULL, 0, 0);
+		INSERT INTO message_template VALUES (1, 'Parcel arriving');
+		INSERT INTO message_template_button VALUES (10, 1, 'Track now');
+		INSERT INTO message_location VALUES (2, 37.7749, -122.4194, 'Cafe Atlas');
+		INSERT INTO message_media VALUES
+			(3, 'image/jpeg', 4096, 'Media/WhatsApp Images/pier.jpg', 800, 600, NULL, NULL),
+			(5, 'audio/ogg; codecs=opus', 1024, 'Media/WhatsApp Voice Notes/note.opus', NULL, NULL, 8, NULL);
+	`)
+	require.NoError(t, err)
+	return fullDB, incompletePath
+}
+
+func TestImportAndroidFullAndIncompleteRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	searchTerms := []string{"Footer", "Harbor", "pier", "Preupgrade", "cello", "Lantern", "River"}
+	wantContains := map[string][]string{
+		"tpl-1":           {"Parcel arriving", "Carrier Footer", "Track now"},
+		"loc-1":           {"Cafe Atlas", "99 Harbor Way", "https://maps.example.com/atlas"},
+		"img-1":           {"Sunset pier caption"},
+		"doc-pre":         {"Preupgrade contract caption"},
+		"voice-1":         {"bring the cello tonight"},
+		"img-missing-row": {"Lantern gallery caption"},
+		"loc-missing-row": {"Old Mill", "42 River Lane", "https://maps.example.com/mill"},
+	}
+
+	t.Run("full then incomplete preserves storage and search", func(t *testing.T) {
+		fullDB, incompleteDB := createAndroidFullAndIncompleteDBs(t)
+		st := testutil.NewTestStore(t)
+		imp := NewImporter(st, nil)
+		opts := DefaultOptions()
+		opts.Phone = "+15555550100"
+		engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+		first, err := imp.Import(ctx, fullDB, opts)
+		require.NoError(t, err)
+		assert.Equal(t, int64(7), first.MessagesAdded)
+
+		// Simulate a caption archived before the upgrade (no attachment or raw row).
+		docID := messageIDByKey(t, st, first.SourceID, "doc-pre")
+		_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM attachments WHERE message_id = ?`), docID)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), docID)
+		require.NoError(t, err)
+
+		second, err := imp.Import(ctx, incompleteDB, opts)
+		require.NoError(t, err)
+		assert.Zero(t, second.Errors)
+		assert.Zero(t, second.MessagesAdded)
+		// Only doc-pre updates (backfilling its deleted raw row and attachment stats);
+		// the other 6 messages are unchanged.
+		assert.Equal(t, int64(1), second.MessagesUpdated)
+		assert.Equal(t, int64(6), second.MessagesSkipped)
+
+		for key, fragments := range wantContains {
+			body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, key))
+			require.NoError(t, err)
+			for _, fragment := range fragments {
+				assert.Contains(t, body, fragment, "key %s lost %q", key, fragment)
+			}
+		}
+		for _, term := range searchTerms {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q after incomplete re-import", term)
+		}
+
+		// Replaying the incomplete DB a second time is a complete no-op.
+		replayIncomplete, err := imp.Import(ctx, incompleteDB, opts)
+		require.NoError(t, err)
+		assert.Zero(t, replayIncomplete.MessagesAdded)
+		assert.Zero(t, replayIncomplete.MessagesUpdated)
+		assert.Equal(t, int64(7), replayIncomplete.MessagesSkipped)
+
+		// Re-importing the full DB restores the deleted pre-upgrade attachment/raw row
+		// while leaving all 7 bodies intact.
+		third, err := imp.Import(ctx, fullDB, opts)
+		require.NoError(t, err)
+		assert.Zero(t, third.Errors)
+		assert.Zero(t, third.MessagesAdded)
+		for key, fragments := range wantContains {
+			body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, key))
+			require.NoError(t, err)
+			for _, fragment := range fragments {
+				assert.Contains(t, body, fragment, "key %s missing %q after full re-import", key, fragment)
+			}
+		}
+	})
+
+	t.Run("incomplete then full restores storage and search", func(t *testing.T) {
+		fullDB, incompleteDB := createAndroidFullAndIncompleteDBs(t)
+		st := testutil.NewTestStore(t)
+		imp := NewImporter(st, nil)
+		opts := DefaultOptions()
+		opts.Phone = "+15555550100"
+		engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+		first, err := imp.Import(ctx, incompleteDB, opts)
+		require.NoError(t, err)
+		assert.Equal(t, int64(7), first.MessagesAdded)
+		for _, term := range searchTerms {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Empty(t, hits, "term %q should not be present before full import", term)
+		}
+
+		second, err := imp.Import(ctx, fullDB, opts)
+		require.NoError(t, err)
+		assert.Zero(t, second.Errors)
+		assert.Zero(t, second.MessagesAdded)
+		assert.Equal(t, int64(7), second.MessagesUpdated)
+
+		for key, fragments := range wantContains {
+			body, err := st.GetMessageBodyText(ctx, messageIDByKey(t, st, first.SourceID, key))
+			require.NoError(t, err)
+			for _, fragment := range fragments {
+				assert.Contains(t, body, fragment, "key %s missing restored %q", key, fragment)
+			}
+		}
+		for _, term := range searchTerms {
+			hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{term}}, 10, 0)
+			require.NoError(t, err)
+			assert.Len(t, hits, 1, "expected search hit for %q after full import", term)
+		}
+
+		third, err := imp.Import(ctx, fullDB, opts)
+		require.NoError(t, err)
+		assert.Zero(t, third.MessagesAdded)
+		assert.Zero(t, third.MessagesUpdated)
+		assert.Equal(t, int64(7), third.MessagesSkipped)
+	})
+}
+
+func TestImportAndroidReusedIDRepliesInChatAndRepair(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+		INSERT INTO jid VALUES
+			(2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net'),
+			(3, '15555550303', 's.whatsapp.net', '15555550303@s.whatsapp.net');
+		INSERT INTO chat VALUES
+			(20, 2, 0, NULL, 0, 1700000000000),
+			(30, 3, 0, NULL, 0, 1700000000000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'dup-key', 1, 1700000001000, 0, 'Chat 10 original', 0, 0),
+			(2, 20, 0, 'reply-early', 2, 1700000002000, 0, 'Reply before target', 0, 0),
+			(5, 10, 0, 'ambig-key', 1, 1700000000500, 0, 'Chat 10 ambig', 0, 0),
+			(6, 30, 0, 'ambig-key', 3, 1700000005000, 0, 'Chat 30 first', 0, 0),
+			(7, 30, 0, 'ambig-key', 3, 1700000006000, 0, 'Chat 30 second', 0, 0),
+			(8, 30, 0, 'reply-ambig', 3, 1700000007000, 0, 'Ambiguous reply', 0, 0);
+		INSERT INTO message_quoted VALUES
+			(2, 'dup-key'),
+			(8, 'ambig-key');
+	`)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+
+	// Step 1: Chat 20 does not yet have its reused 'dup-key'; must NOT link to Chat 10.
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Empty(t, archivedReplies(t, st))
+
+	// Step 2: Inject provably wrong cross-chat links from an earlier broken import.
+	chat10DupID := messageIDByKey(t, st, first.SourceID, "dup-key")
+	replyEarlyID := messageIDByKey(t, st, first.SourceID, "reply-early")
+	chat10AmbigID := messageIDByKey(t, st, first.SourceID, "ambig-key")
+	replyAmbigID := messageIDByKey(t, st, first.SourceID, "reply-ambig")
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET reply_to_message_id = ? WHERE id = ?`), chat10DupID, replyEarlyID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET reply_to_message_id = ? WHERE id = ?`), chat10AmbigID, replyAmbigID)
+	require.NoError(t, err)
+
+	// Step 3: Add Chat 20's reused 'dup-key' and a second reply after it, then re-import.
+	waDB, err := sql.Open("sqlite3", waDBPath)
+	require.NoError(t, err)
+	_, err = waDB.ExecContext(ctx, `
+		INSERT INTO message VALUES
+			(3, 20, 0, 'dup-key', 2, 1700000003000, 0, 'Chat 20 reused', 0, 0),
+			(4, 20, 0, 'reply-late', 2, 1700000004000, 0, 'Reply after target', 0, 0);
+		INSERT INTO message_quoted VALUES (4, 'dup-key');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, waDB.Close())
+
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), second.MessagesAdded)
+	assert.Equal(t, int64(2), second.MessagesUpdated) // reply-early repointed, reply-ambig cleared
+
+	assert.Equal(t, map[string]string{
+		"reply-early": "dup-key@1700000003",
+		"reply-late":  "dup-key@1700000003",
+	}, archivedReplies(t, st))
+
+	// Step 4: Replay is a complete no-op.
+	third, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, third.MessagesAdded)
+	assert.Zero(t, third.MessagesUpdated)
+}
+
+func TestImportAndroidAliasRepliesEditedCaptionEmptyCountAndAttachments(t *testing.T) {
+	ctx := t.Context()
+	waDBPath := createAndroidBaseDB(t, `
+		CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+		INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
+		INSERT INTO jid_map VALUES (2, 1);
+		INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1699999999000);
+		INSERT INTO message VALUES
+			(1, 10, 0, 'target-msg', 1, 1700000001000, 0, 'Original note', 0, 0),
+			(2, 20, 0, 'target-msg', 2, 1700000001000, 0, 'Original note', 0, 0),
+			(3, 10, 1, 'alias-reply', NULL, 1700000002000, 0, 'Replying via alias', 0, 0),
+			(4, 20, 1, 'alias-reply', NULL, 1700000002000, 0, 'Replying via alias', 0, 0),
+			(5, 10, 1, 'alias-cap', NULL, 1700000003000, 1, NULL, 0, 0),
+			(6, 20, 1, 'alias-cap', NULL, 1700000003000, 1, NULL, 0, 0),
+			(7, 10, 1, 'alias-media-only', NULL, 1700000004000, 1, NULL, 0, 0),
+			(8, 20, 1, 'alias-media-only', NULL, 1700000004000, 1, NULL, 0, 0),
+			(9, 10, 1, 'alias-att', NULL, 1700000005000, 1, NULL, 0, 0),
+			(10, 20, 1, 'alias-att', NULL, 1700000005000, 1, NULL, 0, 0);
+		INSERT INTO message_quoted VALUES (4, 'target-msg');
+		INSERT INTO message_media VALUES
+			(5, 'image/jpeg', 1000, 'cap-primary.jpg', 640, 480, NULL, NULL, NULL, NULL),
+			(6, 'image/jpeg', 1000, 'cap-alias.jpg', NULL, NULL, NULL, 'Draft caption v2', NULL, NULL),
+			(8, 'image/jpeg', 2000, 'only-alias.jpg', 320, 240, NULL, NULL, NULL, NULL),
+			(9, 'image/jpeg', 5000, 'IMG-PRIMARY.jpg', 1200, 900, NULL, NULL, NULL, NULL),
+			(10, 'image/jpeg', 5000, 'IMG-ALIAS.jpg', NULL, NULL, NULL, NULL, NULL, NULL);
+	`)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), first.MessagesAdded)
+	assert.Zero(t, first.EmptyMessages)
+
+	assert.Equal(t, map[string]string{"alias-reply": "target-msg"}, archivedReplies(t, st))
+
+	capID := messageIDByKey(t, st, first.SourceID, "alias-cap")
+	capBody, err := st.GetMessageBodyText(ctx, capID)
+	require.NoError(t, err)
+	assert.Equal(t, "Draft caption v2", capBody)
+
+	attID := messageIDByKey(t, st, first.SourceID, "alias-att")
+	atts, err := st.MessageAttachmentsByPartKeyContext(ctx, attID, "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, atts, 1)
+	assert.Equal(t, "IMG-PRIMARY.jpg", atts[0].Filename)
+	assert.Equal(t, int64(1200), atts[0].Width)
+	assert.Equal(t, int64(900), atts[0].Height)
+
+	// Replaying identical alias DB must not rewrite attachment details or count updates.
+	second, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesAdded)
+	assert.Zero(t, second.MessagesUpdated)
+	assert.Zero(t, second.EmptyMessages)
+
+	attsAfter, err := st.MessageAttachmentsByPartKeyContext(ctx, attID, "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, attsAfter, 1)
+	assert.Equal(t, "IMG-PRIMARY.jpg", attsAfter[0].Filename)
+	assert.Equal(t, int64(1200), attsAfter[0].Width)
+	assert.Equal(t, int64(900), attsAfter[0].Height)
+
+	// Edit the alias caption to new text, then to a shorter prefix; both must propagate.
+	for _, edited := range []string{"Final caption text", "Final"} {
+		waDB, err := sql.Open("sqlite3", waDBPath)
+		require.NoError(t, err)
+		_, err = waDB.ExecContext(ctx, `UPDATE message_media SET media_caption = ? WHERE message_row_id = 6`, edited)
+		require.NoError(t, err)
+		require.NoError(t, waDB.Close())
+
+		upd, err := imp.Import(ctx, waDBPath, opts)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), upd.MessagesUpdated)
+		body, err := st.GetMessageBodyText(ctx, capID)
+		require.NoError(t, err)
+		assert.Equal(t, edited, body)
+	}
+
+	hits, err := engine.Search(ctx, &search.Query{TextTerms: []string{"Final"}}, 10, 0)
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+	hits, err = engine.Search(ctx, &search.Query{TextTerms: []string{"Draft"}}, 10, 0)
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+
+	replay, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Zero(t, replay.MessagesUpdated)
+}
+
+func TestImportAndroidFailedCopyAfterHashingPreservesStoredFile(t *testing.T) {
+	ctx := t.Context()
+	mediaDir := filepath.Join(t.TempDir(), "Media")
+	require.NoError(t, os.MkdirAll(filepath.Join(mediaDir, "WhatsApp Images"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(mediaDir, "WhatsApp Images", "IMG-KEEP.jpg"), []byte("stored-photo-bytes"), 0o600))
+
+	waDBPath := createAndroidBaseDB(t, `
+		INSERT INTO message VALUES (1, 10, 0, 'keep-file', 1, 1700000001000, 1, NULL, 0, 0);
+		INSERT INTO message_media VALUES
+			(1, 'image/jpeg', 18, 'Media/WhatsApp Images/IMG-KEEP.jpg', 400, 300, NULL, NULL, NULL, NULL);
+	`)
+
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	opts := DefaultOptions()
+	opts.Phone = "+15555550100"
+	opts.MediaDir = mediaDir
+	opts.AttachmentsDir = t.TempDir()
+
+	first, err := imp.Import(ctx, waDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), first.MediaCopied)
+
+	msgID := messageIDByKey(t, st, first.SourceID, "keep-file")
+	beforeAtts, err := st.MessageAttachmentsByPartKeyContext(ctx, msgID, "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, beforeAtts, 1)
+	require.NotEmpty(t, beforeAtts[0].StoragePath)
+	require.NotEmpty(t, beforeAtts[0].ContentHash)
+
+	// Point AttachmentsDir to a regular file so StoreAttachmentFromFile hashes
+	// the media file and then fails creating the destination directory.
+	blockedDir := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(blockedDir, []byte("block"), 0o600))
+	badOpts := opts
+	badOpts.AttachmentsDir = blockedDir
+
+	second, err := imp.Import(ctx, waDBPath, badOpts)
+	require.NoError(t, err)
+	assert.Positive(t, second.Errors)
+
+	afterAtts, err := st.MessageAttachmentsByPartKeyContext(ctx, msgID, "whatsapp:media")
+	require.NoError(t, err)
+	require.Len(t, afterAtts, 1)
+	assert.Equal(t, beforeAtts[0].StoragePath, afterAtts[0].StoragePath)
+	assert.Equal(t, beforeAtts[0].ContentHash, afterAtts[0].ContentHash)
+}

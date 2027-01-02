@@ -135,28 +135,33 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		return nil, fmt.Errorf("fetch lid map: %w", err)
 	}
 	hasMediaCaptionCol := hasColumn(ctx, waDB, "message_media", "media_caption")
-	hasTranscriptionCol := hasColumn(ctx, waDB, "message_media", "raw_transcription_text")
 	hasTemplateTable := hasColumn(ctx, waDB, "message_template", "message_row_id") &&
 		hasColumn(ctx, waDB, "message_template", "content_text_data") &&
+		hasColumn(ctx, waDB, "message_template", "footer_text_data") &&
 		hasColumn(ctx, waDB, "message_template_button", "message_row_id") &&
 		hasColumn(ctx, waDB, "message_template_button", "text_data")
 	hasUITable := hasColumn(ctx, waDB, "message_ui_elements", "message_row_id") &&
 		hasColumn(ctx, waDB, "message_ui_elements", "element_content")
 	hasVCardTable := hasColumn(ctx, waDB, "message_vcard", "message_row_id") &&
 		hasColumn(ctx, waDB, "message_vcard", "vcard")
-	hasLocationTable := hasColumn(ctx, waDB, "message_location", "message_row_id")
+	hasLocationTable := hasColumn(ctx, waDB, "message_location", "message_row_id") &&
+		hasColumn(ctx, waDB, "message_location", "latitude") &&
+		hasColumn(ctx, waDB, "message_location", "longitude") &&
+		hasColumn(ctx, waDB, "message_location", "place_name") &&
+		hasColumn(ctx, waDB, "message_location", "place_address") &&
+		hasColumn(ctx, waDB, "message_location", "url") &&
+		hasColumn(ctx, waDB, "message_location", "live_location_final_latitude") &&
+		hasColumn(ctx, waDB, "message_location", "live_location_final_longitude")
 	seenMessageIDs := make(map[int64]bool)
+	seenPrimaryRawBody := make(map[int64]sql.NullString)
+	countedEmptyMsgIDs := make(map[int64]bool)
+	changedMsgIDs := make(map[int64]bool)
+	var pendingReplies []pendingAndroidReply
 
 	batchSize := opts.BatchSize
 	if batchSize <= 0 {
 		batchSize = 1000
 	}
-
-	// Track key_id → message_id for reply threading within each chat.
-	// Scoped per chat to bound memory; cross-chat quotes won't thread
-	// but that's rare and the quoted text is still in the message body.
-	keyIDToMsgID := make(map[string]int64)
-	shared := make(sharedIDs)
 
 	totalLimit := opts.Limit
 	totalAdded := int64(0)
@@ -203,8 +208,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	}
 
 	for _, chat := range chats {
-		// Clear reply map per chat to prevent unbounded growth.
-		clear(keyIDToMsgID)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -487,14 +490,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// A message appearing in two chats (distinct conversations or
 				// phone + @lid alias chats) is owned by the first chat processed.
 				// Secondary copies skip rewriting message/body/raw so replays do
-				// not oscillate, while still merging any stars, media, or
-				// reactions found only on the secondary copy.
+				// not oscillate, while still merging any stars, media, replies,
+				// edited/extended alias captions, or reactions found on the
+				// secondary copy.
 				secondaryCopy := exists && (seenMessageIDs[archived.ID] ||
 					(inOtherChat && archived.ConversationID != 0 && archived.ConversationID != conversationID))
 				if secondaryCopy {
-					if !reused {
-						keyIDToMsgID[waMsg.KeyID] = archived.ID
-					}
 					mergedChange := false
 					if waMsg.Starred != 0 {
 						if starredLabelID == 0 {
@@ -515,29 +516,52 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 						}
 					}
-					// Only merge a missing or extended body/caption from a secondary
-					// copy that belongs to the same conversation (e.g. a phone/@lid
-					// alias chat), never across distinct conversations where one
-					// chat may be excluded/cold.
-					if bodyText.Valid && archived.ConversationID == conversationID {
-						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
-						extendsPrior := priorBody == "" ||
-							(bodyText.String != priorBody && (strings.HasPrefix(bodyText.String, priorBody) || strings.HasSuffix(bodyText.String, priorBody)))
-						if bodyErr == nil && extendsPrior {
-							updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
-							updatedMsg.SourceMessageID = msg.SourceMessageID
-							if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
-								summary.Errors++
-								imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
-							} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, bodyText, sql.NullString{}); bodyUpsertErr != nil {
-								summary.Errors++
-								imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
-							} else {
-								if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
+					// Only merge a body/caption from a secondary copy that belongs
+					// to the same conversation (e.g. a phone/@lid alias chat), never
+					// across distinct conversations where one chat may be excluded.
+					// Update when the secondary copy strictly extends the primary
+					// copy's raw text (so replays never oscillate) and either does
+					// not lose archived text or carries an explicit non-NULL media
+					// caption in a complete media row.
+					if archived.ConversationID == conversationID {
+						explicitAliasCaption := hasMedia && !mediaFetchErr && hasMediaCaptionCol &&
+							media.MediaCaption.Valid && mapMediaType(waMsg.MessageType) != "" && waMsg.MessageType != 2 &&
+							!androidAuxSourceIncomplete(
+								waMsg.MessageType, hasMedia,
+								hasTemplateTable, templateFetchErr,
+								hasUITable, uiFetchErr,
+								hasVCardTable, vcardFetchErr,
+								hasLocationTable, locationFetchErr,
+							)
+						if bodyText.Valid || (explicitAliasCaption && media.MediaCaption.String == "" && (!waMsg.TextData.Valid || waMsg.TextData.String == "")) {
+							priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
+							primaryRaw := seenPrimaryRawBody[archived.ID]
+							extendsPrimary := !primaryRaw.Valid || (bodyText.Valid && androidBodyLosesArchivedText(bodyText.String, primaryRaw))
+							losesArchived := priorBody != "" && androidBodyLosesArchivedText(priorBody, bodyText)
+							nextBody := ""
+							if bodyText.Valid {
+								nextBody = bodyText.String
+							}
+							if bodyErr == nil && nextBody != priorBody && extendsPrimary && (!losesArchived || explicitAliasCaption) {
+								updatedMsg := mapMessage(waMsg, bodyText, archived.ConversationID, source.ID, archived.SenderID)
+								updatedMsg.SourceMessageID = msg.SourceMessageID
+								if _, _, upsertErr := imp.store.UpsertMessageWithInsertStatusContext(ctx, &updatedMsg); upsertErr != nil {
 									summary.Errors++
-									imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
+									imp.progress.OnError(fmt.Errorf("upsert secondary message %s: %w", waMsg.KeyID, upsertErr))
+								} else if bodyUpsertErr := imp.store.UpsertMessageBodyContext(ctx, archived.ID, bodyText, sql.NullString{}); bodyUpsertErr != nil {
+									summary.Errors++
+									imp.progress.OnError(fmt.Errorf("upsert secondary body for message %s: %w", waMsg.KeyID, bodyUpsertErr))
+								} else {
+									if err := imp.store.IndexStoredMessageContext(ctx, archived.ID); err != nil {
+										summary.Errors++
+										imp.progress.OnError(fmt.Errorf("upsert secondary FTS for message %s: %w", waMsg.KeyID, err))
+									}
+									mergedChange = true
 								}
-								mergedChange = true
+							}
+							if bodyText.Valid && countedEmptyMsgIDs[archived.ID] {
+								summary.EmptyMessages--
+								delete(countedEmptyMsgIDs, archived.ID)
 							}
 						}
 					}
@@ -545,6 +569,30 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						mediaUpdated, _ := imp.syncAndroidMedia(ctx, archived.ID, waMsg, media, opts, false, true, summary)
 						if mediaUpdated {
 							mergedChange = true
+						}
+						if countedEmptyMsgIDs[archived.ID] {
+							summary.EmptyMessages--
+							delete(countedEmptyMsgIDs, archived.ID)
+						}
+					}
+					if quoted, ok := quotedMap[waMsg.RowID]; ok && archived.ConversationID == conversationID {
+						replyLinked, replyChanged, resolved, err := imp.resolveAndroidReply(
+							ctx, source.ID, archived.ConversationID, archived.ID, quoted.QuotedKeyID, archived.ReplyToMessageID,
+						)
+						if err != nil {
+							return nil, fmt.Errorf("link reply: %w", err)
+						}
+						if replyChanged {
+							archived.ReplyToMessageID = replyLinked
+							mergedChange = true
+						}
+						if !resolved {
+							pendingReplies = append(pendingReplies, pendingAndroidReply{
+								messageID:      archived.ID,
+								conversationID: archived.ConversationID,
+								quotedKeyID:    quoted.QuotedKeyID,
+								replyLinked:    replyLinked,
+							})
 						}
 					}
 					if reactions, ok := reactionMap[waMsg.RowID]; ok {
@@ -557,6 +605,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						}
 					}
 					if mergedChange {
+						changedMsgIDs[archived.ID] = true
 						summary.MessagesUpdated++
 						chatAdded++
 						totalAdded++
@@ -569,30 +618,39 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					msg.ConversationID = archived.ConversationID
 				}
 
-				// Never erase an existing body when the auxiliary query or schema
-				// column that could supply extra text for this message is missing
-				// and text_data itself did not change, or when another chat copy
-				// may hold the media caption.
-				if exists && !androidTextDataChanged(archived.Raw, waMsg.TextData) {
-					mediaSourceIncomplete := mediaFetchErr ||
-						inOtherChat ||
-						(hasMedia && (!hasMediaCaptionCol || (waMsg.MessageType == 2 && !hasTranscriptionCol)))
-					auxSourceIncomplete := androidAuxSourceIncomplete(
-						waMsg.MessageType, hasMedia,
-						hasTemplateTable, templateFetchErr,
-						hasUITable, uiFetchErr,
-						hasVCardTable, vcardFetchErr,
-						hasLocationTable, locationFetchErr,
-					)
-					if mediaSourceIncomplete || auxSourceIncomplete {
-						if priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID); bodyErr == nil && priorBody != "" {
-							wouldLoseText := !bodyText.Valid ||
-								(bodyText.String != priorBody && (strings.HasPrefix(priorBody, bodyText.String) || strings.HasSuffix(priorBody, bodyText.String)))
-							if wouldLoseText {
+				rawBodyText := bodyText
+				// Keep what the archive already has when an incomplete Android
+				// database no longer supplies a footer, address, caption,
+				// transcript, vCard, or text_data. Only allow clearing when
+				// media_caption is explicitly set to "" on a complete media row
+				// with no text_data, or when text_data itself was edited to new
+				// non-empty text.
+				if exists {
+					textDataEdited := androidTextDataChanged(archived.Raw, waMsg.TextData) &&
+						waMsg.TextData.Valid && waMsg.TextData.String != ""
+					if !textDataEdited {
+						priorBody, bodyErr := imp.store.GetMessageBodyText(ctx, archived.ID)
+						if bodyErr == nil && priorBody != "" && androidBodyLosesArchivedText(priorBody, bodyText) {
+							explicitMediaCaption := hasMedia && !mediaFetchErr && !inOtherChat &&
+								hasMediaCaptionCol && media.MediaCaption.Valid &&
+								mapMediaType(waMsg.MessageType) != "" && waMsg.MessageType != 2 &&
+								(media.MediaCaption.String != "" || !waMsg.TextData.Valid || waMsg.TextData.String == "") &&
+								!androidTextDataChanged(archived.Raw, waMsg.TextData) &&
+								(!androidAuxSourceIncomplete(
+									waMsg.MessageType, hasMedia,
+									hasTemplateTable, templateFetchErr,
+									hasUITable, uiFetchErr,
+									hasVCardTable, vcardFetchErr,
+									hasLocationTable, locationFetchErr,
+								))
+							if !explicitMediaCaption {
 								bodyText = sql.NullString{String: priorBody, Valid: true}
 								msg = mapMessage(waMsg, bodyText, msg.ConversationID, source.ID, senderID)
 								if reused {
 									msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+								}
+								if androidTextDataChanged(archived.Raw, waMsg.TextData) && len(archived.Raw) > 0 {
+									rawJSON = archived.Raw
 								}
 							}
 						}
@@ -706,28 +764,26 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 				}
 
-				// Handle quoted/reply messages.
+				// Handle quoted/reply messages strictly within this conversation.
 				replyLinked := archived.ReplyToMessageID
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
-					// The target is 0 if two messages have the ID and the quoted one is not certain.
-					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
-					if !found {
-						replyToMsgID, found = keyIDToMsgID[quoted.QuotedKeyID]
+					var replyChanged, resolved bool
+					replyLinked, replyChanged, resolved, err = imp.resolveAndroidReply(
+						ctx, source.ID, msg.ConversationID, messageID, quoted.QuotedKeyID, replyLinked,
+					)
+					if err != nil {
+						return nil, fmt.Errorf("link reply: %w", err)
 					}
-					if !found {
-						// It can be in the archive from a previous import run or another chat.
-						if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil {
-							replyToMsgID = dbMsgID
-						}
+					if replyChanged && !inserted {
+						messageChanged = true
 					}
-					if replyToMsgID > 0 && (!replyLinked.Valid || replyLinked.Int64 != replyToMsgID) {
-						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							return nil, fmt.Errorf("link reply: %w", err)
-						}
-						replyLinked = sql.NullInt64{Int64: replyToMsgID, Valid: true}
-						if !inserted {
-							messageChanged = true
-						}
+					if !resolved {
+						pendingReplies = append(pendingReplies, pendingAndroidReply{
+							messageID:      messageID,
+							conversationID: msg.ConversationID,
+							quotedKeyID:    quoted.QuotedKeyID,
+							replyLinked:    replyLinked,
+						})
 					}
 				}
 
@@ -750,31 +806,40 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 				}
 
-				// Track for reply threading and within-batch duplicate detection.
+				// Track for within-run duplicate and alias detection.
 				seenMessageIDs[messageID] = true
+				seenPrimaryRawBody[messageID] = rawBodyText
 				saved := storedIdentity(messageID, &msg)
 				saved.Raw = rawJSON
 				saved.ReplyToMessageID = replyLinked
-				if reused {
-					shared.add(waMsg.KeyID, owner, saved)
-				} else {
+				if !reused {
 					stored[waMsg.KeyID] = saved
-					keyIDToMsgID[waMsg.KeyID] = messageID
+				}
+
+				isEmptyArchived := !bodyText.Valid && !hasMedia
+				if isEmptyArchived && !inserted {
+					if atts, attErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, "whatsapp:media"); attErr == nil && len(atts) > 0 {
+						isEmptyArchived = false
+					}
 				}
 
 				switch {
 				case inserted:
+					changedMsgIDs[messageID] = true
 					summary.MessagesAdded++
 					chatAdded++
 					totalAdded++
-					if !bodyText.Valid && !hasMedia {
+					if isEmptyArchived && !countedEmptyMsgIDs[messageID] {
+						countedEmptyMsgIDs[messageID] = true
 						summary.EmptyMessages++
 					}
 				case messageChanged || bodyChanged:
+					changedMsgIDs[messageID] = true
 					summary.MessagesUpdated++
 					chatAdded++
 					totalAdded++
-					if !bodyText.Valid && !hasMedia {
+					if isEmptyArchived && !countedEmptyMsgIDs[messageID] {
+						countedEmptyMsgIDs[messageID] = true
 						summary.EmptyMessages++
 					}
 				default:
@@ -803,6 +868,26 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		}
 
 		imp.progress.OnChatComplete(chat.RawString, chatAdded)
+	}
+	// Resolve in-chat replies whose targets appeared later in the same chat or
+	// in an alias chat mapped to the same conversation.
+	for _, pending := range pendingReplies {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		_, replyChanged, _, err := imp.resolveAndroidReply(
+			ctx, source.ID, pending.conversationID, pending.messageID, pending.quotedKeyID, pending.replyLinked,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("link reply: %w", err)
+		}
+		if replyChanged && !changedMsgIDs[pending.messageID] {
+			changedMsgIDs[pending.messageID] = true
+			summary.MessagesUpdated++
+			if summary.MessagesSkipped > 0 {
+				summary.MessagesSkipped--
+			}
+		}
 	}
 	// Update denormalised conversation counts for the WhatsApp source. Chats
 	// written before a cancel stay committed, so refresh them even when the
@@ -956,6 +1041,29 @@ func hasStoredAttachment(refs []store.AttachmentRef) bool {
 	})
 }
 
+func hasStoredFile(refs []store.AttachmentRef) bool {
+	return slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
+		return ref.StoragePath != ""
+	})
+}
+
+func mergePreservedMediaMetadata(existing []store.AttachmentRef, write store.AttachmentWrite) store.AttachmentWrite {
+	if len(existing) == 0 {
+		return write
+	}
+	prev := existing[0]
+	if write.Width == 0 {
+		write.Width = prev.Width
+	}
+	if write.Height == 0 {
+		write.Height = prev.Height
+	}
+	if write.DurationMS == 0 {
+		write.DurationMS = prev.DurationMS
+	}
+	return write
+}
+
 func (imp *Importer) syncAndroidMedia(
 	ctx context.Context,
 	messageID int64,
@@ -981,7 +1089,30 @@ func (imp *Importer) syncAndroidMedia(
 	}
 	write.Filename = waMediaFilename(media, write.MediaType)
 
-	if write.ContentHash != "" {
+	var existingAtts []store.AttachmentRef
+	if !inserted {
+		var attErr error
+		existingAtts, attErr = imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey)
+		if attErr != nil {
+			summary.Errors++
+			imp.progress.OnError(fmt.Errorf("read attachments for message %s: %w", waMsg.KeyID, attErr))
+			return false, recount
+		}
+	}
+
+	// On a secondary/alias copy, never overwrite an already-stored file or
+	// rewrite primary attachment metadata when the primary copy already has an
+	// attachment row and the secondary copy does not supply new file bytes.
+	if secondaryCopy {
+		if hasStoredAttachment(existingAtts) || (len(existingAtts) > 0 && write.StoragePath == "") {
+			return false, recount
+		}
+	}
+
+	// Write the full attachment record when file bytes were stored, or when
+	// hashing succeeded and no stored file reference already exists (so a copy
+	// failure after hashing never wipes a previously archived StoragePath).
+	if write.StoragePath != "" || (write.ContentHash != "" && !hasStoredFile(existingAtts)) {
 		var err error
 		updated, err = imp.storeMedia(ctx, messageID, write, inserted)
 		if err != nil {
@@ -992,14 +1123,9 @@ func (imp *Importer) syncAndroidMedia(
 		return updated, !inserted && !updated
 	}
 
-	existingAtts, attErr := imp.store.MessageAttachmentsByPartKeyOrUnkeyedContext(ctx, messageID, write.SourcePartKey)
-	if attErr != nil {
-		summary.Errors++
-		imp.progress.OnError(fmt.Errorf("read attachments for message %s: %w", waMsg.KeyID, attErr))
-		return false, recount
-	}
 	if hasStoredAttachment(existingAtts) {
-		if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
+		merged := mergePreservedMediaMetadata(existingAtts, write)
+		if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, merged); err != nil {
 			summary.Errors++
 			imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
 		} else if !inserted {
@@ -1008,11 +1134,6 @@ func (imp *Importer) syncAndroidMedia(
 			}
 		}
 		return updated, recount
-	}
-	// On a secondary copy without stored bytes, keep the primary copy's
-	// metadata row intact so differing filenames across copies do not oscillate.
-	if secondaryCopy && len(existingAtts) > 0 {
-		return false, recount
 	}
 
 	var err error
@@ -1169,19 +1290,197 @@ func androidAuxSourceIncomplete(
 	}
 }
 
-// lookupMessageByKeyID looks up a previously imported message by its WhatsApp key_id.
-// Returns 0 if not found.
-func (imp *Importer) lookupMessageByKeyID(ctx context.Context, sourceID int64, keyID string) (int64, error) {
-	var msgID int64
+type pendingAndroidReply struct {
+	messageID      int64
+	conversationID int64
+	quotedKeyID    string
+	replyLinked    sql.NullInt64
+}
+
+// androidBodyLosesArchivedText reports whether replacing priorBody with next
+// would drop previously archived text (such as a caption, template footer,
+// button label, location address, place name, or voice transcript).
+func androidBodyLosesArchivedText(priorBody string, next sql.NullString) bool {
+	if priorBody == "" {
+		return false
+	}
+	if !next.Valid || next.String == "" {
+		return true
+	}
+	if next.String == priorBody {
+		return false
+	}
+	if strings.HasPrefix(priorBody, next.String) || strings.HasSuffix(priorBody, next.String) {
+		return true
+	}
+	priorLines := nonEmptyLines(priorBody)
+	nextLines := nonEmptyLines(next.String)
+	if len(nextLines) == 0 || len(nextLines) > len(priorLines) {
+		return false
+	}
+	pi := 0
+	for _, nl := range nextLines {
+		matched := false
+		for pi < len(priorLines) {
+			pl := priorLines[pi]
+			pi++
+			if pl == nl ||
+				(nl == "Location" && strings.HasPrefix(pl, "Location: ")) ||
+				(nl == "Contact" && strings.HasPrefix(pl, "Contact: ")) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func nonEmptyLines(s string) []string {
+	var out []string
+	for line := range strings.SplitSeq(s, "\n") {
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func isReusedKeyID(sourceMessageID, keyID string) bool {
+	suffix, ok := strings.CutPrefix(sourceMessageID, keyID+"@")
+	if !ok || suffix == "" {
+		return false
+	}
+	for i := range len(suffix) {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func escapeLikePattern(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
+}
+
+// lookupConversationMessagesByKeyID returns all archived message IDs in one
+// conversation whose source_message_id matches keyID or its reused form
+// (keyID@<unix_seconds>).
+func (imp *Importer) lookupConversationMessagesByKeyID(ctx context.Context, sourceID, conversationID int64, keyID string) ([]int64, error) {
+	rows, err := imp.store.DB().QueryContext(
+		ctx,
+		imp.store.Rebind(`
+			SELECT id, source_message_id
+			FROM messages
+			WHERE source_id = ? AND conversation_id = ?
+			  AND (source_message_id = ? OR source_message_id LIKE ? ESCAPE '!')
+		`),
+		sourceID, conversationID, keyID, escapeLikePattern(keyID)+"@%",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var srcID string
+		if err := rows.Scan(&id, &srcID); err != nil {
+			return nil, err
+		}
+		if srcID == keyID || isReusedKeyID(srcID, keyID) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
+func (imp *Importer) lookupMessageConversationAndSourceID(ctx context.Context, messageID int64) (int64, string, bool, error) {
+	var convID int64
+	var srcID string
 	err := imp.store.DB().QueryRowContext(
 		ctx,
-		imp.store.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`),
-		sourceID, keyID,
-	).Scan(&msgID)
-	if err == sql.ErrNoRows {
-		return 0, nil
+		imp.store.Rebind(`SELECT conversation_id, source_message_id FROM messages WHERE id = ?`),
+		messageID,
+	).Scan(&convID, &srcID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
 	}
-	return msgID, err
+	if err != nil {
+		return 0, "", false, err
+	}
+	return convID, srcID, true, nil
+}
+
+// resolveAndroidReply links a reply to the unambiguous matching message within
+// its own conversation and repairs existing links that are provably wrong.
+// It never links across chats or guesses when multiple messages in the chat
+// share quotedKeyID.
+func (imp *Importer) resolveAndroidReply(
+	ctx context.Context,
+	sourceID, conversationID, messageID int64,
+	quotedKeyID string,
+	replyLinked sql.NullInt64,
+) (sql.NullInt64, bool, bool, error) {
+	ids, err := imp.lookupConversationMessagesByKeyID(ctx, sourceID, conversationID, quotedKeyID)
+	if err != nil {
+		return replyLinked, false, false, err
+	}
+	candidates := ids[:0]
+	for _, id := range ids {
+		if id != messageID {
+			candidates = append(candidates, id)
+		}
+	}
+
+	switch len(candidates) {
+	case 1:
+		targetID := candidates[0]
+		if !replyLinked.Valid || replyLinked.Int64 != targetID {
+			if err := imp.setReplyTo(ctx, messageID, targetID); err != nil {
+				return replyLinked, false, false, err
+			}
+			return sql.NullInt64{Int64: targetID, Valid: true}, true, true, nil
+		}
+		return replyLinked, false, true, nil
+	case 0:
+		// Target not yet archived in this conversation; do not link to another
+		// chat. Only clear an existing link if its target does not even match
+		// quotedKeyID.
+		if replyLinked.Valid {
+			_, targetSrcID, found, err := imp.lookupMessageConversationAndSourceID(ctx, replyLinked.Int64)
+			if err != nil {
+				return replyLinked, false, false, err
+			}
+			if found && targetSrcID != quotedKeyID && !isReusedKeyID(targetSrcID, quotedKeyID) {
+				if err := imp.store.ClearMessageReplyContext(ctx, messageID); err != nil {
+					return replyLinked, false, false, err
+				}
+				return sql.NullInt64{}, true, false, nil
+			}
+		}
+		return replyLinked, false, false, nil
+	default:
+		// Multiple messages in this conversation share quotedKeyID; never guess.
+		// If an earlier import linked this reply to a message in another chat
+		// (or to an unrelated source_message_id), that link is provably wrong.
+		if replyLinked.Valid {
+			targetConvID, targetSrcID, found, err := imp.lookupMessageConversationAndSourceID(ctx, replyLinked.Int64)
+			if err != nil {
+				return replyLinked, false, false, err
+			}
+			if found && (targetConvID != conversationID || (targetSrcID != quotedKeyID && !isReusedKeyID(targetSrcID, quotedKeyID))) {
+				if err := imp.store.ClearMessageReplyContext(ctx, messageID); err != nil {
+					return replyLinked, false, false, err
+				}
+				return sql.NullInt64{}, true, true, nil
+			}
+		}
+		return replyLinked, false, true, nil
+	}
 }
 
 // setReplyTo sets the reply_to_message_id on a message.
