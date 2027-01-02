@@ -258,3 +258,92 @@ func TestHTMLVisibleText(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractHTMLVisibleText(t *testing.T) {
+	t.Run("reports omitted and unchecked states while keeping visible links", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			html          string
+			wantText      string
+			wantOmitted   bool
+			wantUnchecked bool
+		}{
+			{
+				name:     "visible text and link without hidden content",
+				html:     `<p>Meet at South Hall. <a href="https://example.test/schedule">Schedule</a></p>`,
+				wantText: "Meet at South Hall. Schedule (https://example.test/schedule)",
+			},
+			{
+				name:        "display none member number omitted",
+				html:        `<div style="display:none">Member number: 41509</div><p>Meet at South Hall.</p>`,
+				wantText:    "Meet at South Hall.",
+				wantOmitted: true,
+			},
+			{
+				name:        "hidden attribute old location omitted",
+				html:        `<p>Meet at <span hidden>North Annex</span> South Hall.</p>`,
+				wantText:    "Meet at South Hall.",
+				wantOmitted: true,
+			},
+			{
+				name:        "hidden settings link omitted while visible link kept",
+				html:        `<p>Meet at South Hall. <a href="https://example.test/map">Map</a></p><div style="display:none"><a href="https://example.test/settings?token=secret">Manage settings</a></div>`,
+				wantText:    "Meet at South Hall. Map (https://example.test/map)",
+				wantOmitted: true,
+			},
+			{
+				name:     "hidden punctuation spacer not reported as omitted",
+				html:     `<div style="display:none">&#8203;&nbsp;!</div><p>Meet at South Hall.</p>`,
+				wantText: "Meet at South Hall.",
+			},
+			{
+				name:        "only hidden content produces empty visible text",
+				html:        `<div style="display:none">Member number: 41509</div>`,
+				wantText:    "",
+				wantOmitted: true,
+			},
+			{
+				name:          "parse failure marks unchecked",
+				html:          `<p>Meet at South Hall.</p>` + strings.Repeat("<div>", 513),
+				wantText:      "",
+				wantUnchecked: true,
+			},
+			{
+				name:          "oversized inline style on root marks unchecked",
+				html:          `<div style="` + strings.Repeat("a(", maxInlineStyleBytes) + `">Meet at South Hall.</div>`,
+				wantText:      "",
+				wantOmitted:   true,
+				wantUnchecked: true,
+			},
+			{
+				name:          "oversized inline style on trailing block marks unchecked",
+				html:          `<p>Meet at South Hall.</p><div style="` + strings.Repeat("a(", maxInlineStyleBytes) + `">Footer</div>`,
+				wantText:      "Meet at South Hall.",
+				wantOmitted:   true,
+				wantUnchecked: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := ExtractHTMLVisibleText(tc.html)
+				assert.Equal(t, tc.wantText, got.Text)
+				assert.Equal(t, tc.wantOmitted, got.Omitted)
+				assert.Equal(t, tc.wantUnchecked, got.Unchecked)
+			})
+		}
+	})
+
+	t.Run("search text extraction still keeps hidden text", func(t *testing.T) {
+		rawHTML := `<div style="display:none">Member number: 41509</div><p>Meet at South Hall.</p>`
+		assert.Contains(t, HTMLBodyText(rawHTML), "Member number: 41509")
+		assert.NotContains(t, ExtractHTMLVisibleText(rawHTML).Text, "41509")
+	})
+
+	t.Run("style work limit marks unchecked", func(t *testing.T) {
+		previous := maxInlineStyleWork
+		maxInlineStyleWork = 30
+		t.Cleanup(func() { maxInlineStyleWork = previous })
+
+		got := ExtractHTMLVisibleText(`<p style="color:red">One</p><p style="color:blue">Two</p><p style="color:rosybrown">Three</p>`)
+		assert.True(t, got.Unchecked)
+	})
+}

@@ -566,3 +566,165 @@ func TestDraftHTMLInsertions(t *testing.T) {
 		}
 	}
 }
+
+func TestRichDraftDeleteLineRemovesLinkInEveryLayout(t *testing.T) {
+	const (
+		reviewURL = "https://example.test/internal-review"
+		agendaURL = "https://example.test/agenda"
+		plainURLs = "Friday meeting\n" + reviewURL + "\n" + agendaURL
+		editURLs  = "Friday meeting\n" + agendaURL
+	)
+	for _, tc := range []struct {
+		name   string
+		markup string
+		plain  string
+		edit   string
+		want   string
+	}{
+		{
+			name:   "paragraphs",
+			markup: `<p>Friday meeting</p><p><a href="` + reviewURL + `">` + reviewURL + `</a></p><p><a href="` + agendaURL + `">` + agendaURL + `</a></p>`,
+			plain:  plainURLs,
+			edit:   editURLs,
+			want:   `<p>Friday meeting</p><p><a href="` + agendaURL + `">` + agendaURL + `</a></p>`,
+		},
+		{
+			name:   "divs",
+			markup: `<div>Friday meeting</div><div><a href="` + reviewURL + `">` + reviewURL + `</a></div><div><a href="` + agendaURL + `">` + agendaURL + `</a></div>`,
+			plain:  plainURLs,
+			edit:   editURLs,
+			want:   `<div>Friday meeting</div><div><a href="` + agendaURL + `">` + agendaURL + `</a></div>`,
+		},
+		{
+			name:   "top level br",
+			markup: `Friday meeting<br><a href="` + reviewURL + `">` + reviewURL + `</a><br><a href="` + agendaURL + `">` + agendaURL + `</a>`,
+			plain:  plainURLs,
+			edit:   editURLs,
+			want:   `Friday meeting<br><a href="` + agendaURL + `">` + agendaURL + `</a>`,
+		},
+		{
+			name:   "br inside div",
+			markup: `<div>Friday meeting<br><a href="` + reviewURL + `">` + reviewURL + `</a><br><a href="` + agendaURL + `">` + agendaURL + `</a></div>`,
+			plain:  plainURLs,
+			edit:   editURLs,
+			want:   `<div>Friday meeting<br><a href="` + agendaURL + `">` + agendaURL + `</a></div>`,
+		},
+		{
+			name:   "table rows",
+			markup: `<table><tr><td>Friday meeting</td></tr><tr><td><a href="` + reviewURL + `">` + reviewURL + `</a></td></tr><tr><td><a href="` + agendaURL + `">` + agendaURL + `</a></td></tr></table>`,
+			plain:  plainURLs,
+			edit:   editURLs,
+			want:   `<table><tr><td>Friday meeting</td></tr><tr><td></td></tr><tr><td><a href="` + agendaURL + `">` + agendaURL + `</a></td></tr></table>`,
+		},
+		{
+			name:   "labeled link separated by br",
+			markup: `Friday meeting<br><a href="` + reviewURL + `">Internal review</a><br><a href="` + agendaURL + `">Agenda</a>`,
+			plain:  "Friday meeting\nInternal review <" + reviewURL + ">\nAgenda <" + agendaURL + ">",
+			edit:   "Friday meeting\nAgenda <" + agendaURL + ">",
+			want:   `Friday meeting<br><a href="` + agendaURL + `">Agenda</a>`,
+		},
+		{
+			name:   "bold labeled link with inner markup separated by br",
+			markup: `Friday meeting<br><a href="` + reviewURL + `"><b>Internal</b> review</a><br>Agenda`,
+			plain:  "Friday meeting\n*Internal* review <" + reviewURL + ">\nAgenda",
+			edit:   "Friday meeting\nAgenda",
+			want:   `Friday meeting<br>Agenda`,
+		},
+		{
+			name:   "first line link separated by br",
+			markup: `<a href="` + reviewURL + `">` + reviewURL + `</a><br>Agenda`,
+			plain:  reviewURL + "\nAgenda",
+			edit:   "Agenda",
+			want:   `Agenda`,
+		},
+		{
+			name:   "last line link separated by br",
+			markup: `Friday meeting<br><a href="` + reviewURL + `">` + reviewURL + `</a>`,
+			plain:  "Friday meeting\n" + reviewURL,
+			edit:   "Friday meeting",
+			want:   `Friday meeting`,
+		},
+		{
+			name:   "two links on one deleted line",
+			markup: `Friday meeting<br><a href="` + reviewURL + `">One</a> and <a href="https://example.test/secret-two">Two</a><br>Agenda`,
+			plain:  "Friday meeting\nOne <" + reviewURL + "> and Two <https://example.test/secret-two>\nAgenda",
+			edit:   "Friday meeting\nAgenda",
+			want:   `Friday meeting<br>Agenda`,
+		},
+		{
+			name:   "pre-existing empty link preserved beside deleted link",
+			markup: `<a href="https://example.test/keep-empty"></a><a href="` + reviewURL + `">` + reviewURL + `</a><br>Agenda`,
+			plain:  reviewURL + "\nAgenda",
+			edit:   "Agenda",
+			want:   `<a href="https://example.test/keep-empty"></a>Agenda`,
+		},
+		{
+			name:   "pre-existing empty link preserved inside deleted paragraph",
+			markup: `<p><a href="https://example.test/keep-empty"></a>Remove me</p><p>Agenda</p>`,
+			plain:  "Remove me\nAgenda",
+			edit:   "Agenda",
+			want:   `<p><a href="https://example.test/keep-empty"></a></p><p>Agenda</p>`,
+		},
+		{
+			name:   "multi-line link keeps anchor when one line remains",
+			markup: `<a href="` + agendaURL + `">First line<br>Second line</a>`,
+			plain:  "First line\nSecond line",
+			edit:   "First line",
+			want:   `<a href="` + agendaURL + `">First line</a>`,
+		},
+		{
+			name:   "inline deletion of labeled link text removes anchor",
+			markup: `<p>Open <a href="` + reviewURL + `">draft</a> now.</p>`,
+			plain:  "Open draft now.",
+			edit:   "Open now.",
+			want:   `<p>Open now.</p>`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.NotContains(t, got, reviewURL)
+			assert.NotContains(t, got, "secret-two")
+		})
+	}
+
+	t.Run("refuses unsafe or misnested links instead of leaving hidden href", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			markup string
+			plain  string
+			edit   string
+		}{
+			{
+				name:   "outer bold closed inside link",
+				markup: `Friday meeting<br><b><a href="` + reviewURL + `">Internal review</b></a><br>Agenda`,
+				plain:  "Friday meeting\n*Internal review*\nAgenda",
+				edit:   "Friday meeting\nAgenda",
+			},
+			{
+				name:   "inner bold left open across link close",
+				markup: `Friday meeting<br><a href="` + reviewURL + `"><b>Internal review</a></b><br>Agenda`,
+				plain:  "Friday meeting\n*Internal review*\nAgenda",
+				edit:   "Friday meeting\nAgenda",
+			},
+			{
+				name:   "link crosses table cell close",
+				markup: `<table><tr><td><a href="` + reviewURL + `">Internal review</td></a></tr><tr><td>Agenda</td></tr></table>`,
+				plain:  "Internal review\nAgenda",
+				edit:   "Agenda",
+			},
+			{
+				name:   "link wraps table",
+				markup: `<a href="` + reviewURL + `"><table><tr><td>Internal review</td></tr></table></a><p>Agenda</p>`,
+				plain:  "Internal review\nAgenda",
+				edit:   "Agenda",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+				require.ErrorContains(t, err, "mail client")
+			})
+		}
+	})
+}
