@@ -195,7 +195,7 @@ func (s *Store) SaveEmailTagsContext(ctx context.Context, target EmailTagTarget,
 				pending = append(pending, conflict.String)
 			}
 		}
-		ids, err := ensureLabelsBatchWith(q, target.SourceID, descriptors, labelFlipsTx(ctx, tx, target.SourceID))
+		ids, removed, err := ensureLabelsBatchWith(q, target.SourceID, descriptors, labelFlipsTx(ctx, tx, target.SourceID))
 		if err != nil {
 			return err
 		}
@@ -213,7 +213,7 @@ func (s *Store) SaveEmailTagsContext(ctx context.Context, target EmailTagTarget,
 		if err != nil {
 			return err
 		}
-		if changed || catalogChanged {
+		if changed || catalogChanged || removed {
 			return s.bumpDerivedDataRevisionContext(ctx, tx, true)
 		}
 		return nil

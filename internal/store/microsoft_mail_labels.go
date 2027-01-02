@@ -165,7 +165,7 @@ func (s *Store) EnsureMicrosoftMailFoldersContext(ctx context.Context, sourceID 
 			}
 		}
 		var err error
-		result, err = ensureLabelsBatchWith(q, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
+		result, _, err = ensureLabelsBatchWith(q, sourceID, labels, labelFlipsTx(ctx, tx, sourceID))
 		return err
 	})
 	return result, err

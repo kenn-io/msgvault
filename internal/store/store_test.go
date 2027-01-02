@@ -288,25 +288,99 @@ func TestStore_EnsureLabelUpdatesNullTypeWhenNameUnchanged(t *testing.T) {
 }
 
 func TestStore_EnsureLabel_NameConflict(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
+	t.Run("gmail drops replaced label memberships", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
 
-	// Create label L1 with name "Work"
-	lid1, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Work", "user")
-	require.NoError(err, "create L1")
+		// Create label L1 with name "Work" and tag a message with it.
+		lid1, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Work", "user")
+		require.NoError(err, "create L1")
+		msg1 := f.CreateMessage("conflict-msg-1")
+		require.NoError(f.Store.ReplaceMessageLabels(msg1, []int64{lid1}))
 
-	// Insert a different label L2 with the same name — should upsert,
-	// not crash with UNIQUE constraint violation (#232).
-	lid2, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Work", "user")
-	require.NoError(err, "create L2 with same name")
+		revBefore, err := f.Store.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
 
-	assert.Equal(lid1, lid2, "L2 ID (should reuse existing row)")
+		// A new Gmail label L2 takes the name "Work" after L1 was deleted:
+		// must not fail on UNIQUE(source_id, name) (#232) and must not leave
+		// msg1 attached to L2 (#5077).
+		lid2, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Work", "user")
+		require.NoError(err, "create L2 with same name")
 
-	// L1's source_label_id was overwritten — looking up L2 should work
-	lid2Again, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Work", "user")
-	require.NoError(err, "re-lookup L2")
-	assert.Equal(lid1, lid2Again, "re-lookup L2 ID")
+		f.AssertLabelCount(msg1, 0)
+		_, err = f.Store.LabelIDContext(t.Context(), f.Source.ID, "L1")
+		require.ErrorIs(err, sql.ErrNoRows, "replaced label L1 should be removed")
+
+		revAfter, err := f.Store.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
+		assert.Greater(revAfter, revBefore, "removing stale memberships should advance derived_data_revision")
+
+		lid2Again, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Work", "user")
+		require.NoError(err, "re-lookup L2")
+		assert.Equal(lid2, lid2Again, "re-lookup L2 ID")
+	})
+
+	t.Run("gmail still adopts imported labels without a provider ID", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sql  string
+		}{
+			{
+				name: "null_source_label_id",
+				sql:  `INSERT INTO labels (source_id, name, label_type) VALUES (?, 'Imported', 'user') RETURNING id`,
+			},
+			{
+				name: "empty_source_label_id",
+				sql:  `INSERT INTO labels (source_id, source_label_id, name, label_type) VALUES (?, '', 'Imported', 'user') RETURNING id`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				f := storetest.New(t)
+
+				var importedID int64
+				require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(tc.sql), f.Source.ID).Scan(&importedID))
+				msgID := f.CreateMessage("imported-msg")
+				require.NoError(f.Store.ReplaceMessageLabels(msgID, []int64{importedID}))
+
+				adoptedID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Label_imported", "Imported", "user")
+				require.NoError(err)
+				assert.Equal(importedID, adoptedID, "un-ID'd label should be adopted in place")
+				f.AssertLabelCount(msgID, 1)
+				f.AssertMessageHasLabel(msgID, adoptedID)
+			})
+		}
+	})
+
+	t.Run("non-gmail source adopts by name", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		src, err := st.GetOrCreateSource("mbox", "archive@example.test")
+		require.NoError(err)
+		convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-1", "Subject")
+		require.NoError(err)
+		msgID, err := st.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			SourceMessageID: "mbox-msg-1",
+			ConversationID:  convID,
+			MessageType:     "email",
+		})
+		require.NoError(err)
+
+		lid1, err := st.EnsureLabel(t.Context(), src.ID, "old-id", "Work", "user")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageLabels(msgID, []int64{lid1}))
+
+		lid2, err := st.EnsureLabel(t.Context(), src.ID, "new-id", "Work", "user")
+		require.NoError(err)
+		assert.Equal(lid1, lid2)
+		got, err := st.MessageLabelIDsContext(t.Context(), msgID)
+		require.NoError(err)
+		assert.Equal([]int64{lid2}, got)
+	})
 }
 
 func TestStore_EnsureLabel_Rename(t *testing.T) {
@@ -340,32 +414,88 @@ func TestStore_EnsureLabel_RenameAndReuse(t *testing.T) {
 }
 
 func TestStore_EnsureLabel_RenameSwap(t *testing.T) {
-	require := require.New(t)
-	f := storetest.New(t)
+	t.Run("gmail drops replaced label memberships on rename", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
 
-	// L1="Foo" exists, and L1 is renamed to the name of an existing
-	// label "Bar" (which has source_label_id "L2"). The rename merges
-	// L2 into L1 so L1 can take the name.
-	lid1, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Foo", "user")
-	require.NoError(err, "create L1=Foo")
+		// L1="Foo" and L2="Bar" exist; L2 is deleted in Gmail and L1 is
+		// renamed to "Bar". L2's archived messages must not inherit L1.
+		lid1, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Foo", "user")
+		require.NoError(err, "create L1=Foo")
+		lid2, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Bar", "user")
+		require.NoError(err, "create L2=Bar")
 
-	lid2, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L2", "Bar", "user")
-	require.NoError(err, "create L2=Bar")
+		msg1 := f.CreateMessage("swap-msg-l1")
+		require.NoError(f.Store.ReplaceMessageLabels(msg1, []int64{lid1}))
+		msg2 := f.CreateMessage("swap-msg-l2")
+		require.NoError(f.Store.ReplaceMessageLabels(msg2, []int64{lid2}))
 
-	// Tag a message with L2 so we can verify associations survive merge
-	msgID := f.CreateMessage("swap-msg")
-	err = f.Store.ReplaceMessageLabels(msgID, []int64{lid2})
-	require.NoError(err, "tag message with L2")
+		revBefore, err := f.Store.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
 
-	// L1 renamed to "Bar" — merges L2 into L1
-	lid1After, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Bar", "user")
-	require.NoError(err, "rename L1=Bar (was L2's name)")
+		lid1After, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Bar", "user")
+		require.NoError(err, "rename L1=Bar (was L2's name)")
 
-	assert.Equal(t, lid1, lid1After, "L1 ID")
+		assert.Equal(lid1, lid1After, "L1 ID")
+		f.AssertLabelCount(msg1, 1)
+		f.AssertMessageHasLabel(msg1, lid1)
+		f.AssertLabelCount(msg2, 0)
 
-	// Message should now be associated with L1 (not the deleted L2)
-	f.AssertLabelCount(msgID, 1)
-	f.AssertMessageHasLabel(msgID, lid1)
+		revAfter, err := f.Store.DerivedDataRevisionContext(t.Context())
+		require.NoError(err)
+		assert.Greater(revAfter, revBefore)
+	})
+
+	t.Run("gmail merges un-ID'd label on rename", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		lid1, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Foo", "user")
+		require.NoError(err)
+		var importedID int64
+		require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+			`INSERT INTO labels (source_id, name, label_type) VALUES (?, 'Bar', 'user') RETURNING id`), f.Source.ID).Scan(&importedID))
+		msgID := f.CreateMessage("swap-imported")
+		require.NoError(f.Store.ReplaceMessageLabels(msgID, []int64{importedID}))
+
+		lid1After, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "L1", "Bar", "user")
+		require.NoError(err)
+		assert.Equal(lid1, lid1After)
+		f.AssertLabelCount(msgID, 1)
+		f.AssertMessageHasLabel(msgID, lid1)
+	})
+
+	t.Run("non-gmail source merges by name on rename", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		src, err := st.GetOrCreateSource("mbox", "swap@example.test")
+		require.NoError(err)
+		convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-1", "Subject")
+		require.NoError(err)
+		msgID, err := st.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			SourceMessageID: "swap-mbox",
+			ConversationID:  convID,
+			MessageType:     "email",
+		})
+		require.NoError(err)
+
+		lid1, err := st.EnsureLabel(t.Context(), src.ID, "L1", "Foo", "user")
+		require.NoError(err)
+		lid2, err := st.EnsureLabel(t.Context(), src.ID, "L2", "Bar", "user")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageLabels(msgID, []int64{lid2}))
+
+		lid1After, err := st.EnsureLabel(t.Context(), src.ID, "L1", "Bar", "user")
+		require.NoError(err)
+		assert.Equal(lid1, lid1After)
+		got, err := st.MessageLabelIDsContext(t.Context(), msgID)
+		require.NoError(err)
+		assert.Equal([]int64{lid1}, got)
+	})
 }
 
 func TestStore_EnsureLabelsBatch(t *testing.T) {

@@ -980,10 +980,11 @@ func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, m
 // outbound evidence because a label definition changed. Callers capture the labels a
 // write can touch, mutate them, then apply the flips before commit.
 type labelOutboundFlips struct {
-	ctx      context.Context
-	tx       *loggedTx
-	sourceID int64
-	before   map[int64]string
+	ctx            context.Context
+	tx             *loggedTx
+	sourceID       int64
+	before         map[int64]string
+	droppedMembers map[int64]struct{}
 	// sentFolderBefore records whether the source had a Sent folder before
 	// the write; nil until the first capture.
 	sentFolderBefore *bool
@@ -1059,6 +1060,35 @@ func (f *labelOutboundFlips) captureLabels(sourceLabelIDs, names []string) error
 	return nil
 }
 
+// captureDeletedLabelMembers records members of a label whose memberships are
+// about to be removed when that label carried outbound evidence, so commit-time
+// attribution refresh still re-derives them after the label and its links vanish.
+func (f *labelOutboundFlips) captureDeletedLabelMembers(labelID int64) error {
+	if f == nil || f.before[labelID] == "" {
+		return nil
+	}
+	rows, err := f.tx.QueryContext(f.ctx, `
+		SELECT m.id FROM messages m
+		WHERE m.source_id = ?
+		  AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ?)`,
+		f.sourceID, labelID)
+	if err != nil {
+		return fmt.Errorf("read members of deleted label %d: %w", labelID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	if f.droppedMembers == nil {
+		f.droppedMembers = make(map[int64]struct{})
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scan member of deleted label %d: %w", labelID, err)
+		}
+		f.droppedMembers[id] = struct{}{}
+	}
+	return rows.Err()
+}
+
 // applyLabelOutboundFlipsTx refreshes members of every captured label whose outbound
 // evidence changed. A label merged away moves its members onto a surviving
 // captured label, so a vanished label with different evidence refreshes the
@@ -1070,69 +1100,83 @@ func (s *Store) applyLabelOutboundFlipsTx(f *labelOutboundFlips) error {
 	if err := markPendingIfSentFolderChangedTx(f); err != nil {
 		return err
 	}
-	if len(f.before) == 0 {
+	if len(f.before) == 0 && len(f.droppedMembers) == 0 {
 		return nil
 	}
 	ctx, tx := f.ctx, f.tx
-	ids := make([]int64, 0, len(f.before))
-	for id := range f.before {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	after := make(map[int64]string, len(ids))
-	err := queryInChunksContext(ctx, tx, ids, []any{f.sourceID},
-		outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *sqltrace.Rows) error {
-			var id int64
-			var sent string
-			if err := rows.Scan(&id, &sent); err != nil {
-				return fmt.Errorf("scan label outbound evidence: %w", err)
-			}
-			after[id] = sent
-			return nil
-		})
-	if err != nil {
-		return fmt.Errorf("read label outbound evidence: %w", err)
-	}
 	refresh := make(map[int64]struct{})
-	for _, id := range ids {
-		now, exists := after[id]
-		if !exists {
-			for survivor, survivorSent := range after {
-				if survivorSent != f.before[id] {
-					refresh[survivor] = struct{}{}
-				}
-			}
-			continue
+	if len(f.before) > 0 {
+		ids := make([]int64, 0, len(f.before))
+		for id := range f.before {
+			ids = append(ids, id)
 		}
-		if now != f.before[id] {
-			refresh[id] = struct{}{}
+		slices.Sort(ids)
+		after := make(map[int64]string, len(ids))
+		err := queryInChunksContext(ctx, tx, ids, []any{f.sourceID},
+			outboundEvidenceByLabelQuery("l.id IN (%s)"), func(rows *sqltrace.Rows) error {
+				var id int64
+				var sent string
+				if err := rows.Scan(&id, &sent); err != nil {
+					return fmt.Errorf("scan label outbound evidence: %w", err)
+				}
+				after[id] = sent
+				return nil
+			})
+		if err != nil {
+			return fmt.Errorf("read label outbound evidence: %w", err)
+		}
+		for _, id := range ids {
+			now, exists := after[id]
+			if !exists {
+				for survivor, survivorSent := range after {
+					if survivorSent != f.before[id] {
+						refresh[survivor] = struct{}{}
+					}
+				}
+				continue
+			}
+			if now != f.before[id] {
+				refresh[id] = struct{}{}
+			}
 		}
 	}
 	f.before = nil
-	if len(refresh) == 0 {
+	dropped := f.droppedMembers
+	f.droppedMembers = nil
+	if len(refresh) == 0 && len(dropped) == 0 {
 		return nil
 	}
-	labelIDs := make([]int64, 0, len(refresh))
-	for id := range refresh {
-		labelIDs = append(labelIDs, id)
+	messageSet := make(map[int64]struct{}, len(dropped))
+	for id := range dropped {
+		messageSet[id] = struct{}{}
 	}
-	slices.Sort(labelIDs)
-	var messageIDs []int64
-	err = queryInChunksContext(ctx, tx, labelIDs, []any{f.sourceID}, `
-		SELECT m.id FROM messages m
-		WHERE m.source_id = ?
-		  AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN (%s))`,
-		func(rows *sqltrace.Rows) error {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return fmt.Errorf("scan label member: %w", err)
-			}
-			messageIDs = append(messageIDs, id)
-			return nil
-		})
-	if err != nil {
-		return fmt.Errorf("read members of changed labels: %w", err)
+	if len(refresh) > 0 {
+		labelIDs := make([]int64, 0, len(refresh))
+		for id := range refresh {
+			labelIDs = append(labelIDs, id)
+		}
+		slices.Sort(labelIDs)
+		err := queryInChunksContext(ctx, tx, labelIDs, []any{f.sourceID}, `
+			SELECT m.id FROM messages m
+			WHERE m.source_id = ?
+			  AND EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id IN (%s))`,
+			func(rows *sqltrace.Rows) error {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return fmt.Errorf("scan label member: %w", err)
+				}
+				messageSet[id] = struct{}{}
+				return nil
+			})
+		if err != nil {
+			return fmt.Errorf("read members of changed labels: %w", err)
+		}
 	}
+	messageIDs := make([]int64, 0, len(messageSet))
+	for id := range messageSet {
+		messageIDs = append(messageIDs, id)
+	}
+	slices.Sort(messageIDs)
 	return s.refreshAccountAttributionForMessagesTx(ctx, tx, messageIDs)
 }
 
