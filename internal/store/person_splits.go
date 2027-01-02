@@ -1877,9 +1877,10 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 	} else if hasConflict {
 		var linkRef *PersonSplitLinkRef
 		if isPersonRefAttr {
-			linkRef, err = s.loadCurrentPersonSplitLinkRefTx(ctx, tx, row.TableName, currentByName)
-			if err != nil {
+			if link, ok, err := s.loadCurrentPersonSplitLinkRefTx(ctx, tx, row.TableName, currentByName); err != nil {
 				return personSplitExistingOutcome{}, err
+			} else if ok {
+				linkRef = &link
 			}
 		}
 		return personSplitExistingOutcome{
@@ -2065,11 +2066,14 @@ func (s *Store) checkOverlappingMergeLinkTouchTx(
 	if !touched {
 		return false, nil, nil
 	}
-	linkRef, err := s.loadCurrentPersonSplitLinkRefTx(ctx, tx, tableName, currentByName)
+	link, ok, err := s.loadCurrentPersonSplitLinkRefTx(ctx, tx, tableName, currentByName)
 	if err != nil {
 		return false, nil, err
 	}
-	return true, linkRef, nil
+	if !ok {
+		return true, nil, nil
+	}
+	return true, &link, nil
 }
 
 func (s *Store) loadCurrentPersonSplitLinkRefTx(
@@ -2077,7 +2081,7 @@ func (s *Store) loadCurrentPersonSplitLinkRefTx(
 	tx *loggedTx,
 	tableName string,
 	currentByName map[string]personmerge.Value,
-) (*PersonSplitLinkRef, error) {
+) (PersonSplitLinkRef, bool, error) {
 	ownerKind := "person"
 	ownerCol := "person_id"
 	ownerQuery := `SELECT COALESCE(display_name, '') FROM persons WHERE id = ?`
@@ -2092,28 +2096,28 @@ func (s *Store) loadCurrentPersonSplitLinkRefTx(
 	if !hasCurOwner || curOwnerVal.Integer == nil ||
 		!hasCurDef || curDefVal.Integer == nil ||
 		!hasCurTarget || curTargetVal.Integer == nil {
-		return nil, nil
+		return PersonSplitLinkRef{}, false, nil
 	}
-	link := &PersonSplitLinkRef{
+	link := PersonSplitLinkRef{
 		OwnerKind:      ownerKind,
 		OwnerID:        *curOwnerVal.Integer,
 		TargetPersonID: *curTargetVal.Integer,
 		Active:         !personSplitRowCurrentlyClosed(currentByName),
 	}
 	if err := tx.QueryRowContext(ctx, ownerQuery, link.OwnerID).Scan(&link.OwnerLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("load %s owner label %d for split link: %w", ownerKind, link.OwnerID, err)
+		return PersonSplitLinkRef{}, false, fmt.Errorf("load %s owner label %d for split link: %w", ownerKind, link.OwnerID, err)
 	}
 	if err := tx.QueryRowContext(ctx,
 		`SELECT slug, label FROM attribute_definitions WHERE id = ?`, *curDefVal.Integer,
 	).Scan(&link.FieldSlug, &link.FieldLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("load attribute definition %d for split link: %w", *curDefVal.Integer, err)
+		return PersonSplitLinkRef{}, false, fmt.Errorf("load attribute definition %d for split link: %w", *curDefVal.Integer, err)
 	}
 	if err := tx.QueryRowContext(ctx,
 		`SELECT COALESCE(display_name, '') FROM persons WHERE id = ?`, link.TargetPersonID,
 	).Scan(&link.TargetLabel); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("load target person label %d for split link: %w", link.TargetPersonID, err)
+		return PersonSplitLinkRef{}, false, fmt.Errorf("load target person label %d for split link: %w", link.TargetPersonID, err)
 	}
-	return link, nil
+	return link, true, nil
 }
 
 func (s *Store) reconcileSplitReferenceReactivationTx(
