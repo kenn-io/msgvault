@@ -1812,6 +1812,23 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		assert.Equal(phonePID, rows[0].ParticipantID)
 	})
 
+	t.Run("attachment folder links to its own directory", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "Groups/DM nested/messages.json", `{"messages":[
+			{"message_id":"n/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"file","export_name":"a/b/file"}]}
+		]}`)
+		dir := filepath.Join(root, "Groups", "DM nested", "a")
+		require.NoError(t, os.Mkdir(dir, 0700))
+		if err := os.Symlink(".", filepath.Join(dir, "b")); err != nil {
+			t.Skipf("symbolic links are not available: %v", err)
+		}
+
+		opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+		s, err := Import(t.Context(), testutil.NewTestStore(t), opts)
+		require.NoError(t, err)
+		assert.Equal(t, 1, s.AttachmentsMissing)
+	})
+
 	t.Run("nested extra sibling is ambiguous", func(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
 		st := testutil.NewTestStore(t)

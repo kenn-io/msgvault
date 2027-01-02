@@ -66,7 +66,8 @@ func TestOpenRegularInDir(t *testing.T) {
 
 func TestStatInRootFSOwnFolder(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Symlink(".", filepath.Join(dir, "self")); err != nil {
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d"), 0700))
+	if err := os.Symlink(".", filepath.Join(dir, "d", "self")); err != nil {
 		t.Skipf("symbolic links are not available: %v", err)
 	}
 	root, err := os.OpenRoot(dir)
@@ -75,7 +76,7 @@ func TestStatInRootFSOwnFolder(t *testing.T) {
 
 	fsys, ok := root.FS().(fs.StatFS)
 	require.True(t, ok)
-	info, err := StatInRoot(fsys, "self")
+	info, err := StatInRoot(fsys, "d/self")
 	if runtime.GOOS == "windows" && err != nil {
 		require.ErrorIs(t, err, ErrNotRegularFile)
 		return

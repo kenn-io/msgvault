@@ -79,6 +79,9 @@ func openExport(ctx context.Context, roots []string, owner string) (reader *expo
 				_, userErr := fileutil.StatInRoot(root, filepath.Join(prefix, "Users"))
 				if groupErr == nil || userErr == nil {
 					if prefix != "." {
+						if _, err := fileutil.StatInRoot(root, prefix); err != nil {
+							return reader, err
+						}
 						nested, err := root.OpenRoot(prefix)
 						if err != nil {
 							return reader, err

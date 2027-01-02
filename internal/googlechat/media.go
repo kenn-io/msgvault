@@ -147,7 +147,10 @@ func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string)
 		if err != nil {
 			return nil, err
 		}
-		dir, err := root.Open(osDir)
+		var dir *os.File
+		if _, err = fileutil.StatInRoot(root, osDir); err == nil {
+			dir, err = root.Open(osDir)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			_ = root.Close()
 			continue

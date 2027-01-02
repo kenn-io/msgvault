@@ -517,7 +517,8 @@ func TestPackageImportSupportsOwnerAndPeerIdentity(t *testing.T) {
 
 func TestPackageReaderRejectsOwnFolderLink(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Symlink(".", filepath.Join(dir, "messages.json")); err != nil {
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d"), 0700))
+	if err := os.Symlink(".", filepath.Join(dir, "d", "messages.json")); err != nil {
 		t.Skipf("symbolic links are not available: %v", err)
 	}
 	root, err := os.OpenRoot(dir)
@@ -525,8 +526,8 @@ func TestPackageReaderRejectsOwnFolderLink(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, root.Close()) })
 
 	r := packageReader{root: root}
-	_, err = r.readMetadata(t.Context(), "messages.json")
+	_, err = r.readMetadata(t.Context(), "d/messages.json")
 	require.Error(t, err)
-	err = r.transcript(t.Context(), ".", func(packageRecord) error { return nil })
+	err = r.transcript(t.Context(), "d", func(packageRecord) error { return nil })
 	require.Error(t, err)
 }
