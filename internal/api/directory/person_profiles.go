@@ -24,15 +24,15 @@ const PeoplePath = "/api/v1/people"
 // PersonProfileStore is the feature-local capability for durable curated
 // people. The daemon adapter passes these calls directly to *store.Store.
 type PersonProfileStore interface {
-	CreatePersonFromParticipantWithDisplayNameContext(
-		ctx context.Context, participantID int64, displayName *string,
+	CreatePersonFromParticipantWithDisplayNameSourceContext(
+		ctx context.Context, participantID int64, displayName *string, source store.Provenance,
 	) (*store.Person, bool, error)
 	GetPersonContext(ctx context.Context, id int64) (*store.Person, error)
 	GetPersonByUIDContext(ctx context.Context, uid string) (*store.Person, error)
 	ListPersonsContext(ctx context.Context) ([]store.Person, error)
 	DirectoryPeoplePageContext(ctx context.Context, query store.DirectoryPeopleQuery) (*store.DirectoryPeoplePage, error)
-	UpdatePersonDisplayNameContext(
-		ctx context.Context, id, expectedRevision int64, displayName *string,
+	UpdatePersonDisplayNameWithSourceContext(
+		ctx context.Context, id, expectedRevision int64, displayName *string, source store.Provenance,
 	) (*store.Person, error)
 	DeletePersonContext(ctx context.Context, id, expectedRevision int64) error
 	PersonForParticipantsContext(ctx context.Context, participantIDs []int64) (*store.Person, error)
@@ -49,12 +49,14 @@ type PersonProfileStore interface {
 }
 
 type CreatePersonRequest struct {
-	ParticipantID int64   `json:"participant_id"`
-	DisplayName   *string `json:"display_name,omitzero" nullable:"true"`
+	ParticipantID int64            `json:"participant_id"`
+	DisplayName   *string          `json:"display_name,omitzero" nullable:"true"`
+	Source        store.Provenance `json:"source,omitzero" enum:"user,enrichment" doc:"Provenance of an explicit display_name; defaults to user"`
 }
 
 type PatchPersonRequest struct {
-	DisplayName *string `json:"display_name" nullable:"true"`
+	DisplayName *string          `json:"display_name" nullable:"true"`
+	Source      store.Provenance `json:"source,omitzero" enum:"user,enrichment" doc:"Provenance of the display_name change; defaults to user"`
 }
 
 type PeopleResponse struct {
@@ -153,8 +155,8 @@ func (s *Handler) handleCreatePerson(w http.ResponseWriter, r *http.Request) {
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id", "participant_id must be a positive integer")
 		return
 	}
-	person, created, err := profiles.CreatePersonFromParticipantWithDisplayNameContext(
-		r.Context(), request.ParticipantID, request.DisplayName,
+	person, created, err := profiles.CreatePersonFromParticipantWithDisplayNameSourceContext(
+		r.Context(), request.ParticipantID, request.DisplayName, request.Source,
 	)
 	if err != nil {
 		s.writePersonError(w, err)
@@ -360,7 +362,7 @@ func (s *Handler) handlePatchPerson(w http.ResponseWriter, r *http.Request) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		displayName = nil
 	}
-	person, err := profiles.UpdatePersonDisplayNameContext(r.Context(), id, revision, displayName)
+	person, err := profiles.UpdatePersonDisplayNameWithSourceContext(r.Context(), id, revision, displayName, request.Source)
 	if err != nil {
 		s.writePersonError(w, err)
 		return
@@ -409,7 +411,7 @@ func (s *Handler) writePersonError(w http.ResponseWriter, err error) {
 			"Person enrichment is being sent; retry the change after it finishes")
 	case errors.Is(err, store.ErrParticipantNotFound), errors.Is(err, store.ErrInvalidParticipantID):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
-	case errors.Is(err, store.ErrInvalidPersonNameText):
+	case errors.Is(err, store.ErrInvalidPersonNameText), errors.Is(err, store.ErrInvalidProvenance):
 		apiwire.WriteError(w, http.StatusBadRequest, "invalid_profile_value", err.Error())
 	default:
 		s.Logger.Error("person profile operation failed", "error", err)

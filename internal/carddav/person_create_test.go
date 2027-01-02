@@ -372,3 +372,129 @@ func TestNonRenderingInferredContactPreservesPublicationApproval(t *testing.T) {
 	assert.Equal(1, fixture.puts)
 	fixture.mu.Unlock()
 }
+
+func TestEnrichmentDisplayNameUpdateRequiresReviewAndRepeats(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	fixture := &mutationFixture{}
+	service, st, id, _ := seededMutationService(t, fixture)
+
+	// Initial user-declared publication succeeds without review.
+	require.NoError(service.PublishPerson(t.Context(), id))
+	fixture.mu.Lock()
+	assert.Equal(1, fixture.puts)
+	fixture.mu.Unlock()
+
+	// An enrichment display-name update requires CardDAV review before publishing.
+	person, err := st.GetPersonContext(t.Context(), id)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameWithSourceContext(t.Context(), id, person.Revision, new("Agent Name One"), store.ProvenanceEnrichment)
+	require.NoError(err)
+	require.ErrorIs(service.PublishPerson(t.Context(), id), store.ErrCardDAVInferenceReviewRequired)
+	preview, err := service.PreviewPublication(t.Context(), id)
+	require.NoError(err)
+	assert.True(preview.ReviewRequired)
+	assert.Equal(1, strings.Count(preview.VCard, "\r\nFN"), preview.VCard)
+	assert.Contains(preview.VCard, "FN:Agent Name One\r\n")
+	require.NoError(service.PublishReviewedPerson(t.Context(), id, preview.ApprovalToken))
+	fixture.mu.Lock()
+	assert.Equal(2, fixture.puts)
+	assert.Contains(string(fixture.body), "FN:Agent Name One\r\n")
+	fixture.mu.Unlock()
+
+	// A second enrichment rename after approval requires review again and replaces the first FN.
+	person, err = st.GetPersonContext(t.Context(), id)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameWithSourceContext(t.Context(), id, person.Revision, new("Agent Name Two"), store.ProvenanceEnrichment)
+	require.NoError(err)
+	require.ErrorIs(service.PublishPerson(t.Context(), id), store.ErrCardDAVInferenceReviewRequired)
+	preview, err = service.PreviewPublication(t.Context(), id)
+	require.NoError(err)
+	assert.True(preview.ReviewRequired)
+	assert.Equal(1, strings.Count(preview.VCard, "\r\nFN"), preview.VCard)
+	assert.Contains(preview.VCard, "FN:Agent Name Two\r\n")
+	assert.NotContains(preview.VCard, "Agent Name One")
+	require.NoError(service.PublishReviewedPerson(t.Context(), id, preview.ApprovalToken))
+	fixture.mu.Lock()
+	assert.Equal(3, fixture.puts)
+	assert.Contains(string(fixture.body), "FN:Agent Name Two\r\n")
+	assert.NotContains(string(fixture.body), "Agent Name One")
+	fixture.mu.Unlock()
+
+	// A user rename supersedes the inferred name; after reviewing that transition,
+	// clearing the user-declared display name via enrichment also requires review.
+	person, err = st.GetPersonContext(t.Context(), id)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), id, person.Revision, new("User Declared"))
+	require.NoError(err)
+	preview, err = service.PreviewPublication(t.Context(), id)
+	require.NoError(err)
+	require.NoError(service.PublishReviewedPerson(t.Context(), id, preview.ApprovalToken))
+
+	person, err = st.GetPersonContext(t.Context(), id)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameWithSourceContext(t.Context(), id, person.Revision, nil, store.ProvenanceEnrichment)
+	require.NoError(err)
+	require.ErrorIs(service.PublishPerson(t.Context(), id), store.ErrCardDAVInferenceReviewRequired)
+	preview, err = service.PreviewPublication(t.Context(), id)
+	require.NoError(err)
+	assert.True(preview.ReviewRequired)
+}
+
+func TestEnrichmentPromotedPersonWithDisplayNameRequiresReview(t *testing.T) {
+	t.Run("explicit display name requires review", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		fixture := &mutationFixture{}
+		service, st, _, _ := seededMutationService(t, fixture)
+
+		namedParticipant, err := st.EnsureParticipant("named-promote@example.com", "Observed Name", "example.com")
+		require.NoError(err)
+		person, created, err := st.CreatePersonFromParticipantWithDisplayNameSourceContext(
+			t.Context(), namedParticipant, new("Agent Seeded"), store.ProvenanceEnrichment,
+		)
+		require.NoError(err)
+		require.True(created)
+		require.ErrorIs(service.PublishPerson(t.Context(), person.ID), store.ErrCardDAVInferenceReviewRequired)
+		preview, err := service.PreviewPublication(t.Context(), person.ID)
+		require.NoError(err)
+		assert.True(preview.ReviewRequired)
+		assert.Equal(1, strings.Count(preview.VCard, "\r\nFN"), preview.VCard)
+		assert.Contains(preview.VCard, "FN:Agent Seeded\r\n")
+		require.NoError(service.PublishReviewedPerson(t.Context(), person.ID, preview.ApprovalToken))
+		fixture.mu.Lock()
+		assert.Equal(1, fixture.puts)
+		assert.Contains(string(fixture.body), "FN:Agent Seeded\r\n")
+		fixture.mu.Unlock()
+	})
+
+	t.Run("observed promotion and repromotion do not require review", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		fixture := &mutationFixture{}
+		service, st, _, _ := seededMutationService(t, fixture)
+
+		observedParticipant, err := st.EnsureParticipant("observed-promote@example.com", "Observed Only", "example.com")
+		require.NoError(err)
+		observedPerson, created, err := st.CreatePersonFromParticipantWithDisplayNameSourceContext(
+			t.Context(), observedParticipant, nil, store.ProvenanceEnrichment,
+		)
+		require.NoError(err)
+		require.True(created)
+		preview, err := service.PreviewPublication(t.Context(), observedPerson.ID)
+		require.NoError(err)
+		assert.False(preview.ReviewRequired)
+		require.NoError(service.PublishPerson(t.Context(), observedPerson.ID))
+
+		// Re-promoting an existing person with an enrichment display_name keeps the saved name without requiring review.
+		repromoted, created, err := st.CreatePersonFromParticipantWithDisplayNameSourceContext(
+			t.Context(), observedParticipant, new("Ignored Agent Name"), store.ProvenanceEnrichment,
+		)
+		require.NoError(err)
+		require.False(created)
+		assert.Equal(new("Observed Only"), repromoted.DisplayName)
+		preview, err = service.PreviewPublication(t.Context(), observedPerson.ID)
+		require.NoError(err)
+		assert.False(preview.ReviewRequired)
+	})
+}

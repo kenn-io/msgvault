@@ -152,6 +152,22 @@ func (s *Store) CreatePersonFromParticipantContext(
 func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 	ctx context.Context, participantID int64, displayName *string,
 ) (*Person, bool, error) {
+	return s.CreatePersonFromParticipantWithDisplayNameSourceContext(
+		ctx, participantID, displayName, ProvenanceUser,
+	)
+}
+
+// CreatePersonFromParticipantWithDisplayNameSourceContext promotes a cluster
+// with an optional initial name and provenance. An inferred explicit name on a
+// newly created person is also recorded as an inferred formatted name owned by
+// display_name so CardDAV publication requires review.
+func (s *Store) CreatePersonFromParticipantWithDisplayNameSourceContext(
+	ctx context.Context, participantID int64, displayName *string, source Provenance,
+) (*Person, bool, error) {
+	normalizedSource, err := normalizePersonDisplayNameSource(source)
+	if err != nil {
+		return nil, false, err
+	}
 	if participantID <= 0 {
 		return nil, false, fmt.Errorf("promote participant %d: %w", participantID, ErrInvalidParticipantID)
 	}
@@ -163,7 +179,7 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 
 	var person *Person
 	var created bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -195,13 +211,55 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 				personIDs = []int64{owner}
 			}
 		}
+		explicitDisplayName := displayName != nil
 		person, created, err = s.createPersonFromComponentTx(ctx, tx, members, personIDs, displayName)
-		return err
+		if err != nil {
+			return err
+		}
+		if created && explicitDisplayName && person.DisplayName != nil && provenanceIsInferred(normalizedSource) {
+			if err := s.recordInferredDisplayNameTx(ctx, tx, person.ID, *person.DisplayName, normalizedSource); err != nil {
+				return err
+			}
+			if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, person.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, false, err
 	}
 	return person, created, nil
+}
+
+func normalizePersonDisplayNameSource(source Provenance) (Provenance, error) {
+	switch source {
+	case "", ProvenanceUser:
+		return ProvenanceUser, nil
+	case ProvenanceEnrichment:
+		return ProvenanceEnrichment, nil
+	default:
+		return "", fmt.Errorf("%w: source must be user or enrichment", ErrInvalidProvenance)
+	}
+}
+
+func (s *Store) recordInferredDisplayNameTx(
+	ctx context.Context, tx *loggedTx, personID int64, name string, source Provenance,
+) error {
+	nameRow, err := s.addPersonNameTx(ctx, tx, personID, PersonNameInput{
+		NameKind: PersonNameFormatted, Formatted: &name, OriginalValue: name,
+		Envelope: ValueEnvelopeInput{Source: source},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE persons SET display_name_source_name_id = ? WHERE id = ?`,
+		nameRow.Envelope.ID, personID,
+	); err != nil {
+		return fmt.Errorf("record inferred display name owner for person %d: %w", personID, err)
+	}
+	return nil
 }
 
 // createPersonFromComponentTx promotes a resolved participant cluster inside
@@ -924,6 +982,16 @@ func (s *Store) UpdatePersonDisplayName(
 func (s *Store) UpdatePersonDisplayNameContext(
 	ctx context.Context, id, expectedRevision int64, displayName *string,
 ) (*Person, error) {
+	return s.UpdatePersonDisplayNameWithSourceContext(ctx, id, expectedRevision, displayName, ProvenanceUser)
+}
+
+func (s *Store) UpdatePersonDisplayNameWithSourceContext(
+	ctx context.Context, id, expectedRevision int64, displayName *string, source Provenance,
+) (*Person, error) {
+	normalizedSource, err := normalizePersonDisplayNameSource(source)
+	if err != nil {
+		return nil, err
+	}
 	if displayName != nil {
 		if err := validatePersonNameText("display_name", *displayName); err != nil {
 			return nil, err
@@ -936,12 +1004,12 @@ func (s *Store) UpdatePersonDisplayNameContext(
 	// deadlock victim starts over from a clean transaction.
 	return retryContendedWrite(ctx, s, "update person display name",
 		func() (*Person, error) {
-			return s.updatePersonDisplayNameOnce(ctx, id, expectedRevision, displayName)
+			return s.updatePersonDisplayNameOnce(ctx, id, expectedRevision, displayName, normalizedSource)
 		})
 }
 
 func (s *Store) updatePersonDisplayNameOnce(
-	ctx context.Context, id, expectedRevision int64, displayName *string,
+	ctx context.Context, id, expectedRevision int64, displayName *string, source Provenance,
 ) (*Person, error) {
 	var person *Person
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -990,6 +1058,17 @@ func (s *Store) updatePersonDisplayNameOnce(
 			if nameChanged && ownerID.Valid {
 				if err := s.supersedePersonNameTx(ctx, tx, id, ownerID.Int64, nil); err != nil {
 					return fmt.Errorf("supersede formatted name for person %d: %w", id, err)
+				}
+			}
+			if nameChanged && provenanceIsInferred(source) {
+				if displayName != nil {
+					if err := s.recordInferredDisplayNameTx(ctx, tx, updatedID, *displayName, source); err != nil {
+						return err
+					}
+				} else if !ownerID.Valid {
+					if err := s.advancePersonInferenceExportRevisionTx(ctx, tx, updatedID); err != nil {
+						return err
+					}
 				}
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, updatedID); err != nil {

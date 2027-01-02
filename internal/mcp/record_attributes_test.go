@@ -71,11 +71,15 @@ func TestAttributeToolContract(t *testing.T) {
 		properties := toolPropertyNames(t, tool)
 		native := tc.extra
 		for name := range doc.Components.Schemas[tc.component].Properties {
-			if name != "object_type" {
-				native = append(native, name)
+			if name == "object_type" || (tc.tool == "set_person_attribute" && name == "source") {
+				continue
 			}
+			native = append(native, name)
 		}
 		assert.ElementsMatch(native, properties)
+		if tc.tool == "set_person_attribute" {
+			assert.NotContains(properties, "source")
+		}
 	}
 	patchSchema, ok := tools["patch_attribute_definition"]["inputSchema"].(map[string]any)
 	require.True(ok)
@@ -98,12 +102,14 @@ func TestAttributeToolContract(t *testing.T) {
 
 func TestAttributeToolRejectsArgumentsOutsideSchema(t *testing.T) {
 	spy := &attributeValidationSpy{}
-	opts := ServeOptions{Operations: spy, OperationCapabilities: []string{"create_attribute_definition", "list_person_attributes", "clear_person_attribute"}, OperationWriteFamilies: []OperationFamily{OperationFamilyAttributes}}
+	opts := ServeOptions{Operations: spy, OperationCapabilities: []string{"create_attribute_definition", "list_person_attributes", "clear_person_attribute", "set_person_attribute"}, OperationWriteFamilies: []OperationFamily{OperationFamilyAttributes}}
 	for _, tc := range []struct {
 		name string
 		args map[string]any
 	}{
 		{"create_attribute_definition", map[string]any{"definition": map[string]any{"object_type": "organization", "slug": "test", "label": "Test", "value_type": "text", "field_type": "text", "cardinality": "single"}}},
+		{"set_person_attribute", map[string]any{"person_id": 1, "slug": "primary_channel", "value": map[string]any{"type": "text", "text": "email"}, "source": "user"}},
+		{"set_person_attribute", map[string]any{"person_id": 1, "slug": "primary_channel", "value": map[string]any{"type": "text", "text": "email"}, "source": "enrichment"}},
 		{"list_person_attributes", map[string]any{"person_id": "1"}},
 		{"list_person_attributes", map[string]any{"person_id": 1, "unexpected": true}},
 		{"list_person_attributes", map[string]any{"person_id": json.Number("1.0000000000000001")}},

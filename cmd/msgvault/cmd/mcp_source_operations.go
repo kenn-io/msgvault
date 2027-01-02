@@ -21,7 +21,7 @@ type daemonMCPNamedPeopleBrowser struct {
 }
 
 func (b daemonMCPNamedPeopleBrowser) PromoteWithDisplayName(ctx context.Context, participantID int64, name *string) (*mcpserver.OperationResult, error) {
-	return readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{Body: &generated.CreatePersonBody{ParticipantID: participantID, DisplayName: name}}, http.StatusOK, http.StatusCreated)
+	return readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{Body: &generated.CreatePersonBody{ParticipantID: participantID, DisplayName: name, Source: new(generated.Enrichment)}}, http.StatusOK, http.StatusCreated)
 }
 
 func supportsNamedPromotion(capabilities *apiprotocol.MCPCapabilities) bool {
@@ -30,7 +30,7 @@ func supportsNamedPromotion(capabilities *apiprotocol.MCPCapabilities) bool {
 	}
 	for _, route := range capabilities.Routes {
 		if route.OperationID == "createPerson" && route.Method == http.MethodPost && route.Path == "/api/v1/people" {
-			return slices.Contains(route.RequestProperties, "display_name") && slices.Contains(route.RequestProperties, "participant_id")
+			return slices.Contains(route.RequestProperties, "display_name") && slices.Contains(route.RequestProperties, "participant_id") && slices.Contains(route.RequestProperties, "source")
 		}
 	}
 	return false
@@ -60,7 +60,7 @@ func sourceMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.MCP
 			names = append(names, route.name)
 		}
 	}
-	if slices.Contains(names, "get_person_edit_context") && hasRoute("patchPerson", http.MethodPatch, "/api/v1/people/{id}") && mcpRequestPropertiesPresent(capabilities, "patchPerson", "display_name") {
+	if slices.Contains(names, "get_person_edit_context") && hasRoute("patchPerson", http.MethodPatch, "/api/v1/people/{id}") && mcpRequestPropertiesPresent(capabilities, "patchPerson", "display_name", "source") {
 		names = append(names, "set_person_display_name")
 	}
 	if slices.Contains(names, "get_slack_sync_policy") && hasRoute("patchSettings", http.MethodPatch, "/api/v1/settings") && mcpRequestPropertiesPresent(capabilities, "patchSettings", "updates") {
@@ -190,7 +190,7 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 		if decodeErr != nil || input.PersonID <= 0 || input.ETag == "" || !present {
 			return invalid()
 		}
-		result, err = readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPatch, "/api/v1/people/{id}", &generated.PatchPersonRequestOptions{PathParams: &generated.PatchPersonPath{ID: input.PersonID}, Header: &generated.PatchPersonHeaders{IfMatch: input.ETag}, Body: &generated.PatchPersonBody{DisplayName: input.DisplayName}}, http.StatusOK)
+		result, err = readMCPOperationJSON[generated.Person](ctx, b.client, http.MethodPatch, "/api/v1/people/{id}", &generated.PatchPersonRequestOptions{PathParams: &generated.PatchPersonPath{ID: input.PersonID}, Header: &generated.PatchPersonHeaders{IfMatch: input.ETag}, Body: &generated.PatchPersonBody{DisplayName: input.DisplayName, Source: new(generated.PatchPersonRequestSourceEnrichment)}}, http.StatusOK)
 		result = personEditProjection(result, true)
 	case "get_slack_sync_policy":
 		if _, decodeErr := decodeMCPOperationArguments[struct{}](args); decodeErr != nil {

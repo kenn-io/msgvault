@@ -3058,10 +3058,10 @@ func (a *storeAPIAdapter) GetIdentityMatchCandidateContext(
 	return a.store.GetIdentityMatchCandidateContext(ctx, candidateID)
 }
 
-func (a *storeAPIAdapter) CreatePersonFromParticipantWithDisplayNameContext(
-	ctx context.Context, participantID int64, displayName *string,
+func (a *storeAPIAdapter) CreatePersonFromParticipantWithDisplayNameSourceContext(
+	ctx context.Context, participantID int64, displayName *string, source store.Provenance,
 ) (*store.Person, bool, error) {
-	return a.store.CreatePersonFromParticipantWithDisplayNameContext(ctx, participantID, displayName)
+	return a.store.CreatePersonFromParticipantWithDisplayNameSourceContext(ctx, participantID, displayName, source)
 }
 
 func (a *storeAPIAdapter) GetPersonContext(ctx context.Context, id int64) (*store.Person, error) {
@@ -3201,10 +3201,10 @@ func (a *storeAPIAdapter) PersonNetwork() *personnetwork.Reader {
 	return a.store.PersonNetwork()
 }
 
-func (a *storeAPIAdapter) UpdatePersonDisplayNameContext(
-	ctx context.Context, id, expectedRevision int64, displayName *string,
+func (a *storeAPIAdapter) UpdatePersonDisplayNameWithSourceContext(
+	ctx context.Context, id, expectedRevision int64, displayName *string, source store.Provenance,
 ) (*store.Person, error) {
-	return a.store.UpdatePersonDisplayNameContext(ctx, id, expectedRevision, displayName)
+	return a.store.UpdatePersonDisplayNameWithSourceContext(ctx, id, expectedRevision, displayName, source)
 }
 
 func (a *storeAPIAdapter) DeletePersonContext(ctx context.Context, id, expectedRevision int64) error {

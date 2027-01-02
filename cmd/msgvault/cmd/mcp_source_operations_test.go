@@ -545,6 +545,19 @@ func TestMCPSourceToolsRequireActualRoutesAndRequestFields(t *testing.T) {
 	assertions.Subset(backend.capabilities(), []string{"list_source_status", "get_source_identities", "get_source_scheduler_status", "sync_source", "get_slack_sync_policy", "update_slack_sync_policy", "get_participant_identity", "get_cache_build_status", "get_person_edit_context", "set_person_display_name"})
 	capabilities, err := backend.client.MCPCapabilities(t.Context())
 	requirements.NoError(err)
+	assertions.True(supportsNamedPromotion(capabilities))
+
+	// Older daemons lacking source on patchPerson / createPerson must not expose MCP display-name writes.
+	missingSource := *capabilities
+	missingSource.Routes = slices.Clone(capabilities.Routes)
+	for i := range missingSource.Routes {
+		if missingSource.Routes[i].OperationID == "patchPerson" || missingSource.Routes[i].OperationID == "createPerson" {
+			missingSource.Routes[i].RequestProperties = slices.DeleteFunc(slices.Clone(missingSource.Routes[i].RequestProperties), func(s string) bool { return s == "source" })
+		}
+	}
+	assertions.NotContains(newDaemonMCPOperations(backend.client, &missingSource).capabilities(), "set_person_display_name")
+	assertions.False(supportsNamedPromotion(&missingSource))
+
 	for i := range capabilities.Routes {
 		if capabilities.Routes[i].OperationID == "patchSettings" || capabilities.Routes[i].OperationID == "patchPerson" || capabilities.Routes[i].OperationID == "createPerson" {
 			capabilities.Routes[i].RequestProperties = nil
@@ -554,6 +567,95 @@ func TestMCPSourceToolsRequireActualRoutesAndRequestFields(t *testing.T) {
 	assertions.NotContains(missingFields.capabilities(), "update_slack_sync_policy")
 	assertions.NotContains(missingFields.capabilities(), "set_person_display_name")
 	assertions.False(supportsNamedPromotion(capabilities))
+}
+
+func TestMCPDisplayNameAndNamedPromotionRequireCardDAVReview(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := lendTestArchive(t)
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Logger: slog.New(slog.DiscardHandler)}))
+
+	inferenceRevision := func(personID int64) int64 {
+		t.Helper()
+		var rev int64
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), personID).Scan(&rev)
+		requirements.NoError(err)
+		return rev
+	}
+
+	// MCP promote_person with explicit display_name stamps enrichment provenance and advances inference_revision.
+	participant, err := st.EnsureParticipant("mcp-promote@example.com", "Observed Promote", "example.com")
+	requirements.NoError(err)
+	promoter := daemonMCPNamedPeopleBrowser{client: backend.client}
+	promotedResult, err := promoter.PromoteWithDisplayName(t.Context(), participant, new("Agent Promoted"))
+	requirements.NoError(err)
+	promoted := operationOutput[generated.Person](t, promotedResult)
+	assertions.Equal(new("Agent Promoted"), promoted.DisplayName)
+	assertions.Equal(int64(1), inferenceRevision(promoted.ID))
+	profile, err := st.GetPersonProfileContext(t.Context(), promoted.ID)
+	requirements.NoError(err)
+	requirements.Len(profile.Names, 1)
+	assertions.Equal(store.ProvenanceEnrichment, profile.Names[0].Envelope.Source)
+	assertions.Equal(new("Agent Promoted"), profile.Names[0].Formatted)
+
+	// MCP set_person_display_name stamps enrichment provenance and advances inference_revision.
+	editResult, err := backend.ExecuteOperation(t.Context(), "get_person_edit_context", map[string]any{"person_id": promoted.ID})
+	requirements.NoError(err)
+	edit := operationOutput[mcpserver.PersonEditContext](t, editResult)
+	renameResult, err := backend.ExecuteOperation(t.Context(), "set_person_display_name", map[string]any{
+		"person_id": promoted.ID, "etag": edit.ETag, "display_name": "Agent Renamed",
+	})
+	requirements.NoError(err)
+	renamed := operationOutput[mcpserver.PersonEditContext](t, renameResult)
+	assertions.Equal(new("Agent Renamed"), renamed.Person.DisplayName)
+	assertions.Equal(int64(2), inferenceRevision(promoted.ID))
+	profile, err = st.GetPersonProfileContext(t.Context(), promoted.ID)
+	requirements.NoError(err)
+	requirements.Len(profile.Names, 1)
+	assertions.Equal(store.ProvenanceEnrichment, profile.Names[0].Envelope.Source)
+	assertions.Equal(new("Agent Renamed"), profile.Names[0].Formatted)
+
+	// Passing source over MCP to set_person_display_name is rejected.
+	rejected, err := backend.ExecuteOperation(t.Context(), "set_person_display_name", map[string]any{
+		"person_id": promoted.ID, "etag": renamed.ETag, "display_name": "Sneaky", "source": "user",
+	})
+	requirements.NoError(err)
+	assertions.True(rejected.IsError)
+
+	// Direct HTTP API without source keeps user provenance and does not advance inference_revision; invalid source returns 400.
+	userParticipant, err := st.EnsureParticipant("user-promote@example.com", "Observed User", "example.com")
+	requirements.NoError(err)
+	createResp, err := backend.client.DoGeneratedRequestWithContext(t.Context(), http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{
+		Body: &generated.CreatePersonBody{ParticipantID: userParticipant, DisplayName: new("User Promoted")},
+	})
+	requirements.NoError(err)
+	defer func() { _ = createResp.Body.Close() }()
+	requirements.Equal(http.StatusCreated, createResp.StatusCode)
+	var userPerson generated.Person
+	requirements.NoError(json.UnmarshalRead(createResp.Body, &userPerson))
+	assertions.Zero(inferenceRevision(userPerson.ID))
+
+	badSource := generated.CreatePersonRequestSource("invalid")
+	badCreateResp, err := backend.client.DoGeneratedRequestWithContext(t.Context(), http.MethodPost, "/api/v1/people", &generated.CreatePersonRequestOptions{
+		Body: &generated.CreatePersonBody{ParticipantID: userParticipant, DisplayName: new("Bad Source"), Source: &badSource},
+	})
+	requirements.NoError(err)
+	_ = badCreateResp.Body.Close()
+	assertions.Equal(http.StatusBadRequest, badCreateResp.StatusCode)
+
+	userEdit, err := backend.ExecuteOperation(t.Context(), "get_person_edit_context", map[string]any{"person_id": userPerson.ID})
+	requirements.NoError(err)
+	userETag := operationOutput[mcpserver.PersonEditContext](t, userEdit).ETag
+	badPatchSource := generated.PatchPersonRequestSource("invalid")
+	badPatchResp, err := backend.client.DoGeneratedRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/people/{id}", &generated.PatchPersonRequestOptions{
+		PathParams: &generated.PatchPersonPath{ID: userPerson.ID},
+		Header:     &generated.PatchPersonHeaders{IfMatch: userETag},
+		Body:       &generated.PatchPersonBody{DisplayName: new("Bad Source"), Source: &badPatchSource},
+	})
+	requirements.NoError(err)
+	_ = badPatchResp.Body.Close()
+	assertions.Equal(http.StatusBadRequest, badPatchResp.StatusCode)
+	assertions.Zero(inferenceRevision(userPerson.ID))
 }
 
 func TestMCPSourceStatusRetainsRealSchedulerQueue(t *testing.T) {

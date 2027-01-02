@@ -99,13 +99,14 @@ func attributeRequest(name string, args map[string]any) (string, string, runtime
 		}
 		return http.MethodGet, "/api/v1/people/{id}/attributes", &generated.ListPersonAttributesRequestOptions{PathParams: &generated.ListPersonAttributesPath{ID: in.PersonID}, Query: &generated.ListPersonAttributesQuery{History: in.History, Slug: in.Slug, UniversalID: in.UniversalID, Ordinal: in.Ordinal}}, true
 	case attributeSetOperation:
+		if _, hasSource := args[attributeSourceKey]; hasSource {
+			return "", "", nil, false
+		}
 		in, err := decodeMCPOperationArguments[attributeSetArgs](args)
 		if err != nil || in.PersonID <= 0 || store.ValidateAttributeSlug(in.Slug) != nil {
 			return "", "", nil, false
 		}
-		if in.Source == nil || strings.TrimSpace(string(*in.Source)) == "" {
-			in.Source = new(generated.SetPersonAttributeRequestSourceEnrichment)
-		}
+		in.Source = new(generated.SetPersonAttributeRequestSourceEnrichment)
 		if in.Actor == nil || strings.TrimSpace(*in.Actor) == "" {
 			in.Actor = new("mcp")
 		}
@@ -195,19 +196,18 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 	}
 	var current any
 	var suppliedByAssistant []string
+	var disclosedSource string
 	if name == attributeSetOperation || name == "clear_person_attribute" {
 		if name == attributeSetOperation {
-			for _, field := range []string{attributeSourceKey, "actor"} {
-				if value, ok := args[field].(string); ok && strings.TrimSpace(value) != "" {
-					suppliedByAssistant = append(suppliedByAssistant, field)
-				}
+			if value, ok := args["actor"].(string); ok && strings.TrimSpace(value) != "" {
+				suppliedByAssistant = append(suppliedByAssistant, "actor")
 			}
 			request, ok := options.(*generated.SetPersonAttributeRequestOptions)
 			if !ok || request.Body == nil || request.Body.Source == nil || request.Body.Actor == nil {
 				return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
 			}
 			body := request.Body
-			args[attributeSourceKey] = string(*body.Source)
+			disclosedSource = string(*body.Source)
 			args["actor"] = *body.Actor
 		}
 		previewArgs := maps.Clone(args)
@@ -270,12 +270,17 @@ func (b *daemonMCPOperations) recordAttributeDisclosure(ctx context.Context, nam
 	if dryRun, _ := args["dry_run"].(bool); dryRun {
 		effect = "Preview only; nothing is written. Native value guards apply."
 	}
+	changes := args
+	if disclosedSource != "" {
+		changes = maps.Clone(args)
+		changes[attributeSourceKey] = disclosedSource
+	}
 	data, err := json.Marshal(struct {
 		Operation           string         `json:"operation"`
 		Current             any            `json:"current,omitempty"`
 		Changes             map[string]any `json:"changes"`
 		SuppliedByAssistant []string       `json:"supplied_by_assistant,omitempty"`
 		Effect              string         `json:"effect"`
-	}{name, current, args, suppliedByAssistant, effect}, json.Deterministic(true))
+	}{name, current, changes, suppliedByAssistant, effect}, json.Deterministic(true))
 	return string(data), true, err
 }

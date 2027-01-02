@@ -47,6 +47,71 @@ type personPatchArgs struct {
 	Patch    *generated.PersonProfilePatchRequest `json:"patch"`
 }
 
+func personPatchArgsHasSource(args map[string]any) bool {
+	patch, ok := args["patch"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"names", "contact_points", "addresses", "dates", "categories", "media"} {
+		section, ok := patch[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		adds, ok := section["add"].([]any)
+		if !ok {
+			continue
+		}
+		for _, raw := range adds {
+			item, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			envelope, ok := item["envelope"].(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, present := envelope["source"]; present {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stampEnrichmentSourceOnPersonPatch(patch *generated.PersonProfilePatchRequest) {
+	source := string(store.ProvenanceEnrichment)
+	if p := patch.Names; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+	if p := patch.ContactPoints; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+	if p := patch.Addresses; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+	if p := patch.Dates; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+	if p := patch.Categories; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+	if p := patch.Media; p != nil {
+		for i := range p.Add {
+			p.Add[i].Envelope.Source = source
+		}
+	}
+}
+
 func personRecordRefusal(code string) bool {
 	switch code {
 	case "profile_values_unavailable", "profile_media_not_found", "profile_media_content_unavailable", "profile_value_not_found", "invalid_profile_value", "profile_patch_too_large", "person_category_duplicate", "service_alias_conflict", "invalid_if_match", "server_busy":
@@ -77,10 +142,14 @@ func (b *daemonMCPOperations) executePersonRecord(ctx context.Context, name stri
 		result, err := readMCPOperationJSONWithClassifier[generated.PersonProfileHistory](ctx, b.client, http.MethodGet, "/api/v1/people/{id}/profile/history", &generated.GetPersonProfileHistoryRequestOptions{PathParams: &generated.GetPersonProfileHistoryPath{ID: input.PersonID}}, personRecordRefusal, http.StatusOK)
 		return result, true, err
 	case "patch_person_record":
+		if personPatchArgsHasSource(args) {
+			return invalid()
+		}
 		input, err := decodeMCPOperationArguments[personPatchArgs](args)
 		if err != nil || !validLoopID(input.PersonID) || input.ETag == "" || input.Patch == nil {
 			return invalid()
 		}
+		stampEnrichmentSourceOnPersonPatch(input.Patch)
 		data, headers, failure, err := readMCPOperationBytes(ctx, b.client, http.MethodPatch, "/api/v1/people/{id}/profile", &generated.PatchPersonStructuredProfileRequestOptions{PathParams: &generated.PatchPersonStructuredProfilePath{ID: input.PersonID}, Header: &generated.PatchPersonStructuredProfileHeaders{IfMatch: input.ETag}, Body: input.Patch}, personRecordRefusal, http.StatusOK)
 		if failure != nil {
 			return failure, true, err
@@ -115,10 +184,14 @@ func (b *daemonMCPOperations) personRecordDisclosure(ctx context.Context, name s
 	if name != "patch_person_record" {
 		return "", false, nil
 	}
+	if personPatchArgsHasSource(args) {
+		return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
+	}
 	input, err := decodeMCPOperationArguments[personPatchArgs](args)
 	if err != nil || !validLoopID(input.PersonID) || input.ETag == "" || input.Patch == nil {
 		return "", true, &mcpserver.OperationRefusalError{Code: invalidArguments}
 	}
+	stampEnrichmentSourceOnPersonPatch(input.Patch)
 	count := 0
 	if p := input.Patch.Names; p != nil {
 		count += len(p.Add) + len(p.Supersede)

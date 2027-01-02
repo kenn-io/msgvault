@@ -1358,6 +1358,8 @@ passing the same person ID and, for media, the same media ID on every chunk.
 
 When curated writes are enabled, `patch_person_record` applies adds and
 supersedes atomically using the exact ETag and leaves unknown fields stored.
+Added values record `enrichment` provenance so CardDAV publishes them only
+after [review](people-carddav.md#review-inferred-changes-before-they-are-exported).
 Each call requires explicit client confirmation, and the client is responsible
 for getting your approval. The disclosure sends media byte size and SHA-256
 instead of base64 data. Disclosures cap at 13 MiB, and larger disclosures are
@@ -1402,7 +1404,7 @@ with `list_person_attributes`, `list_attribute_definitions`, and
 approved changes with `set_person_attribute`, `clear_person_attribute`,
 `create_attribute_definition`, `patch_attribute_definition`, and
 `delete_attribute_definition`. Notes edits go
-through `update_person_notes`; attribute writes default to enrichment by `mcp`. Set and clear show
+through `update_person_notes`; attribute writes always record `enrichment` provenance (defaulting actor to `mcp`), so CardDAV publishes them only after [review](people-carddav.md#review-inferred-changes-before-they-are-exported). Set and clear show
 the value being replaced, and the write fails if it changes or an empty slot is filled. JSON numbers
 keep their spelling, except values SQLite or PostgreSQL stored before this change; HTTP protocol `2026-07-28`
 and newer rejects numbers outside the float64 range, such as `1e400`. Listings and previews over
@@ -1465,7 +1467,9 @@ string leaves that new profile's saved name unset.
 
 To change an existing display name, call `get_person_edit_context` first and
 pass its exact `etag` to `set_person_display_name`. Passing an empty string
-clears the saved override. If the ETag is stale, the call returns
+clears the saved override. Display names set by `set_person_display_name` or
+`promote_person` record `enrichment` provenance, so CardDAV publishes them
+only after [review](people-carddav.md#review-inferred-changes-before-they-are-exported). If the ETag is stale, the call returns
 `person_revision_conflict`; reload before retrying. Over HTTP, source writes
 and display-name changes require protocol `2026-07-28` or newer, while older
 HTTP clients keep reads and promotion without a name.

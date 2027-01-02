@@ -68,20 +68,22 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		backend, id := newPersonRecord(t, f, "person-1@example.test", nil)
 		adds := make([]any, 201)
 		for i := range adds {
-			adds[i] = map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}
+			adds[i] = map[string]any{"name_kind": "formatted", "formatted": "Example"}
 		}
 		for i, tc := range []struct {
 			patch    map[string]any
 			code     string
 			personID int64
 		}{
-			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "person_revision_conflict", 0},
+			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example"}}}}, "person_revision_conflict", 0},
 			{nil, "invalid_arguments", 0},
+			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "invalid_arguments", 0},
+			{map[string]any{"contact_points": map[string]any{"add": []any{map[string]any{"address_kind": "email", "original_value": "person@example.test", "envelope": map[string]any{"source": "enrichment"}}}}}, "invalid_arguments", 0},
 			{map[string]any{}, "invalid_profile_value", 0},
 			{map[string]any{"names": map[string]any{"add": adds}}, "profile_patch_too_large", 0},
-			{map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": base64.StdEncoding.EncodeToString(make([]byte, (8<<20)+1)), "envelope": map[string]any{"source": "user"}}}}}, "invalid_profile_value", 0},
-			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": strings.Repeat("x", (12<<20)+1), "envelope": map[string]any{"source": "user"}}}}}, "profile_patch_too_large", 0},
-			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example", "envelope": map[string]any{"source": "user"}}}}}, "operation_context_unavailable", 999999},
+			{map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": base64.StdEncoding.EncodeToString(make([]byte, (8<<20)+1))}}}}, "invalid_profile_value", 0},
+			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": strings.Repeat("x", (12<<20)+1)}}}}, "profile_patch_too_large", 0},
+			{map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example"}}}}, "operation_context_unavailable", 999999},
 		} {
 			t.Run(strconv.Itoa(i), func(t *testing.T) {
 				args := map[string]any{"person_id": id, "etag": "etag"}
@@ -103,10 +105,11 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		value := strings.Repeat("x", 2<<20)
-		patch := map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": value, "envelope": map[string]any{"source": "user"}}}}}
+		patch := map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": value}}}}
 		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": patch})
 		require.NoError(t, err)
 		assert.Contains(t, disclosure, value)
+		assert.Contains(t, disclosure, `"source":"enrichment"`)
 	})
 	t.Run("current value selection", func(t *testing.T) {
 		var historyReads atomic.Int64
@@ -118,8 +121,8 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		added, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"addresses": map[string]any{"add": []any{
-			map[string]any{"address_kind": "postal", "free_text": "Current address", "envelope": map[string]any{"source": "user"}},
-			map[string]any{"address_kind": "postal", "free_text": "Other current address", "envelope": map[string]any{"source": "user"}},
+			map[string]any{"address_kind": "postal", "free_text": "Current address"},
+			map[string]any{"address_kind": "postal", "free_text": "Other current address"},
 		}}}})
 		require.NoError(t, err)
 		profile := operationOutput[mcpserver.StructuredPersonRecord](t, added)
@@ -136,7 +139,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
 		media := base64.StdEncoding.EncodeToString([]byte("synthetic"))
-		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": media, "envelope": map[string]any{"source": "user"}}}}}})
+		disclosure, err := backend.OperationDisclosure(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "data": media}}}}})
 		require.NoError(t, err)
 		sum := sha256.Sum256([]byte("synthetic"))
 		assert.Contains(t, disclosure, `"data_size":9`)
@@ -155,7 +158,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		result := make(chan patchResult, 1)
 		backend, id = newPersonRecord(t, f, "person-5@example.test", func(r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/profile/history") && armed.CompareAndSwap(true, false) {
-				updated, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Updated", "envelope": map[string]any{"source": "user"}}}}}})
+				updated, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"names": map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Updated"}}}}})
 				if err == nil && updated.IsError {
 					err = fmt.Errorf("concurrent patch refused: %v", updated.Output)
 				}
@@ -168,7 +171,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		})
 		current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		require.NoError(t, err)
-		added, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": "Old address", "envelope": map[string]any{"source": "user", "active_until": "2020-01-01T00:00:00Z"}}}}}})
+		added, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": "Old address", "envelope": map[string]any{"active_until": "2020-01-01T00:00:00Z"}}}}}})
 		require.NoError(t, err)
 		history, err := backend.ExecuteOperation(t.Context(), "get_person_record_history", map[string]any{"person_id": id})
 		require.NoError(t, err)
@@ -216,7 +219,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		require.NoError(t, err)
 		adds := make([]any, 16)
 		for i := range adds {
-			adds[i] = map[string]any{"address_kind": "postal", "free_text": strings.Repeat("y", 125000), "envelope": map[string]any{"source": "user"}}
+			adds[i] = map[string]any{"address_kind": "postal", "free_text": strings.Repeat("y", 125000)}
 		}
 		seeded, err := backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": current.ETag, "patch": map[string]any{"addresses": map[string]any{"add": adds}}})
 		require.NoError(t, err)
@@ -230,7 +233,7 @@ func TestPersonRecordDisclosure(t *testing.T) {
 		for _, address := range profile.Addresses {
 			ids = append(ids, address.Envelope.ID)
 		}
-		patch := map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": strings.Repeat("z", 12000000), "envelope": map[string]any{"source": "user"}}}, "supersede": ids}}
+		patch := map[string]any{"addresses": map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": strings.Repeat("z", 12000000)}}, "supersede": ids}}
 		encoded, err := stdjson.Marshal(patch)
 		require.NoError(t, err)
 		require.Less(t, len(encoded), 12<<20)
@@ -244,29 +247,39 @@ func TestPersonRecordDisclosure(t *testing.T) {
 func TestPersonRecordPatchAllKinds(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	backend, id := personRecordFixture(t)
+	f := storetest.NewOn(t, lendTestArchive(t))
+	backend, id := newPersonRecord(t, f, "synthetic@example.test", nil)
 	current, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 	requirements.NoError(err)
 	requirements.NotEmpty(current.ETag)
 	patch := map[string]any{
-		"names":          map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example Person", "envelope": map[string]any{"source": "user"}}}},
-		"contact_points": map[string]any{"add": []any{map[string]any{"address_kind": "email", "original_value": "person@example.test", "envelope": map[string]any{"source": "user"}}}},
-		"addresses":      map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": "Exampleville", "envelope": map[string]any{"source": "user"}}}},
-		"dates":          map[string]any{"add": []any{map[string]any{"date_kind": "custom", "date_text": "Spring 2020", "envelope": map[string]any{"source": "user"}}}},
-		"categories":     map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": "user"}}}},
-		"media":          map[string]any{"add": []any{map[string]any{"media_kind": "photo", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString([]byte("synthetic")), "envelope": map[string]any{"source": "user"}}}},
+		"names":          map[string]any{"add": []any{map[string]any{"name_kind": "formatted", "formatted": "Example Person"}}},
+		"contact_points": map[string]any{"add": []any{map[string]any{"address_kind": "email", "original_value": "person@example.test"}}},
+		"addresses":      map[string]any{"add": []any{map[string]any{"address_kind": "postal", "free_text": "Exampleville"}}},
+		"dates":          map[string]any{"add": []any{map[string]any{"date_kind": "custom", "date_text": "Spring 2020"}}},
+		"categories":     map[string]any{"add": []any{map[string]any{"original_value": "Friends"}}},
+		"media":          map[string]any{"add": []any{map[string]any{"media_kind": "photo", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString([]byte("synthetic"))}}},
 	}
 	args := map[string]any{"person_id": id, "etag": current.ETag, "patch": patch}
 	result, err := backend.ExecuteOperation(t.Context(), "patch_person_record", args)
 	requirements.NoError(err)
 	updated := operationOutput[mcpserver.StructuredPersonRecord](t, result)
 	assertions.NotEqual(current.ETag, updated.ETag)
-	assertions.Len(updated.Profile.Names, 1)
-	assertions.Len(updated.Profile.ContactPoints, 1)
-	assertions.Len(updated.Profile.Addresses, 1)
-	assertions.Len(updated.Profile.Dates, 1)
-	assertions.Len(updated.Profile.Categories, 1)
-	assertions.Len(updated.Profile.Media, 1)
+	requirements.Len(updated.Profile.Names, 1)
+	requirements.Len(updated.Profile.ContactPoints, 1)
+	requirements.Len(updated.Profile.Addresses, 1)
+	requirements.Len(updated.Profile.Dates, 1)
+	requirements.Len(updated.Profile.Categories, 1)
+	requirements.Len(updated.Profile.Media, 1)
+	assertions.Equal("enrichment", updated.Profile.Names[0].Envelope.Source)
+	assertions.Equal("enrichment", updated.Profile.ContactPoints[0].Envelope.Source)
+	assertions.Equal("enrichment", updated.Profile.Addresses[0].Envelope.Source)
+	assertions.Equal("enrichment", updated.Profile.Dates[0].Envelope.Source)
+	assertions.Equal("enrichment", updated.Profile.Categories[0].Envelope.Source)
+	assertions.Equal("enrichment", updated.Profile.Media[0].Envelope.Source)
+	var inferenceRev int64
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COALESCE(MAX(inference_revision), 0) FROM person_carddav_inference_state WHERE person_id = ?`), id).Scan(&inferenceRev))
+	assertions.Positive(inferenceRev)
 }
 
 func TestPersonRecordCapabilities(t *testing.T) {
@@ -300,7 +313,7 @@ func TestPersonRecordRefusals(t *testing.T) {
 	requirements := require.New(t)
 	result, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 	requirements.NoError(err)
-	patch := map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "uri": "https://example.test/image", "envelope": map[string]any{"source": "user"}}}}}
+	patch := map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "uri": "https://example.test/image"}}}}
 	result, err = backend.ExecuteOperation(t.Context(), "patch_person_record", map[string]any{"person_id": id, "etag": result.ETag, "patch": patch})
 	requirements.NoError(err)
 	updated := operationOutput[mcpserver.StructuredPersonRecord](t, result)
@@ -314,7 +327,10 @@ func TestPersonRecordRefusals(t *testing.T) {
 		{"get_person_record_media", map[string]any{"person_id": id, "media_id": 99999999}, "profile_media_not_found"},
 		{"get_person_record_media", map[string]any{"person_id": id, "media_id": updated.Profile.Media[0].Envelope.ID}, "profile_media_content_unavailable"},
 		{"patch_person_record", map[string]any{"person_id": id, "etag": "*", "patch": patch}, "invalid_if_match"},
-		{"patch_person_record", map[string]any{"person_id": id, "etag": updated.ETag, "patch": map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": "invalid"}}}}}}, "invalid_profile_value"},
+		{"patch_person_record", map[string]any{"person_id": id, "etag": updated.ETag, "patch": map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "   "}}}}}, "invalid_profile_value"},
+		{"patch_person_record", map[string]any{"person_id": id, "etag": updated.ETag, "patch": map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": "user"}}}}}}, "invalid_arguments"},
+		{"patch_person_record", map[string]any{"person_id": id, "etag": updated.ETag, "patch": map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": "enrichment"}}}}}}, "invalid_arguments"},
+		{"patch_person_record", map[string]any{"person_id": id, "etag": updated.ETag, "patch": map[string]any{"categories": map[string]any{"add": []any{map[string]any{"original_value": "Friends", "envelope": map[string]any{"source": ""}}}}}}, "invalid_arguments"},
 	} {
 		result, err := backend.ExecuteOperation(t.Context(), tc.name, tc.args)
 		requirements.NoError(err)
@@ -332,7 +348,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 		result, err := backend.ExecuteOperation(t.Context(), "get_person_record", map[string]any{"person_id": id})
 		requirements.NoError(err)
 		data := []byte("synthetic media")
-		args := map[string]any{"person_id": id, "etag": result.ETag, "patch": map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString(data), "envelope": map[string]any{"source": "user"}}}}}}
+		args := map[string]any{"person_id": id, "etag": result.ETag, "patch": map[string]any{"media": map[string]any{"add": []any{map[string]any{"media_kind": "photo", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString(data)}}}}}
 		result, err = backend.ExecuteOperation(t.Context(), "patch_person_record", args)
 		requirements.NoError(err)
 		updated := operationOutput[mcpserver.StructuredPersonRecord](t, result)
@@ -361,7 +377,7 @@ func TestPersonRecordLargeProfileAndSmallMedia(t *testing.T) {
 			// exceed the 1 MiB inline response limit.
 			adds := make([]any, 2)
 			for i := range adds {
-				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("\x01", 45000)), "envelope": map[string]any{"source": "user"}}
+				adds[i] = map[string]any{"address_kind": "postal", "free_text": fmt.Sprintf("address-%d-%d-%s", batch, i, strings.Repeat("\x01", 45000))}
 			}
 			result := call("patch_person_record", map[string]any{"person_id": id, "etag": etag, "patch": map[string]any{"addresses": map[string]any{"add": adds}}})
 			record := loopToolOutput[mcpserver.StructuredPersonRecord](t, result)
