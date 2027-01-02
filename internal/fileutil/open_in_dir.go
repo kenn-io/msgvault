@@ -16,7 +16,7 @@ var ErrNotRegularFile = errors.New("not a regular file")
 // ErrNotRegularFile.
 // https://github.com/golang/go/issues/84122
 func StatInRoot(root interface {
-	Stat(string) (os.FileInfo, error)
+	Stat(name string) (os.FileInfo, error)
 }, name string) (info os.FileInfo, err error) {
 	if runtime.GOOS == "windows" {
 		defer func() {
