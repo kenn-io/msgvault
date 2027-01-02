@@ -3418,10 +3418,11 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 Import messages from an Android `msgstore.db` or Apple `ChatStorage.sqlite`
 WhatsApp database, an encrypted Android `msgstore.db.crypt15` backup with
 `--key-file`, or one unpacked per-chat TXT file with `--format text`. Apple
-imports include text and URL messages, participants, and available names. They
-link text and URL replies to quoted messages archived from the same Apple
-source, including messages imported in the same run. Native Apple attachments
-are skipped.
+imports include text, URL, and captioned image, video, document, and GIF
+messages (recording missing-file attachment metadata), participants, and
+available names. They link text and URL replies to quoted messages archived
+from the same Apple source, including messages imported in the same run.
+Uncaptioned native Apple media messages and media downloads are skipped.
 
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
@@ -3445,7 +3446,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
-| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
+| `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports do not download media files |
 | `--limit` | No | Database only: limit number of messages (for testing) |
 | `--after` | No | Apple only: import messages on or after this date (`YYYY-MM-DD`, local time) |
 | `--before` | No | Apple only: import messages before this date (`YYYY-MM-DD`, local time) |
