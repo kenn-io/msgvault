@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -4643,7 +4644,9 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isEngineUnsupported(err):
 			apiwire.WriteError(w, http.StatusNotImplemented, "not_supported", "Inline MIME parts are not available on this engine")
-		case errors.Is(err, inlinecache.ErrRawNotFound):
+		case errors.Is(err, store.ErrMessageNotFound):
+			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message not found")
+		case errors.Is(err, inlinecache.ErrRawNotFound) || errors.Is(err, sql.ErrNoRows):
 			apiwire.WriteError(w, http.StatusNotFound, "not_found", "Message raw data not found")
 		default:
 			s.logger.Error("failed to get raw MIME for inline part", "error", err, "id", id, "cid", cidParam)

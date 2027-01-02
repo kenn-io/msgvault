@@ -2,14 +2,20 @@ package cmd
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -95,6 +101,9 @@ func TestDaemonVerifyRawSamples(t *testing.T) {
 			var buf bytes.Buffer
 			req := api.CLIVerifyRequest{Email: "verify@example.test", SampleSize: 10, JSON: true}
 			emit := func(event api.CLIVerifyEvent) error {
+				if event.Type == "exit_code" {
+					return nil
+				}
 				assert.Equal("stdout", event.Type)
 				buf.WriteString(event.Data)
 				return nil
@@ -180,4 +189,81 @@ func TestDaemonVerifyStreamFailureStopsBeforeGmail(t *testing.T) {
 		return disconnected
 	})
 	require.ErrorIs(t, err, disconnected)
+}
+
+// serial: http.DefaultTransport is a process global.
+func TestDaemonVerifyAndRepairMessageNetworkFailureExitUnavailable(t *testing.T) {
+	_, state := setupCommandOAuth(t)
+	st := lendTestArchive(t)
+	email := "verify-net@example.test"
+	putCommandToken(t, state, email, oauth.Scopes)
+	src, err := st.GetOrCreateSource("gmail", email)
+	require.NoError(t, err)
+	convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-net", "Subject")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        src.ID,
+		SourceMessageID: "gmail-net-1",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Subject", Valid: true},
+	})
+	require.NoError(t, err)
+
+	adapter := &storeAPIAdapter{store: st, config: state.cfg, logger: state.logger}
+	router := api.NewServerWithOptions(api.ServerOptions{
+		Config: state.cfg,
+		Store:  adapter,
+		Logger: state.logger,
+	}).Router()
+
+	savedTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = savedTransport })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "daemon.example.test" {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			resp := rec.Result()
+			resp.Request = req
+			return resp, nil
+		}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	})
+
+	remoteCtx := configureRemoteSyncTest(t, "http://daemon.example.test")
+
+	t.Run("verify", func(t *testing.T) {
+		savedSkip := verifySkipDBCheck
+		t.Cleanup(func() { verifySkipDBCheck = savedSkip })
+		verifySkipDBCheck = true
+
+		synctest.Test(t, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "verify"}
+			cmd.SetContext(remoteCtx)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+
+			err := runVerifyHTTP(cmd, email)
+			require.Error(t, err)
+			assert.False(t, cmd.SilenceErrors, "diagnostic error text must not be suppressed")
+			assert.Contains(t, err.Error(), "connection refused")
+			assert.Equal(t, 7, ExitCode(err))
+		})
+	})
+
+	t.Run("repair-message", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cmd := newRepairMessageCmd(defaultRepairMessageCommandDeps())
+			cmd.SetContext(remoteCtx)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"gmail-net-1", "--source-id", strconv.FormatInt(src.ID, 10)})
+
+			err := cmd.Execute()
+			require.Error(t, err)
+			assert.False(t, cmd.SilenceErrors, "diagnostic error text must not be suppressed")
+			assert.Contains(t, err.Error(), "connection refused")
+			assert.Equal(t, 7, ExitCode(err))
+		})
+	})
 }

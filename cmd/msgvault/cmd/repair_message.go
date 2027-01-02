@@ -132,21 +132,29 @@ func runRepairMessageHTTP(
 		}
 	}
 
+	var childExitCode int
+	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	output := func(stream, data string) error {
 		switch stream {
+		case "exit_code":
+			if parsed := parseStreamExitCode(data); parsed > 0 {
+				childExitCode = parsed
+			}
 		case cliStreamStdout:
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write repair-message stdout: %w", err)
 			}
 		case cliStreamStderr:
-			if _, err := fmt.Fprint(cmd.ErrOrStderr(), data); err != nil {
+			if _, err := fmt.Fprint(stderr, data); err != nil {
 				return fmt.Errorf("write repair-message stderr: %w", err)
 			}
 		}
 		return nil
 	}
 	if preflight != nil {
-		return client.RunCLIRepairMessageWithPreflight(cmd.Context(), req, preflight, output)
+		err = client.RunCLIRepairMessageWithPreflight(cmd.Context(), req, preflight, output)
+	} else {
+		err = client.RunCLIRepairMessage(cmd.Context(), req, output)
 	}
-	return client.RunCLIRepairMessage(cmd.Context(), req, output)
+	return daemonCLIResultWithExit(cmd, stderr, err, childExitCode)
 }
