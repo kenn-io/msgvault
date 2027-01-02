@@ -483,14 +483,14 @@ func TestPersonUnpublishCLIWarnsAndConfirmsUnsavedCardDetails(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/carddav/publications/11":
-				_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"},"unsaved_card_details":["birthday","address","photo","note"]}`))
+				_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"},"unsaved_card_details":["birthday","address","photo","note"],"unsaved_card_details_etag":"\"etag-1\""}`))
 			case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/carddav/publications/11":
-				if r.URL.Query().Get("discard_unsaved_details") == "true" {
+				if r.URL.Query().Get("discard_unsaved_details") == "true" && r.URL.Query().Get("expected_card_etag") == `"etag-1"` {
 					_, _ = w.Write([]byte(`{"person_id":11,"state":"unpublished","desired":false,"address_book":{"id":9,"name":"Personal"}}`))
 					return
 				}
 				w.WriteHeader(http.StatusConflict)
-				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Unpublishing deletes card details that msgvault does not keep in this profile: birthday, address, photo, note. Export or copy them from your address book first, or retry with discard_unsaved_details=true."}`))
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Unpublishing deletes card details that msgvault does not keep in this profile: birthday, address, photo, note. Export or copy them from your address book first, or read unsaved_card_details_etag and retry with discard_unsaved_details=true and expected_card_etag."}`))
 			default:
 				http.NotFound(w, r)
 			}
@@ -519,7 +519,7 @@ func TestPersonUnpublishCLIWarnsAndConfirmsUnsavedCardDetails(t *testing.T) {
 		}, *requests)
 	})
 
-	t.Run("non-interactive succeeds with --yes", func(t *testing.T) {
+	t.Run("non-interactive succeeds with --yes and pins card etag", func(t *testing.T) {
 		server, requests := newServer(t)
 		home := t.TempDir()
 		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
@@ -532,7 +532,10 @@ func TestPersonUnpublishCLIWarnsAndConfirmsUnsavedCardDetails(t *testing.T) {
 		cmd.SetArgs([]string{"11", "--yes"})
 		require.NoError(t, cmd.Execute())
 		assert.Contains(t, out.String(), "Person 11 CardDAV publication updated")
-		assert.Equal(t, []string{"DELETE /api/v1/carddav/publications/11?discard_unsaved_details=true"}, *requests)
+		assert.Equal(t, []string{
+			"GET /api/v1/carddav/publications/11",
+			"DELETE /api/v1/carddav/publications/11?discard_unsaved_details=true&expected_card_etag=%22etag-1%22",
+		}, *requests)
 	})
 
 	t.Run("interactive cancel leaves card published", func(t *testing.T) {
@@ -561,28 +564,207 @@ func TestPersonUnpublishCLIWarnsAndConfirmsUnsavedCardDetails(t *testing.T) {
 		}, *requests)
 	})
 
-	t.Run("interactive confirm deletes with discard_unsaved_details=true", func(t *testing.T) {
+	t.Run("interactive confirm pins etag and re-prompts if synced card changed", func(t *testing.T) {
 		orig := cardDAVInputIsTerminal
 		cardDAVInputIsTerminal = func(io.Reader) bool { return true }
 		t.Cleanup(func() { cardDAVInputIsTerminal = orig })
 
-		server, requests := newServer(t)
+		var requests []string
+		getCount := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.Method+" "+r.URL.RequestURI())
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/carddav/publications/11":
+				getCount++
+				if getCount == 1 {
+					_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"},"unsaved_card_details":["note"],"unsaved_card_details_etag":"\"etag-1\""}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"person_id":11,"state":"published","desired":true,"address_book":{"id":9,"name":"Personal"},"unsaved_card_details":["birthday","note"],"unsaved_card_details_etag":"\"etag-2\""}`))
+			case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/carddav/publications/11":
+				if r.URL.Query().Get("discard_unsaved_details") == "true" && r.URL.Query().Get("expected_card_etag") == `"etag-2"` {
+					_, _ = w.Write([]byte(`{"person_id":11,"state":"unpublished","desired":false,"address_book":{"id":9,"name":"Personal"}}`))
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Unpublishing deletes card details that msgvault does not keep in this profile: birthday, note."}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+
 		home := t.TempDir()
 		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
 		var out, errOut bytes.Buffer
 		cmd := newPersonCardDAVCommand("unpublish", false)
 		cmd.SetContext(testCtx)
-		cmd.SetIn(strings.NewReader("yes\n"))
+		cmd.SetIn(strings.NewReader("yes\nyes\n"))
 		cmd.SetOut(&out)
 		cmd.SetErr(&errOut)
 		cmd.SetArgs([]string{"11"})
 		require.NoError(t, cmd.Execute())
-		assert.Contains(t, errOut.String(), "birthday, address, photo, note")
+		assert.Contains(t, errOut.String(), "The synced card changed while waiting for confirmation.")
+		assert.Contains(t, errOut.String(), "birthday, note")
 		assert.Contains(t, out.String(), "Person 11 CardDAV publication updated")
 		assert.Equal(t, []string{
 			"DELETE /api/v1/carddav/publications/11",
 			"GET /api/v1/carddav/publications/11",
-			"DELETE /api/v1/carddav/publications/11?discard_unsaved_details=true",
+			"DELETE /api/v1/carddav/publications/11?discard_unsaved_details=true&expected_card_etag=%22etag-1%22",
+			"GET /api/v1/carddav/publications/11",
+			"DELETE /api/v1/carddav/publications/11?discard_unsaved_details=true&expected_card_etag=%22etag-2%22",
+		}, requests)
+	})
+
+	t.Run("refuses older 9.0.0 daemon before issuing delete", func(t *testing.T) {
+		previousCheck := remoteAPISchemaCheckEnabled
+		remoteAPISchemaCheckEnabled = true
+		t.Cleanup(func() { remoteAPISchemaCheckEnabled = previousCheck })
+
+		var requests []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/api/v1/health" {
+				_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"9.0.0"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(server.Close)
+
+		home := t.TempDir()
+		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+		cmd := newPersonCardDAVCommand("unpublish", false)
+		cmd.SetContext(testCtx)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"11"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "9.0.0")
+		assert.Equal(t, []string{"GET /api/v1/health"}, requests)
+	})
+}
+
+func TestCardDAVResolveKeepLocalWarnsAndConfirmsUnsavedCardDetails(t *testing.T) {
+	newServer := func(t *testing.T) (*httptest.Server, *[]string) {
+		t.Helper()
+		var requests []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/carddav/conflicts/7":
+				_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"review_revision":3,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"deleted","emails":[],"phones":[]},"remote":{"state":"present","display_name":"Remote Alice","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"unsaved_card_details":["birthday","note"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/carddav/conflicts/7/resolve":
+				var body struct {
+					Choice                 string `json:"choice"`
+					ExpectedReviewRevision *int64 `json:"expected_review_revision"`
+					DiscardUnsavedDetails  bool   `json:"discard_unsaved_details"`
+				}
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if body.Choice == "keep_local" && body.DiscardUnsavedDetails && body.ExpectedReviewRevision != nil && *body.ExpectedReviewRevision == 3 {
+					_, _ = w.Write([]byte(`{"id":7,"status":"resolved","resolution":"keep_local"}`))
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Keeping the local version deletes card details that msgvault does not keep in this profile: birthday, note."}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server, &requests
+	}
+
+	t.Run("non-interactive fails without --yes and names details", func(t *testing.T) {
+		server, requests := newServer(t)
+		home := t.TempDir()
+		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+		cmd := newCardDAVCmd()
+		cmd.SetContext(testCtx)
+		cmd.SetIn(strings.NewReader("y\n"))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"conflicts", "resolve", "7", "keep_local"})
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "birthday, note")
+		assert.Contains(t, err.Error(), "--yes")
+		assert.Equal(t, []string{
+			"POST /api/v1/carddav/conflicts/7/resolve",
+			"GET /api/v1/carddav/conflicts/7",
 		}, *requests)
+	})
+
+	t.Run("non-interactive succeeds with --yes and pins review revision", func(t *testing.T) {
+		server, requests := newServer(t)
+		home := t.TempDir()
+		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+		cmd := newCardDAVCmd()
+		cmd.SetContext(testCtx)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"conflicts", "resolve", "7", "keep_local", "--yes"})
+		require.NoError(t, cmd.Execute())
+		assert.Equal(t, []string{
+			"GET /api/v1/carddav/conflicts/7",
+			"POST /api/v1/carddav/conflicts/7/resolve",
+		}, *requests)
+	})
+
+	t.Run("interactive confirm re-prompts if conflict revision changes", func(t *testing.T) {
+		orig := cardDAVInputIsTerminal
+		cardDAVInputIsTerminal = func(io.Reader) bool { return true }
+		t.Cleanup(func() { cardDAVInputIsTerminal = orig })
+
+		getCount := 0
+		var seenRevisions []int64
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/carddav/conflicts/7":
+				getCount++
+				if getCount == 1 {
+					_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"review_revision":3,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"deleted","emails":[],"phones":[]},"remote":{"state":"present","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"unsaved_card_details":["note"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":7,"address_book":{"id":9,"name":"Personal"},"review_revision":4,"status":"unresolved","base":{"state":"unavailable","emails":[],"phones":[]},"local":{"state":"deleted","emails":[],"phones":[]},"remote":{"state":"present","emails":[],"phones":[]},"allowed_resolutions":["keep_local","keep_remote"],"unsaved_card_details":["birthday","note"],"created_at":"2026-08-28T09:10:11Z","updated_at":"2026-08-28T10:11:12Z"}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/carddav/conflicts/7/resolve":
+				var body struct {
+					ExpectedReviewRevision *int64 `json:"expected_review_revision"`
+					DiscardUnsavedDetails  bool   `json:"discard_unsaved_details"`
+				}
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if body.ExpectedReviewRevision != nil {
+					seenRevisions = append(seenRevisions, *body.ExpectedReviewRevision)
+				}
+				if body.DiscardUnsavedDetails && body.ExpectedReviewRevision != nil && *body.ExpectedReviewRevision == 4 {
+					_, _ = w.Write([]byte(`{"id":7,"status":"resolved","resolution":"keep_local"}`))
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":"carddav_unsaved_card_details","message":"Keeping the local version deletes card details that msgvault does not keep in this profile: birthday, note."}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		home := t.TempDir()
+		testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+		var errOut bytes.Buffer
+		cmd := newCardDAVCmd()
+		cmd.SetContext(testCtx)
+		cmd.SetIn(strings.NewReader("yes\nyes\n"))
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&errOut)
+		cmd.SetArgs([]string{"conflicts", "resolve", "7", "keep_local"})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, errOut.String(), "The synced card changed while waiting for confirmation.")
+		assert.Contains(t, errOut.String(), "birthday, note")
+		assert.Equal(t, []int64{3, 4}, seenRevisions)
 	})
 }

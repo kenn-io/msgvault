@@ -230,6 +230,7 @@
     onprimary={() => void controller.confirmUnpublish().then(settle)}
   >
     <div class="unpublish-warning">
+      {#if confirm.changed}<p>The synced card changed.</p>{/if}
       <p>This card has details msgvault does not keep in the profile: {formatDetailList(confirm.details)}.</p>
       <p>Publishing again will not restore them. Export the contact from your address book first if you want to keep them.</p>
     </div>

@@ -8,6 +8,7 @@
     addressBookName,
     localState,
     remoteState,
+    unsavedCardDetails = [],
     choice,
     pending,
     error,
@@ -17,12 +18,19 @@
     addressBookName: string;
     localState: CardDAVConflictSummary['state'];
     remoteState: CardDAVConflictSummary['state'];
+    unsavedCardDetails?: string[];
     choice: CardDAVConflictChoice;
     pending: boolean;
     error: string | null;
     onConfirm: () => void | Promise<void>;
     onClose: () => void;
   } = $props();
+
+  function formatDetailList(details: string[]): string {
+    if (details.length <= 1) return details[0] ?? '';
+    if (details.length === 2) return `${details[0]} and ${details[1]}`;
+    return `${details.slice(0, -1).join(', ')}, and ${details.at(-1)}`;
+  }
 
   let submitting = $state(false);
   let submitError = $state<string | null>(null);
@@ -85,6 +93,9 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (focusable content makes the narrow scroll region keyboard accessible) -->
   <div class="decision" role="group" aria-label="Contact choice details" aria-busy={busy} tabindex="0">
     <p>{consequence}</p>
+    {#if choice === 'keep_local' && localState === 'deleted' && unsavedCardDetails.length > 0}
+      <p>This card has details msgvault does not keep: {formatDetailList(unsavedCardDetails)}. Publishing again will not restore them. Export the contact from {addressBookName} first to keep them.</p>
+    {/if}
     {#if localState !== 'deleted' && remoteState !== 'deleted'}
       <p>This choice includes contact details that aren't shown here.</p>
     {/if}

@@ -49,7 +49,7 @@ func (e *CardDAVUnsavedCardDetailsError) Error() string {
 	if len(e.Details) == 0 {
 		return "CardDAV card has details not saved in the person profile"
 	}
-	return fmt.Sprintf("CardDAV card has details not saved in the person profile: %s", strings.Join(e.Details, ", "))
+	return "CardDAV card has details not saved in the person profile: " + strings.Join(e.Details, ", ")
 }
 
 // CardDAVPublicationStateSource contains only the safe fields needed to derive
@@ -1106,7 +1106,7 @@ func (s *Store) GetPersonContactPointSavedTypeLabelsContext(
 	ctx context.Context, personID int64,
 ) (map[string][]string, error) {
 	if personID <= 0 {
-		return nil, nil
+		return map[string][]string{}, nil
 	}
 	result := make(map[string][]string)
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {

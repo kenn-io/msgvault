@@ -29,11 +29,12 @@ export type CardDAVConflictDetail = Pick<
   GeneratedDetail,
   'id' | 'status' | 'allowed_resolutions' | 'created_at' | 'updated_at'
 > &
-  Partial<Pick<GeneratedDetail, 'resolution' | 'resolved_at'>> & {
+  Partial<Pick<GeneratedDetail, 'resolution' | 'resolved_at' | 'review_revision'>> & {
     address_book: CardDAVConflictAddressBook;
     base: CardDAVConflictSummary;
     local: CardDAVConflictSummary;
     remote: CardDAVConflictSummary;
+    unsaved_card_details?: string[];
   };
 export interface CardDAVConflictFocusRequest {
   key: number;
@@ -154,7 +155,11 @@ export class CardDAVConflictsController {
       detail.allowed_resolutions.includes(choice)
     );
   }
-  async resolve(id: number, choice: CardDAVConflictChoice): Promise<CardDAVConflictResolutionOutcome> {
+  async resolve(
+    id: number,
+    choice: CardDAVConflictChoice,
+    options?: { discardUnsavedDetails?: boolean },
+  ): Promise<CardDAVConflictResolutionOutcome> {
     if (id !== this.selectedID || !this.isResolutionAllowed(choice)) return { kind: 'ignored' };
     const context = this.generation;
     const mutation = ++this.mutationGeneration;
@@ -163,10 +168,15 @@ export class CardDAVConflictsController {
     this.pendingResolutionID = id;
     this.resolutionError = null;
     this.announcement = null;
+    const expectedReviewRevision = this.selectedDetail?.review_revision;
     try {
       const result = await generatedResolveCardDAVConflict(
         { id: id },
-        { choice },
+        {
+          choice,
+          ...(expectedReviewRevision !== undefined ? { expected_review_revision: expectedReviewRevision } : {}),
+          ...(options?.discardUnsavedDetails ? { discard_unsaved_details: true } : {}),
+        },
         {
           ...this.client,
           signal: controller.signal,
@@ -181,6 +191,26 @@ export class CardDAVConflictsController {
       ) {
         this.applyResolution(id, choice);
         return { kind: 'resolved' };
+      }
+      if (
+        result.response.status === 409 &&
+        (result.error?.error === 'carddav_unsaved_card_details' || result.error?.error === 'carddav_review_stale')
+      ) {
+        const snapshot = await this.fetchDetail(id, controller.signal);
+        if (!this.currentMutation(context, mutation, controller.signal)) return { kind: 'ignored' };
+        if (snapshot.ok && snapshot.value.id === id) {
+          this.selectedDetail = snapshot.value;
+          if (snapshot.value.status === 'resolved') {
+            this.resolutionError = null;
+            this.announcement = `CardDAV conflict ${id} state was refreshed and is already resolved.`;
+            return { kind: 'reconciled' };
+          }
+        }
+        this.resolutionError =
+          result.error.error === 'carddav_unsaved_card_details'
+            ? result.error.message || 'The synced card changed. Review the details that will be deleted and confirm again.'
+            : 'This conflict changed. Review the latest details and confirm again.';
+        return { kind: 'error' };
       }
       if (result.data || isAmbiguousResolution(result.response.status, result.error?.error)) {
         return await this.reconcileResolution(id, context, mutation);
@@ -463,6 +493,15 @@ function safeSummary(summary: GeneratedSummary): CardDAVConflictSummary {
   };
 }
 function safeDetail(detail: GeneratedDetail): CardDAVConflictDetail {
+  const unsavedDetails = Array.isArray(detail.unsaved_card_details)
+    ? detail.unsaved_card_details
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter((item) => item.length > 0)
+    : [];
+  const reviewRevision =
+    typeof detail.review_revision === 'number' && Number.isSafeInteger(detail.review_revision) && detail.review_revision > 0
+      ? detail.review_revision
+      : undefined;
   return {
     id: detail.id,
     address_book: safeAddressBook(detail.address_book),
@@ -473,6 +512,8 @@ function safeDetail(detail: GeneratedDetail): CardDAVConflictDetail {
     allowed_resolutions: safeChoices(detail.allowed_resolutions),
     created_at: detail.created_at,
     updated_at: detail.updated_at,
+    ...(reviewRevision !== undefined ? { review_revision: reviewRevision } : {}),
+    ...(unsavedDetails.length > 0 ? { unsaved_card_details: unsavedDetails } : {}),
     ...(detail.resolution !== undefined ? { resolution: detail.resolution } : {}),
     ...(detail.resolved_at !== undefined ? { resolved_at: detail.resolved_at } : {}),
   };

@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const unsavedPropTEL = "TEL"
+
 var unsavedDetailPriority = map[string]int{
 	"birthday":        1,
 	"address":         2,
@@ -67,7 +69,7 @@ func UnsavedCardDetailsWithSaved(envelope ResourceEnvelope, savedContactPointTyp
 	}
 	for _, occurrence := range envelope.PropertyTree {
 		name := strings.ToUpper(strings.TrimSpace(occurrence.Property.Name))
-		if name != "EMAIL" && name != "TEL" {
+		if name != "EMAIL" && name != unsavedPropTEL {
 			continue
 		}
 		rowID, mapped := mappedRowByIdentity[occurrence.Identity.Key()]
@@ -117,7 +119,7 @@ func UnsavedRawCardDetailsWithSaved(body []byte, savedLabelsByValue map[string][
 		switch name {
 		case "FN":
 			continue
-		case "EMAIL", "TEL":
+		case "EMAIL", unsavedPropTEL:
 			if !hasUnsavedPropertyContent(name, occurrence.Property) {
 				continue
 			}
@@ -170,7 +172,7 @@ func rawContactLabelKey(version Version, name string, property Property) string 
 }
 
 func contactLabelName(name string) string {
-	if name == "TEL" {
+	if name == unsavedPropTEL {
 		return "phone label"
 	}
 	return "email label"
@@ -295,7 +297,7 @@ func unsavedCardDetailLabel(name string) string {
 		return "name"
 	case "EMAIL":
 		return "email"
-	case "TEL":
+	case unsavedPropTEL:
 		return "phone number"
 	case "URL":
 		return "website"

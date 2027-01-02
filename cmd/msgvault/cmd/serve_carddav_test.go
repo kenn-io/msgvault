@@ -95,6 +95,9 @@ func (f *scheduledCardDAVFixture) GetConflictView(context.Context, int64) (*card
 func (f *scheduledCardDAVFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return nil
 }
+func (f *scheduledCardDAVFixture) ResolveConflictWithOptions(context.Context, int64, carddav.ResolutionChoice, carddav.ResolveConflictOptions) error {
+	return nil
+}
 
 func TestRegisterCardDAVSchedulerJobRequiresEnabledSchedule(t *testing.T) {
 	tests := []struct {

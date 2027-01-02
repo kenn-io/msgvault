@@ -19,10 +19,13 @@ export type CardDAVPublication = Pick<GeneratedPublication, 'person_id' | 'state
   Partial<Pick<GeneratedPublication, 'pending_operation' | 'conflict_id'>> & {
     address_book?: CardDAVPublicationBook;
     unsaved_card_details?: string[];
+    unsaved_card_details_etag?: string;
   };
 export type CardDAVUnpublishConfirmation = {
   details: string[];
+  etag?: string;
   addressBookName?: string;
+  changed?: boolean;
 };
 export type CardDAVPublicationOutcome =
   | {
@@ -131,6 +134,7 @@ export class CardDAVPublicationController {
       this.announcement = null;
       this.unpublishConfirm = {
         details: [...details],
+        etag: this.publication?.unsaved_card_details_etag,
         addressBookName: this.publication?.address_book?.name,
       };
       return { kind: 'confirm_unpublish' };
@@ -138,7 +142,8 @@ export class CardDAVPublicationController {
     return await this.mutate('unpublish');
   }
   async confirmUnpublish(): Promise<CardDAVPublicationOutcome> {
-    return await this.mutate('unpublish', undefined, true);
+    const etag = this.unpublishConfirm?.etag ?? this.publication?.unsaved_card_details_etag;
+    return await this.mutate('unpublish', undefined, true, etag);
   }
   cancelUnpublishConfirm(): void {
     if (this.pendingAction === undefined) this.unpublishConfirm = undefined;
@@ -170,6 +175,7 @@ export class CardDAVPublicationController {
     action: CardDAVPublicationAction,
     retryChanged?: boolean,
     discardUnsavedDetails = false,
+    expectedCardETag?: string,
   ): Promise<CardDAVPublicationOutcome> {
     const personID = this.personID;
     if (personID === undefined || !this.isActionAllowed(action)) return { kind: 'ignored' };
@@ -203,7 +209,12 @@ export class CardDAVPublicationController {
             )
           : await generatedUnpublishCardDAVPerson(
               { personId: personID },
-              discardUnsavedDetails ? { discard_unsaved_details: true } : undefined,
+              discardUnsavedDetails
+                ? {
+                    discard_unsaved_details: true,
+                    ...(expectedCardETag ? { expected_card_etag: expectedCardETag } : {}),
+                  }
+                : undefined,
               {
                 ...this.client,
                 signal: controller.signal,
@@ -228,7 +239,6 @@ export class CardDAVPublicationController {
       }
       if (
         action === 'unpublish' &&
-        !discardUnsavedDetails &&
         result.response.status === 409 &&
         result.error?.error === 'carddav_unsaved_card_details'
       ) {
@@ -239,7 +249,9 @@ export class CardDAVPublicationController {
           if (snapshot.value.unsaved_card_details?.length) {
             this.unpublishConfirm = {
               details: [...snapshot.value.unsaved_card_details],
+              etag: snapshot.value.unsaved_card_details_etag,
               addressBookName: snapshot.value.address_book?.name,
+              changed: discardUnsavedDetails,
             };
             return { kind: 'confirm_unpublish' };
           }
@@ -422,6 +434,10 @@ function safePublication(value: GeneratedPublication): CardDAVPublication | unde
   const unsavedDetails = Array.isArray(value.unsaved_card_details)
     ? value.unsaved_card_details.map((item) => (typeof item === 'string' ? item.trim() : '')).filter((item) => item.length > 0)
     : [];
+  const unsavedETag =
+    typeof value.unsaved_card_details_etag === 'string' && value.unsaved_card_details_etag.trim().length > 0
+      ? value.unsaved_card_details_etag.trim()
+      : undefined;
   return {
     person_id: value.person_id,
     state: value.state,
@@ -430,5 +446,6 @@ function safePublication(value: GeneratedPublication): CardDAVPublication | unde
     ...(value.pending_operation !== undefined ? { pending_operation: value.pending_operation } : {}),
     ...(conflictID !== undefined ? { conflict_id: conflictID } : {}),
     ...(unsavedDetails.length > 0 ? { unsaved_card_details: unsavedDetails } : {}),
+    ...(unsavedETag !== undefined ? { unsaved_card_details_etag: unsavedETag } : {}),
   };
 }
