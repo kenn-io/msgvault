@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -88,20 +89,18 @@ func mediaWrites(ctx context.Context, st *store.Store, root *os.Root, messageID 
 			write.MIMEType = "application/octet-stream"
 		}
 		if ok && dest != "" {
-			// Stat before open avoids blocking on FIFOs and rejects other nonregular sources.
-			// An empty file is treated as missing so a later import can fill the slot.
-			info, err := root.Stat(relative)
-			if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= attachmentpolicy.DefaultChatMaxBytes {
-				f, openErr := root.Open(relative)
-				if openErr == nil {
+			f, info, err := fileutil.OpenRegularInDir(root.Name(), relative)
+			if err == nil {
+				// An empty file is treated as missing so a later import can fill the slot.
+				if info.Size() > 0 && info.Size() <= attachmentpolicy.DefaultChatMaxBytes {
 					write.StoragePath, write.ContentHash, write.Size, err = export.StoreAttachmentStream(ctx, dest, f, attachmentpolicy.DefaultChatMaxBytes)
-					closeErr := f.Close()
-					if err != nil && !errors.Is(err, export.ErrAttachmentTooLarge) {
-						return nil, fmt.Errorf("xarchive: store media: %w", err)
-					}
-					if closeErr != nil {
-						return nil, closeErr
-					}
+				}
+				closeErr := f.Close()
+				if err != nil && !errors.Is(err, export.ErrAttachmentTooLarge) {
+					return nil, fmt.Errorf("xarchive: store media: %w", err)
+				}
+				if closeErr != nil {
+					return nil, closeErr
 				}
 			}
 		}

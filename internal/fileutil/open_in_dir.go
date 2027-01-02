@@ -24,11 +24,13 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 		// https://github.com/golang/go/issues/84122
 		if target, ok := ResolveInDir(dir, name); ok {
 			name = target
+		} else if info, err := root.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, &os.PathError{Op: "open", Path: name, Err: ErrNotRegularFile}
 		}
 	}
 	// Opening a pipe that has no writer would block, so check the type first.
 	info, err := root.Stat(name)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if runtime.GOOS != "windows" && err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Root refuses every absolute link, also one that stays below dir.
 		if target, ok := ResolveInDir(dir, name); ok {
 			name = target

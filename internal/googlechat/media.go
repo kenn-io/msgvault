@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -176,8 +177,8 @@ func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string)
 					rel = cleanDir + "/" + name
 				}
 				cur := entriesByPath[rel]
-				info, statErr := root.Stat(filepath.FromSlash(rel))
-				if statErr == nil && info.Mode().IsRegular() {
+				f, _, openErr := fileutil.OpenRegularInDir(filepath.Join(candidate.part.path, candidate.dir), rel)
+				if openErr == nil && f.Close() == nil {
 					cur.regularCount++
 				} else {
 					cur.nonRegular = true

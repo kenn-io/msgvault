@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,7 @@ func TestOpenRegularInDir(t *testing.T) {
 	for link, target := range map[string]string{
 		"inside": "files", "absolute": filepath.Join(dir, "files"), "outside": "..", "secret.jpg": filepath.Join(parent, "secret.txt"),
 		"files/self": ".", "files/back": "../files",
+		"files/missing-parent": "missing/..", "files/photo-parent": "photo.jpg/..",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Skipf("symbolic links are not available: %v", err)
@@ -45,6 +47,13 @@ func TestOpenRegularInDir(t *testing.T) {
 	for _, name := range []string{"files", "files/self", "files/back"} {
 		_, _, err := OpenRegularInDir(dir, name)
 		require.ErrorIs(t, err, ErrNotRegularFile, name)
+	}
+	for _, name := range []string{"files/missing-parent", "files/photo-parent"} {
+		_, _, err := OpenRegularInDir(dir, name)
+		require.Error(t, err, name)
+		if runtime.GOOS == "windows" {
+			assert.ErrorIs(t, err, ErrNotRegularFile, name)
+		}
 	}
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)

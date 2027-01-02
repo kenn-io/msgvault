@@ -5,7 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 // errOutsideAttachmentRoot marks a source path that points outside the selected tree.
@@ -83,6 +86,13 @@ func openAttachment(directory, filename string, rebase bool) (*os.File, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	if runtime.GOOS == "windows" {
+		if target, ok := fileutil.ResolveInDir(root.Name(), filename); ok {
+			filename = target
+		} else if info, err := root.Lstat(filename); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return nil, errOutsideAttachmentRoot
+		}
+	}
 	info, err := statMedia(root, filename)
 	if err != nil {
 		return nil, err
