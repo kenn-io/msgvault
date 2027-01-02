@@ -4490,10 +4490,11 @@ key. Before serving supported archive reads, the daemon checks `search.read`,
 `message.read`, `attachment.read`, `stats.read`, or `calendar.event.read`
 alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
-collections, and source ID sets must fit entirely inside the grant. The
-message change feed requires `search.read` and applies the same source scope;
-`GET /api/v1/calendar/events` requires `calendar.event.read`, and message and
-thread reads of a calendar event require it in addition to `message.read`. A missing
+collections, and source ID sets must fit entirely inside the grant. The message change feed requires `search.read` and applies the same source scope;
+`GET /api/v1/calendar/events` requires `calendar.event.read`. Without
+`calendar.event.read`, searches, message lists, aggregates, statistics, the
+change feed, and attachment reads leave out calendar events, and direct message
+or thread reads of a calendar event return `403 permission_denied`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
@@ -4669,11 +4670,13 @@ and both body formats together. It folds fullwidth digits to ASCII and looks
 for 4–10 digits (including spaced digits) or 6–10-character codes with at least
 three digits tied to a code cue. Codes of 5–10 characters mixing ASCII letters
 and digits, or 6–10 uppercase letters only (except `INVALID` and `DISABLED`),
-also match directly after a verification, security, login, sign-in,
+also match near a verification, security, login, sign-in, Steam Guard,
 authentication, or one-time code, PIN, or password cue, or an OTP, passcode, or
-2FA cue. Confirmation cues keep the three-digit rule. A cue in one field can
-describe a value in another, whereas years from 1900 through 2099 count only
-after a cue in the same field. Sign-in links require an opaque token or UUID
+2FA cue, or between a `use`/`enter` verb and a sign-in phrase. Hyphen-grouped
+uppercase codes of 6–10 characters (such as `DWM-PTX`) also match confirmation
+cues, while ungrouped confirmation codes keep the three-digit rule. A cue in one
+field can describe a value in another, whereas years from 1900 through 2099 count
+only after a cue in the same field. Sign-in links require an opaque token or UUID
 plus a sign-in cue or credential query key such as `token` or `oobCode`,
 excluding unsubscribe and preferences paths. A sign-in cue anywhere in the
 message applies to every link with an opaque token, including click-tracked

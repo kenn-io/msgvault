@@ -165,6 +165,11 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	if grant != nil && !grant.HasPermission(agentgrant.PermissionVerificationRead) {
 		readContext = sourcescope.WithoutCodes(readContext)
 	}
+	if grant != nil && !grant.HasPermission(agentgrant.PermissionCalendarEventRead) &&
+		operation != "getMessage" && operation != "getCLIMessage" &&
+		operation != "getCLIMessageThread" && operation != "getCLIMessageOriginal" {
+		readContext = sourcescope.WithoutCalendarEvents(readContext)
+	}
 	*req = *req.WithContext(readContext)
 	if apiErr := s.authorizeAgentRead(req, operation, grant, permission, indexGeneration, indexComplete); apiErr != nil {
 		release()

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store/dbcore"
@@ -24,7 +25,12 @@ func sourceScopeClause(ctx context.Context, column string) (string, []any) {
 
 func (s *Store) incomingScopeClause(ctx context.Context, message, source string) (string, []any) {
 	predicate, args := sourcescope.IncomingPredicate(ctx, message, source, s.dialect.UnicodeLowerExpression)
-	return " AND " + predicate, args
+	clause := " AND " + predicate
+	if sourcescope.HidesCalendarEvents(ctx) {
+		alias, _, _ := strings.Cut(message, ".")
+		clause += " AND " + sourcescope.CalendarEventFreeCondition(alias)
+	}
+	return clause, args
 }
 
 // IncomingMessageAllowed checks the scoped From snapshots of one message.

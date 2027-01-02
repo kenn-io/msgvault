@@ -19,6 +19,7 @@ type changesFilter struct {
 	IncomingOnly               bool
 	participants               []int64
 	grantRefs                  []changeGrantRef
+	hideCalendarEvents         bool
 }
 
 func (f changesFilter) hasSelectors() bool {
@@ -78,6 +79,7 @@ func (f changesFilter) bindGrant(grant *agentgrant.Grant) changesFilter {
 		}
 		return strings.Compare(a.Identifier, b.Identifier)
 	})
+	f.hideCalendarEvents = !grant.HasPermission(agentgrant.PermissionCalendarEventRead)
 	return f
 }
 
@@ -91,7 +93,8 @@ func (f changesFilter) digest() string {
 		SourceIDs, ConversationIDs []int64
 		IncomingOnly               bool
 		GrantRefs                  []changeGrantRef `json:",omitzero"`
-	}{f.PersonID, f.SourceIDs, f.ConversationIDs, f.IncomingOnly, f.grantRefs}, json.Deterministic(true))
+		HideCalendarEvents         bool             `json:",omitzero"`
+	}{f.PersonID, f.SourceIDs, f.ConversationIDs, f.IncomingOnly, f.grantRefs, f.hideCalendarEvents}, json.Deterministic(true))
 	if err != nil {
 		panic(err)
 	}

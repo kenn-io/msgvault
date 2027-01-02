@@ -239,7 +239,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	args = append(args, incomingArgs...)
 	countQuery := "SELECT COUNT(*) FROM messages m WHERE " + LiveMessagesWhere("m", true) + scope
 	countArgs := args
-	if !sourcescope.IncomingRestricted(ctx) {
+	if !sourcescope.IncomingRestricted(ctx) && !sourcescope.HidesCalendarEvents(ctx) {
 		applied, err := s.IsMigrationAppliedContext(ctx, migrationSourceMessageCounts, 1)
 		if err != nil {
 			return nil, 0, err
@@ -1168,7 +1168,7 @@ func (s *Store) newestMessageSearchPlan(ctx context.Context, q *search.Query, ft
 	// The three conditions are visibility, the FTS predicate, and lexical
 	// policy. OR branches can hide other filters inside their one condition.
 	unrestricted := plan.fts && len(q.TextTerms) > 0 && !q.HasOR() && len(plan.conditions) == 3 &&
-		!sourcescope.Restricted(ctx) && !sourcescope.IncomingRestricted(ctx) && q.DeletionScope != search.DeletionScopeDeleted
+		!sourcescope.Restricted(ctx) && !sourcescope.IncomingRestricted(ctx) && !sourcescope.HidesCalendarEvents(ctx) && q.DeletionScope != search.DeletionScopeDeleted
 	if candidates {
 		plan.orderBy = "m.sent_at DESC NULLS LAST, m.source_id ASC, COALESCE(NULLIF(m.source_message_id, ''), CAST(m.id AS TEXT)) ASC"
 		if !s.IsPostgreSQL() && unrestricted {
@@ -1979,6 +1979,9 @@ func (s *Store) ListChangedMessages(
 	// returning any page so consumers stop at a visible, repairable error.
 	var nullWatermarkID int64
 	scope, scopeArgs := sourceScopeClause(ctx, "source_id")
+	if sourcescope.HidesCalendarEvents(ctx) {
+		scope += " AND " + sourcescope.CalendarEventFreeCondition("")
+	}
 	err = s.db.QueryRowContext(ctx,
 		`SELECT id FROM messages WHERE content_changed_at IS NULL`+scope+` LIMIT 1`, scopeArgs...,
 	).Scan(&nullWatermarkID)

@@ -1577,3 +1577,144 @@ func TestAgentCalendarEventReadsNeedTheirOwnPermission(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentCalendarEventsHiddenFromReadsWithoutPermission(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	mail, mailID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "mail@example.test", "mail-1", "glacier mail", "glacier email body")
+	requirements.NoError(err)
+	mailSender, err := st.EnsureParticipant("mail@example.test", "Mail Sender", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(mailID, "from", []int64{mailSender}, nil))
+
+	calendar, err := st.GetOrCreateSource("gcal", "owner@example.test/team@example.test")
+	requirements.NoError(err)
+	eventID, err := st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        calendar.ID,
+			SourceMessageID: "cal-event-1",
+			MessageType:     gcal.MessageTypeCalendarEvent,
+			Subject:         sql.NullString{String: "glacier board review", Valid: true},
+			Snippet:         sql.NullString{String: "glacier private agenda", Valid: true},
+		},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "cal-event-1", ConversationType: "calendar"},
+		BodyText:     sql.NullString{String: "glacier private agenda", Valid: true},
+	})
+	requirements.NoError(err)
+	organizer, err := st.EnsureParticipant("organizer@example.test", "Board Organizer", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(eventID, "from", []int64{organizer}, nil))
+	requirements.NoError(st.UpsertFTS(eventID, "glacier board review", "glacier private agenda", "organizer@example.test", "", ""))
+
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	calHash := strings.Repeat("d", 64)
+	calPath, err := msgexport.StoragePath(cfg.AttachmentsDir(), calHash)
+	requirements.NoError(err)
+	requirements.NoError(os.MkdirAll(filepath.Dir(calPath), 0700))
+	requirements.NoError(os.WriteFile(calPath, []byte("secret board deck"), 0600))
+	requirements.NoError(st.UpsertAttachment(t.Context(), eventID, "board-deck.pdf", "application/pdf", filepath.Join(calHash[:2], calHash), calHash, len("secret board deck")))
+	var calAttID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id = ?"), eventID).Scan(&calAttID))
+	requirements.NoError(testutil.CheckMessageCodes(t.Context(), st))
+
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	relaxChangeFeedRateLimit(t, srv)
+
+	refs := []agentgrant.SourceRef{
+		{ID: mail.ID, Type: mail.SourceType, Identifier: mail.Identifier},
+		{ID: calendar.ID, Type: calendar.SourceType, Identifier: calendar.Identifier},
+	}
+	calRef := []agentgrant.SourceRef{{ID: calendar.ID, Type: calendar.SourceType, Identifier: calendar.Identifier}}
+	basePerms := []agentgrant.Permission{
+		agentgrant.PermissionSearchRead,
+		agentgrant.PermissionMessageRead,
+		agentgrant.PermissionStatsRead,
+		agentgrant.PermissionAttachmentRead,
+	}
+	_, withoutCal, _, err := srv.agentGrants.Issue("no-calendar", basePerms, refs, time.Time{})
+	requirements.NoError(err)
+	_, withCal, _, err := srv.agentGrants.Issue("with-calendar", append(basePerms, agentgrant.PermissionCalendarEventRead), refs, time.Time{})
+	requirements.NoError(err)
+	_, withoutCalOnly, _, err := srv.agentGrants.Issue("no-calendar-single", basePerms, calRef, time.Time{})
+	requirements.NoError(err)
+	_, withCalOnly, _, err := srv.agentGrants.Issue("with-calendar-single", append(basePerms, agentgrant.PermissionCalendarEventRead), calRef, time.Time{})
+	requirements.NoError(err)
+
+	requestCount := 0
+	get := func(token, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		requestCount++
+		r.RemoteAddr = fmt.Sprintf("10.2.%d.%d:1234", requestCount/256, requestCount%256)
+		r.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name            string
+		path            string
+		singleSource    bool
+		withoutStatus   int
+		withoutContains string
+		withoutExcludes string
+		withStatus      int
+		withContains    string
+	}{
+		{"CLI search", "/api/v1/cli/search?q=glacier", false, http.StatusOK, "glacier mail", "glacier board review", http.StatusOK, "glacier board review"},
+		{"CLI search calendar type", "/api/v1/cli/search?q=message_type:calendar_event", false, http.StatusOK, `"results":[]`, "glacier board review", http.StatusOK, "glacier board review"},
+		{"search", "/api/v1/search?q=glacier", false, http.StatusOK, "glacier mail", "glacier board review", http.StatusOK, "glacier board review"},
+		{"fast search", "/api/v1/search/fast?q=glacier", false, http.StatusOK, "glacier mail", "glacier board review", http.StatusOK, "glacier board review"},
+		{"deep search", "/api/v1/search/deep?q=glacier", true, http.StatusOK, `"messages":[]`, "glacier board review", http.StatusOK, "glacier board review"},
+		{"list messages", "/api/v1/messages", false, http.StatusOK, `"total":1`, "glacier board review", http.StatusOK, "glacier board review"},
+		{"filter messages", "/api/v1/messages/filter", false, http.StatusOK, "glacier mail", "glacier board review", http.StatusOK, "glacier board review"},
+		{"filter calendar type", "/api/v1/messages/filter?message_type=calendar_event", false, http.StatusOK, `"messages":[]`, "glacier board review", http.StatusOK, "glacier board review"},
+		{"change feed", "/api/v1/messages/changes", false, http.StatusOK, "glacier mail", "glacier board review", http.StatusOK, "glacier board review"},
+		{"aggregates", "/api/v1/aggregates?view_type=senders&search_query=message_type:calendar_event", false, http.StatusOK, `"rows":[]`, "organizer@example.test", http.StatusOK, "organizer@example.test"},
+		{"subaggregates", "/api/v1/aggregates/sub?view_type=senders&message_type=calendar_event", false, http.StatusOK, `"rows":[]`, "organizer@example.test", http.StatusOK, "organizer@example.test"},
+		{"stats", "/api/v1/stats", false, http.StatusOK, `"total_messages":1`, `"total_messages":2`, http.StatusOK, `"total_messages":2`},
+		{"CLI stats", "/api/v1/cli/stats", false, http.StatusOK, `"total_messages":1`, `"total_messages":2`, http.StatusOK, `"total_messages":2`},
+		{"total stats", "/api/v1/stats/total?search_query=message_type:calendar_event", false, http.StatusOK, `"message_count":0`, `"message_count":1`, http.StatusOK, `"message_count":1`},
+		{"attachment metadata", fmt.Sprintf("/api/v1/attachments/%d", calAttID), false, http.StatusNotFound, "", "board-deck.pdf", http.StatusOK, "board-deck.pdf"},
+		{"attachment content", "/api/v1/attachments/" + calHash + "/content", false, http.StatusNotFound, "", "secret board deck", http.StatusOK, "secret board deck"},
+		{"CLI attachment", "/api/v1/cli/attachment?content_hash=" + calHash, false, http.StatusNotFound, "", "secret board deck", http.StatusOK, "secret board deck"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deniedToken, allowedToken := withoutCal, withCal
+			if tc.singleSource {
+				deniedToken, allowedToken = withoutCalOnly, withCalOnly
+			}
+			wWithout := get(deniedToken, tc.path)
+			require.Equal(t, tc.withoutStatus, wWithout.Code, wWithout.Body.String())
+			if tc.withoutContains != "" {
+				assert.Contains(t, wWithout.Body.String(), tc.withoutContains)
+			}
+			assert.NotContains(t, wWithout.Body.String(), tc.withoutExcludes)
+
+			wWith := get(allowedToken, tc.path)
+			require.Equal(t, tc.withStatus, wWith.Code, wWith.Body.String())
+			assert.Contains(t, wWith.Body.String(), tc.withContains)
+		})
+	}
+
+	// Account discovery counts exclude calendar events when calendar.event.read is absent.
+	wAccounts := get(withoutCal, "/api/v1/cli/accounts")
+	requirements.Equal(http.StatusOK, wAccounts.Code, wAccounts.Body.String())
+	var accounts cliAccountsResponse
+	requirements.NoError(json.Unmarshal(wAccounts.Body.Bytes(), &accounts))
+	for _, acc := range accounts.Accounts {
+		if acc.ID == calendar.ID {
+			assert.Zero(t, acc.MessageCount)
+		}
+	}
+
+	// Change-feed cursors are bound to whether calendar events are visible.
+	wFeed := get(withoutCal, "/api/v1/messages/changes")
+	requirements.Equal(http.StatusOK, wFeed.Code, wFeed.Body.String())
+	var page ChangesResponse
+	requirements.NoError(json.Unmarshal(wFeed.Body.Bytes(), &page))
+	requirements.NotEmpty(page.NextCursor)
+	wMismatched := get(withCal, "/api/v1/messages/changes?cursor="+url.QueryEscape(page.NextCursor))
+	assert.Equal(t, http.StatusBadRequest, wMismatched.Code, wMismatched.Body.String())
+}

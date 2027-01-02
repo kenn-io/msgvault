@@ -8293,11 +8293,11 @@ msgvault --agent-url https://archive.example.test \
 
 | Permission | Granted reads |
 |---|---|
-| `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`) |
+| `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`). Calendar events are excluded unless `calendar.event.read` is also granted |
 | `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`). Reading a calendar event as a message, or a thread that holds one, also needs `calendar.event.read` |
-| `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes |
-| `stats.read` | Statistics within the granted sources; global database size is omitted |
-| `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), plus provider-derived event details in delegated calendar plans and write receipts |
+| `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes, and calendar event attachments also need `calendar.event.read` |
+| `stats.read` | Statistics within the granted sources; global database size is omitted, and calendar events are excluded unless `calendar.event.read` is also granted |
+| `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), visibility of calendar events in search, lists, stats, change feed, attachments, and message/thread reads, plus provider-derived event details in delegated calendar plans and write receipts |
 | `verification.read` | Reveals detected verification content alongside an existing read permission; grants no reads alone |
 
 See [detection rules and limits](api-server.md#verification-content).

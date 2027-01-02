@@ -1170,11 +1170,15 @@ func senderCandidateSQL(direct, from string, directArgs, fromArgs []any, limit i
 }
 
 func (e *SQLiteEngine) appendIncomingScope(ctx context.Context, conditions []string, args []any) ([]string, []any) {
-	if !sourcescope.IncomingRestricted(ctx) {
-		return conditions, args
+	if sourcescope.IncomingRestricted(ctx) {
+		predicate, values := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
+		conditions = append(slices.Clone(conditions), predicate)
+		args = append(slices.Clone(args), values...)
 	}
-	predicate, values := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
-	return append(slices.Clone(conditions), predicate), append(slices.Clone(args), values...)
+	if sourcescope.HidesCalendarEvents(ctx) {
+		conditions = append(slices.Clone(conditions), sourcescope.CalendarEventFreeCondition("m"))
+	}
+	return conditions, args
 }
 
 // appendSearchScope is appendIncomingScope for messages that a query selects. A
@@ -1522,6 +1526,9 @@ func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash str
 		return nil, nil
 	}
 	predicate, scopeArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
+	if sourcescope.HidesCalendarEvents(ctx) {
+		predicate += " AND " + sourcescope.CalendarEventFreeCondition("m")
+	}
 	args := append([]any{contentHash, path}, scopeArgs...)
 	rows, err := e.QueryContext(ctx, `
 		SELECT a.id, a.message_id, COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, '')

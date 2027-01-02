@@ -22,7 +22,7 @@ type SourceMessageCounts struct {
 // zero). Triggers on messages keep the rows current in the writing
 // transaction, so the read never scans messages.
 func (s *Store) SourceMessageCountsContext(ctx context.Context) (map[int64]SourceMessageCounts, error) {
-	if sourcescope.IncomingRestricted(ctx) {
+	if sourcescope.IncomingRestricted(ctx) || sourcescope.HidesCalendarEvents(ctx) {
 		return s.incomingScopedSourceMessageCountsContext(ctx)
 	}
 	rows, err := s.db.QueryContext(ctx, `
