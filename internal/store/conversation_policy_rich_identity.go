@@ -457,12 +457,18 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 					SELECT 1 FROM delivery_policies dp
 					WHERE dp.person_id = pp.person_id AND dp.mailbox = '' AND dp.policy = ?
 				)
-				OR EXISTS (
-					SELECT 1 FROM delivery_source_policies dsp
-					WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+				OR (
+					EXISTS (
+						SELECT 1 FROM delivery_source_policies dsp
+						WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM delivery_policies dp
+						WHERE dp.person_id = pp.person_id AND dp.mailbox = '' AND dp.policy <> ?
+					)
 				)
 			  )
-		)`, target, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		)`, target, room, sourceTypeBeeper, DeliverySendAllowed, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
 		if err != nil || protected {
 			return protected, err
 		}
@@ -502,12 +508,18 @@ func (s *Store) addressProtectedByDeliveryApprovalTx(
 					SELECT 1 FROM delivery_policies dp
 					WHERE dp.person_id = cp.person_id AND dp.mailbox = '' AND dp.policy = ?
 				)
-				OR EXISTS (
-					SELECT 1 FROM delivery_source_policies dsp
-					WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+				OR (
+					EXISTS (
+						SELECT 1 FROM delivery_source_policies dsp
+						WHERE dsp.source_id = c.source_id AND dsp.policy = ?
+					)
+					AND NOT EXISTS (
+						SELECT 1 FROM delivery_policies dp
+						WHERE dp.person_id = cp.person_id AND dp.mailbox = '' AND dp.policy <> ?
+					)
 				)
 			  )
-		)`, room, sourceTypeBeeper, normalized, previous, previous, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
+		)`, room, sourceTypeBeeper, normalized, previous, previous, DeliverySendAllowed, DeliverySendAllowed, DeliverySendAllowed).Scan(&protected)
 		return protected, err
 	}
 	if kind == ContactAddressEmail {

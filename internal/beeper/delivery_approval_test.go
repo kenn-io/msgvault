@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -614,4 +615,369 @@ func TestBeeperUnapprovedAccountClaimCannotBypassApprovedAccountSourcePolicy(t *
 	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
 	require.True(ok, "expected delivery denial, got: %v", err)
 	assert.Equal("draft_required", admission.Code)
+}
+
+func TestBeeperProfileChangeToDraftOnlyPhoneBlocksSendUnderAccountAllow(t *testing.T) {
+	newDualBackendImporter := func(t *testing.T, f *beepertest.Server) (*Importer, *store.Store) {
+		t.Helper()
+		srv := f.HTTPServer()
+		t.Cleanup(srv.Close)
+		st := storetest.New(t).Store
+		return NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000)), st
+	}
+
+	t.Run("existing chat profile changes to draft_only person phone participant", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		ctx := t.Context()
+
+		base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		f := beepertest.New(t)
+		f.AddAccount(map[string]any{
+			"accountID": "signal",
+			"bridge":    map[string]any{"type": "signal"},
+			"status":    "connected",
+		})
+		averyChat := &beepertest.Chat{
+			ID:           "!avery-dm:example.test",
+			AccountID:    "signal",
+			Network:      "Signal",
+			Type:         "single",
+			LastActivity: base,
+			Participants: []map[string]any{
+				{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+				{"id": "@avery:example.test", "fullName": "Avery Example", "phoneNumber": "+12025550101"},
+			},
+			Msgs: []beepertest.Message{
+				{ID: "m-avery-1", ChatID: "!avery-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@avery:example.test"},
+			},
+		}
+		f.AddChat(averyChat)
+
+		imp, st := newDualBackendImporter(t, f)
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+
+		sum, err := imp.Import(ctx, opts)
+		require.NoError(err)
+
+		averyPID, err := st.EnsureParticipantByPhone(ctx, "+12025550101", "Avery Example", participantIdentifierType)
+		require.NoError(err)
+		_, _, err = st.CreatePersonFromParticipantContext(ctx, averyPID)
+		require.NoError(err)
+
+		bobPID, err := st.EnsureParticipantByPhone(ctx, "+12025550199", "Bob DraftOnly", participantIdentifierType)
+		require.NoError(err)
+		bob, _, err := st.CreatePersonFromParticipantContext(ctx, bobPID)
+		require.NoError(err)
+
+		storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+		storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: bob.VCardUID}, store.DeliveryDraftOnly)
+
+		// Avery's chat is allowed before the profile change.
+		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-dm:example.test", func(context.Context) error { return nil })
+		require.NoError(err)
+
+		// Contact updates their profile phone to Bob's (draft_only) phone number.
+		later := base.Add(30 * time.Minute)
+		f.Mu.Lock()
+		averyChat.LastActivity = later
+		averyChat.Participants = []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{"id": "@avery:example.test", "fullName": "Avery Example", "phoneNumber": "+12025550199"},
+		}
+		averyChat.Msgs = append(averyChat.Msgs, beepertest.Message{
+			ID: "m-avery-2", ChatID: "!avery-dm:example.test", AccountID: "signal", SortKey: 2,
+			Timestamp: later, Text: "number changed", SenderID: "@avery:example.test",
+		})
+		f.Mu.Unlock()
+
+		_, err = imp.Import(ctx, opts)
+		require.NoError(err)
+
+		called := false
+		states, err := st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-dm:example.test", func(context.Context) error {
+			called = true
+			return nil
+		})
+		assert.False(called)
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "expected delivery denial after profile changed to draft_only phone, got: %v", err)
+		assert.Equal("draft_required", admission.Code)
+		assert.Equal("draft_required", admission.Reason)
+		require.NotEmpty(states)
+		assert.Contains(states, store.DeliveryPolicyState{
+			PersonUID:         bob.VCardUID,
+			PersonID:          bob.ID,
+			Revision:          states[len(states)-1].Revision,
+			StoredPolicy:      states[len(states)-1].StoredPolicy,
+			EffectivePolicy:   store.DeliveryDraftOnly,
+			InheritanceSource: "person_default",
+			Reason:            "draft_required",
+		})
+	})
+
+	t.Run("existing chat email peer changes to draft_only saved phone only", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		ctx := t.Context()
+
+		base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		f := beepertest.New(t)
+		f.AddAccount(map[string]any{
+			"accountID": "signal",
+			"bridge":    map[string]any{"type": "signal"},
+			"status":    "connected",
+		})
+		averyChat := &beepertest.Chat{
+			ID:           "!avery-email-dm:example.test",
+			AccountID:    "signal",
+			Network:      "Signal",
+			Type:         "single",
+			LastActivity: base,
+			Participants: []map[string]any{
+				{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+				{"id": "@avery:example.test", "fullName": "Avery Example", "email": "avery@example.test"},
+			},
+			Msgs: []beepertest.Message{
+				{ID: "m-avery-1", ChatID: "!avery-email-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@avery:example.test"},
+			},
+		}
+		f.AddChat(averyChat)
+
+		imp, st := newDualBackendImporter(t, f)
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+
+		sum, err := imp.Import(ctx, opts)
+		require.NoError(err)
+
+		averyPID, err := st.EnsureParticipantContext(ctx, "avery@example.test", "Avery Example", "example.test")
+		require.NoError(err)
+		_, _, err = st.CreatePersonFromParticipantContext(ctx, averyPID)
+		require.NoError(err)
+
+		bob, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+			Name:   "Bob DraftOnly",
+			Phones: []store.PersonCreateContact{{Value: "+12025550199"}},
+		})
+		require.NoError(err)
+
+		storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+		storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: bob.VCardUID}, store.DeliveryDraftOnly)
+
+		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-email-dm:example.test", func(context.Context) error { return nil })
+		require.NoError(err)
+
+		later := base.Add(30 * time.Minute)
+		f.Mu.Lock()
+		averyChat.LastActivity = later
+		averyChat.Participants = []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{"id": "@avery:example.test", "fullName": "Avery Example", "phoneNumber": "+12025550199"},
+		}
+		averyChat.Msgs = append(averyChat.Msgs, beepertest.Message{
+			ID: "m-avery-2", ChatID: "!avery-email-dm:example.test", AccountID: "signal", SortKey: 2,
+			Timestamp: later, Text: "number changed", SenderID: "@avery:example.test",
+		})
+		f.Mu.Unlock()
+
+		_, err = imp.Import(ctx, opts)
+		require.NoError(err)
+
+		called := false
+		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-email-dm:example.test", func(context.Context) error {
+			called = true
+			return nil
+		})
+		assert.False(called)
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "expected delivery denial when email peer claims draft_only saved phone, got: %v", err)
+		assert.Equal("draft_required", admission.Code)
+		assert.Equal("draft_required", admission.Reason)
+	})
+
+	t.Run("first direct chat with draft_only person blocks send", func(t *testing.T) {
+		for _, savedOnly := range []bool{false, true} {
+			name := "existing participant"
+			if savedOnly {
+				name = "saved phone only"
+			}
+			t.Run(name, func(t *testing.T) {
+				assert, require := assert.New(t), require.New(t)
+				ctx := t.Context()
+
+				base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+				f := beepertest.New(t)
+				f.AddAccount(map[string]any{
+					"accountID": "signal",
+					"bridge":    map[string]any{"type": "signal"},
+					"status":    "connected",
+				})
+				// Seed an initial chat so the source exists and can have account-wide send_allowed.
+				f.AddChat(&beepertest.Chat{
+					ID:           "!seed-dm:example.test",
+					AccountID:    "signal",
+					Network:      "Signal",
+					Type:         "single",
+					LastActivity: base,
+					Participants: []map[string]any{
+						{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+						{"id": "@seed:example.test", "fullName": "Seed Example", "phoneNumber": "+12025550100"},
+					},
+					Msgs: []beepertest.Message{
+						{ID: "m-seed-1", ChatID: "!seed-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "seed", SenderID: "@seed:example.test"},
+					},
+				})
+
+				imp, st := newDualBackendImporter(t, f)
+				opts := ImportOptions{AccountID: "signal", NoMedia: true}
+
+				sum, err := imp.Import(ctx, opts)
+				require.NoError(err)
+
+				var bob *store.Person
+				if savedOnly {
+					bob, err = st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+						Name:   "Bob DraftOnly",
+						Phones: []store.PersonCreateContact{{Value: "+12025550199"}},
+					})
+					require.NoError(err)
+				} else {
+					bobPID, err := st.EnsureParticipantByPhone(ctx, "+12025550199", "Bob DraftOnly", participantIdentifierType)
+					require.NoError(err)
+					bob, _, err = st.CreatePersonFromParticipantContext(ctx, bobPID)
+					require.NoError(err)
+				}
+
+				storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+				storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: bob.VCardUID}, store.DeliveryDraftOnly)
+
+				// First direct chat with Bob arrives after account-wide sending is enabled.
+				later := base.Add(30 * time.Minute)
+				f.AddChat(&beepertest.Chat{
+					ID:           "!bob-first-dm:example.test",
+					AccountID:    "signal",
+					Network:      "Signal",
+					Type:         "single",
+					LastActivity: later,
+					Participants: []map[string]any{
+						{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+						{"id": "@bob:example.test", "fullName": "Bob DraftOnly", "phoneNumber": "+12025550199"},
+					},
+					Msgs: []beepertest.Message{
+						{ID: "m-bob-1", ChatID: "!bob-first-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: later, Text: "first dm", SenderID: "@bob:example.test"},
+					},
+				})
+
+				_, err = imp.Import(ctx, opts)
+				require.NoError(err)
+
+				called := false
+				states, err := st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!bob-first-dm:example.test", func(context.Context) error {
+					called = true
+					return nil
+				})
+				assert.False(called)
+				admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+				require.True(ok, "expected delivery denial for first direct chat with draft_only person, got: %v", err)
+				assert.Equal("draft_required", admission.Code)
+				assert.Equal("draft_required", admission.Reason)
+				require.Len(states, 1)
+				assert.Equal(bob.VCardUID, states[0].PersonUID)
+				assert.Equal("person_default", states[0].InheritanceSource)
+				assert.Equal(store.DeliveryDraftOnly, states[0].EffectivePolicy)
+			})
+		}
+	})
+
+	t.Run("existing chat profile changes to another send_allowed person stops with conflict", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		ctx := t.Context()
+
+		base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+		f := beepertest.New(t)
+		f.AddAccount(map[string]any{
+			"accountID": "signal",
+			"bridge":    map[string]any{"type": "signal"},
+			"status":    "connected",
+		})
+		averyChat := &beepertest.Chat{
+			ID:           "!avery-conflict-dm:example.test",
+			AccountID:    "signal",
+			Network:      "Signal",
+			Type:         "single",
+			LastActivity: base,
+			Participants: []map[string]any{
+				{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+				{"id": "@avery:example.test", "fullName": "Avery Example", "phoneNumber": "+12025550101"},
+			},
+			Msgs: []beepertest.Message{
+				{ID: "m-avery-1", ChatID: "!avery-conflict-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@avery:example.test"},
+			},
+		}
+		carolChat := &beepertest.Chat{
+			ID:           "!carol-dm:example.test",
+			AccountID:    "signal",
+			Network:      "Signal",
+			Type:         "single",
+			LastActivity: base,
+			Participants: []map[string]any{
+				{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+				{"id": "@carol:example.test", "fullName": "Carol Example", "phoneNumber": "+12025550177"},
+			},
+			Msgs: []beepertest.Message{
+				{ID: "m-carol-1", ChatID: "!carol-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@carol:example.test"},
+			},
+		}
+		f.AddChat(averyChat)
+		f.AddChat(carolChat)
+
+		imp, st := newDualBackendImporter(t, f)
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+
+		sum, err := imp.Import(ctx, opts)
+		require.NoError(err)
+
+		averyPID, err := st.EnsureParticipantByPhone(ctx, "+12025550101", "Avery Example", participantIdentifierType)
+		require.NoError(err)
+		_, _, err = st.CreatePersonFromParticipantContext(ctx, averyPID)
+		require.NoError(err)
+
+		carolPID, err := st.EnsureParticipantByPhone(ctx, "+12025550177", "Carol Example", participantIdentifierType)
+		require.NoError(err)
+		_, _, err = st.CreatePersonFromParticipantContext(ctx, carolPID)
+		require.NoError(err)
+
+		storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+
+		// Avery's contact updates their profile phone to Carol's phone number.
+		later := base.Add(30 * time.Minute)
+		f.Mu.Lock()
+		averyChat.LastActivity = later
+		averyChat.Participants = []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{"id": "@avery:example.test", "fullName": "Avery Example", "phoneNumber": "+12025550177"},
+		}
+		averyChat.Msgs = append(averyChat.Msgs, beepertest.Message{
+			ID: "m-avery-2", ChatID: "!avery-conflict-dm:example.test", AccountID: "signal", SortKey: 2,
+			Timestamp: later, Text: "claimed carol's number", SenderID: "@avery:example.test",
+		})
+		f.Mu.Unlock()
+
+		_, err = imp.Import(ctx, opts)
+		require.NoError(err)
+
+		// Sending to Avery's chat must stop because its current address belongs to Carol.
+		called := false
+		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!avery-conflict-dm:example.test", func(context.Context) error {
+			called = true
+			return nil
+		})
+		assert.False(called)
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "expected delivery denial when chat address belongs to another person, got: %v", err)
+		assert.Equal("draft_required", admission.Code)
+		assert.Equal("chat_address_conflict", admission.Reason)
+
+		// Carol's own legitimate chat must remain unaffected by Avery's claim.
+		_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!carol-dm:example.test", func(context.Context) error { return nil })
+		require.NoError(err)
+	})
 }

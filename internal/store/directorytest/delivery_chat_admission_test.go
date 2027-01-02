@@ -416,3 +416,180 @@ func TestChatProfileClaimDoesNotJoinSendApprovedPerson(t *testing.T) {
 		assert.Equal(averyPeer, slackRes.ParticipantID, "trusted Slack directory resolution must stay unaffected")
 	})
 }
+
+func TestChatDeliveryAdmissionBlocksConflictingAndStricterAddressOwners(t *testing.T) {
+	t.Run("profile change to draft_only phone resolves to draft_only owner under account allow", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		f := storetest.New(t)
+		ctx := t.Context()
+
+		averyPeer, err := f.Store.EnsureParticipantByPhone(ctx, "+12025550101", "Avery Example", "beeper")
+		require.NoError(err)
+		_, _, err = f.Store.CreatePersonFromParticipantContext(ctx, averyPeer)
+		require.NoError(err)
+
+		bobPeer, err := f.Store.EnsureParticipantByPhone(ctx, "+12025550199", "Bob DraftOnly", "beeper")
+		require.NoError(err)
+		bob, _, err := f.Store.CreatePersonFromParticipantContext(ctx, bobPeer)
+		require.NoError(err)
+
+		sourceID, convID := messagingConversation(t, f.Store, "account", "!avery-dm:example.test", "direct_chat", averyPeer)
+		require.NoError(f.Store.SetConversationPolicyOverride(ctx, sourceID, "!avery-dm:example.test", "full"))
+
+		// Bind the Beeper identifier to Avery initially.
+		initial, err := f.Store.ResolveConversationParticipantContext(ctx, convID, store.ConversationParticipantIdentity{
+			IdentifierType:  "beeper",
+			IdentifierValue: "beeper:account:@avery:example.test",
+			DisplayName:     "Avery Example",
+			Phone:           "+12025550101",
+		})
+		require.NoError(err)
+		require.Equal(averyPeer, initial.ParticipantID)
+
+		storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
+		setPersonDeliveryDefault(t, f.Store, bob, store.DeliveryDraftOnly)
+
+		// Allowed before the profile change.
+		_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!avery-dm:example.test", func(context.Context) error { return nil })
+		require.NoError(err)
+
+		// Profile changes to Bob's (draft_only) phone number: must resolve to Bob, not stay on Avery.
+		changed, err := f.Store.ResolveConversationParticipantContext(ctx, convID, store.ConversationParticipantIdentity{
+			IdentifierType:  "beeper",
+			IdentifierValue: "beeper:account:@avery:example.test",
+			DisplayName:     "Avery Example",
+			Phone:           "+12025550199",
+		})
+		require.NoError(err)
+		assert.Equal(bobPeer, changed.ParticipantID, "draft_only target must not be hidden behind previous send_allowed participant")
+
+		require.NoError(f.Store.EnsureConversationParticipant(convID, bobPeer, "member"))
+		require.NoError(f.Store.RemoveBeeperRosterMemberContext(ctx, convID, averyPeer))
+		writeMessagingEvidence(t, f.Store, convID, store.MessagingRouteEvidence{
+			ChatID: "!avery-dm:example.test", AccountID: "account", Network: "whatsapp",
+			ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true,
+			ParticipantIDs: []int64{bobPeer},
+		})
+
+		states, err := f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!avery-dm:example.test", func(context.Context) error { return nil })
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "expected delivery denial, got: %v", err)
+		assert.Equal("draft_required", admission.Code)
+		assert.Equal("draft_required", admission.Reason)
+		require.Len(states, 1)
+		assert.Equal(bob.VCardUID, states[0].PersonUID)
+		assert.Equal(store.DeliveryDraftOnly, states[0].EffectivePolicy)
+		assert.Equal("person_default", states[0].InheritanceSource)
+	})
+
+	t.Run("first direct chat with draft_only person resolves to draft_only under account allow", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		f := storetest.New(t)
+		ctx := t.Context()
+
+		bobPeer, err := f.Store.EnsureParticipantByPhone(ctx, "+12025550199", "Bob DraftOnly", "beeper")
+		require.NoError(err)
+		bob, _, err := f.Store.CreatePersonFromParticipantContext(ctx, bobPeer)
+		require.NoError(err)
+
+		src, err := f.Store.GetOrCreateSource("beeper", "account")
+		require.NoError(err)
+		_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), src.ID)
+		require.NoError(err)
+		storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: src.ID}, store.DeliverySendAllowed)
+		setPersonDeliveryDefault(t, f.Store, bob, store.DeliveryDraftOnly)
+
+		convID, err := f.Store.EnsureConversationWithType(src.ID, "!bob-first:example.test", "direct_chat", "Bob DraftOnly")
+		require.NoError(err)
+		require.NoError(f.Store.SetConversationPolicyOverride(ctx, src.ID, "!bob-first:example.test", "full"))
+
+		resolved, err := f.Store.ResolveConversationParticipantContext(ctx, convID, store.ConversationParticipantIdentity{
+			IdentifierType:  "beeper",
+			IdentifierValue: "beeper:account:@bob:example.test",
+			DisplayName:     "Bob DraftOnly",
+			Phone:           "+12025550199",
+		})
+		require.NoError(err)
+		assert.Equal(bobPeer, resolved.ParticipantID)
+
+		require.NoError(f.Store.EnsureConversationParticipant(convID, resolved.ParticipantID, "member"))
+		writeMessagingEvidence(t, f.Store, convID, store.MessagingRouteEvidence{
+			ChatID: "!bob-first:example.test", AccountID: "account", Network: "whatsapp",
+			ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true,
+			ParticipantIDs: []int64{resolved.ParticipantID},
+		})
+
+		states, err := f.Store.WithChatDeliveryAdmissionContext(ctx, src.ID, "!bob-first:example.test", func(context.Context) error { return nil })
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(ok, "expected delivery denial, got: %v", err)
+		assert.Equal("draft_required", admission.Code)
+		assert.Equal("draft_required", admission.Reason)
+		require.Len(states, 1)
+		assert.Equal(bob.VCardUID, states[0].PersonUID)
+		assert.Equal(store.DeliveryDraftOnly, states[0].EffectivePolicy)
+		assert.Equal("person_default", states[0].InheritanceSource)
+	})
+
+	t.Run("chat peer carrying observation owned by draft_only or another send_allowed person is blocked", func(t *testing.T) {
+		for _, otherDraftOnly := range []bool{true, false} {
+			name := "other person send_allowed disagrees"
+			wantReason := "chat_address_conflict"
+			if otherDraftOnly {
+				name = "other person draft_only stricter policy wins"
+				wantReason = "draft_required"
+			}
+			t.Run(name, func(t *testing.T) {
+				assert, require := assert.New(t), require.New(t)
+				f := storetest.New(t)
+				ctx := t.Context()
+
+				averyPeer, err := f.Store.EnsureParticipantByPhone(ctx, "+12025550101", "Avery Example", "beeper")
+				require.NoError(err)
+				avery, _, err := f.Store.CreatePersonFromParticipantContext(ctx, averyPeer)
+				require.NoError(err)
+
+				otherPeer, err := f.Store.EnsureParticipantByPhone(ctx, "+12025550177", "Other Example", "beeper")
+				require.NoError(err)
+				other, _, err := f.Store.CreatePersonFromParticipantContext(ctx, otherPeer)
+				require.NoError(err)
+
+				sourceID, averyConvID := messagingConversation(t, f.Store, "account", "!avery-obs:example.test", "direct_chat", averyPeer)
+				_, otherConvID := messagingConversation(t, f.Store, "account", "!other-obs:example.test", "direct_chat", otherPeer)
+				require.NoError(f.Store.SetConversationPolicyOverride(ctx, sourceID, "!avery-obs:example.test", "full"))
+				require.NoError(f.Store.SetConversationPolicyOverride(ctx, sourceID, "!other-obs:example.test", "full"))
+				_ = otherConvID
+
+				storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
+				if otherDraftOnly {
+					setPersonDeliveryDefault(t, f.Store, other, store.DeliveryDraftOnly)
+				}
+
+				_, err = f.Store.RecordContactObservationContext(ctx, averyPeer, store.ParticipantContactObservationInput{
+					SourceID:       new(sourceID),
+					ConversationID: new(averyConvID),
+					AddressKind:    store.ContactAddressPhone,
+					OriginalValue:  "+12025550177",
+					Envelope:       store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+				})
+				require.NoError(err)
+
+				states, err := f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!avery-obs:example.test", func(context.Context) error { return nil })
+				admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+				require.True(ok, "expected delivery denial, got: %v", err)
+				assert.Equal("draft_required", admission.Code)
+				assert.Equal(wantReason, admission.Reason)
+				require.Len(states, 2)
+				assert.Equal(avery.VCardUID, states[0].PersonUID)
+				assert.Equal(store.DeliveryDraftOnly, states[0].EffectivePolicy)
+				assert.Equal(wantReason, states[0].Reason)
+				assert.Equal(other.VCardUID, states[1].PersonUID)
+
+				if !otherDraftOnly {
+					// The real owner's own chat must remain allowed despite Avery's secondary observation.
+					_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!other-obs:example.test", func(context.Context) error { return nil })
+					require.NoError(err)
+				}
+			})
+		}
+	})
+}
