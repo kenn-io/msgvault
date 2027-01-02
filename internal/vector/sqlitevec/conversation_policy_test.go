@@ -489,3 +489,53 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkingOneBeeperGroupColdKeepsDirectChatSearchableInPlainMode(t *testing.T) {
+	b, st, sourceID, _, gen := newPolicyBackend(t)
+	ctx := t.Context()
+
+	group, err := st.EnsureConversation(ctx, sourceID, "group-chat", "Group Chat")
+	require.NoError(t, err)
+	dm, err := st.EnsureConversation(ctx, sourceID, "direct-chat", "Direct Chat")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "group-chat", conversationpolicy.Full))
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "direct-chat", conversationpolicy.Full))
+
+	owner, err := st.EnsureParticipantByIdentifier("beeper", "synthetic:owner", "Account Owner")
+	require.NoError(t, err)
+	require.NoError(t, st.EnsureConversationParticipantContext(ctx, group, owner, "member"))
+	require.NoError(t, st.EnsureConversationParticipantContext(ctx, dm, owner, "member"))
+
+	groupMsg, err := st.UpsertMessage(&store.Message{
+		SourceID: sourceID, ConversationID: group, SourceMessageID: "group-msg",
+		MessageType: "beeper", SenderID: sql.NullInt64{Int64: owner, Valid: true}, IsFromMe: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageBodyContext(ctx, groupMsg, sql.NullString{String: "group update", Valid: true}, sql.NullString{}))
+
+	dmMsg, err := st.UpsertMessage(&store.Message{
+		SourceID: sourceID, ConversationID: dm, SourceMessageID: "dm-msg",
+		MessageType: "beeper", SenderID: sql.NullInt64{Int64: owner, Valid: true}, IsFromMe: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertMessageBodyContext(ctx, dmMsg, sql.NullString{String: "direct chat message", Valid: true}, sql.NullString{}))
+
+	admitted, err := st.CaptureConversationPolicyWork(ctx)
+	require.NoError(t, err)
+	require.NoError(t, b.Upsert(admitted, gen, []vector.Chunk{
+		policyChunk(t, st, groupMsg, []float32{1, 0, 0, 0}),
+		policyChunk(t, st, dmMsg, []float32{1, 0, 0, 0}),
+	}))
+	require.NoError(t, st.SetEmbedGen(admitted, []int64{groupMsg, dmMsg}, int64(gen)))
+
+	// Demote the group chat; the direct chat must remain searchable immediately.
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "group-chat", conversationpolicy.Cold))
+
+	hits, err := b.Search(ctx, gen, []float32{1, 0, 0, 0}, 10, vector.Filter{})
+	require.NoError(t, err)
+	var ids []int64
+	for _, hit := range hits {
+		ids = append(ids, hit.MessageID)
+	}
+	assert.Equal(t, []int64{dmMsg}, ids, "direct chat must remain searchable after marking an unrelated group cold")
+}
