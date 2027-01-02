@@ -238,6 +238,20 @@ func (s *Store) createPersonFromComponentTx(
 	} else {
 		personID = personIDs[0]
 	}
+	var hadContactState, wasDirty bool
+	if !created {
+		var existingDirty sql.NullTime
+		err = tx.QueryRowContext(ctx,
+			`SELECT dirty_at FROM person_contact_state WHERE person_id = ?`,
+			personID).Scan(&existingDirty)
+		switch {
+		case err == nil:
+			hadContactState = true
+			wasDirty = existingDirty.Valid
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, false, fmt.Errorf("read contact dirtiness for person %d: %w", personID, err)
+		}
+	}
 	if err := confirmPersonMembersTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
@@ -255,7 +269,20 @@ func (s *Store) createPersonFromComponentTx(
 		}
 	}
 	if created || bindingsChanged {
-		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		identityRevision, err := s.bumpIdentityRevisionScopedContext(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
+		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := s.reconcileScopedPersonActivityTx(
+			ctx, tx, personID, members, activityrecord.Revisions{
+				IdentityRevision:        identityRevision,
+				AccountIdentityRevision: accountRevision,
+			}, hadContactState, wasDirty, false,
+		); err != nil {
 			return nil, false, err
 		}
 	}
@@ -561,6 +588,12 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return fmt.Errorf("read person %d UID before delete: %w", id, err)
 		}
 
+		formerParticipants, err := personMergeRowIDsTx(ctx, tx,
+			`SELECT participant_id FROM person_participants WHERE person_id = ? ORDER BY participant_id`, id)
+		if err != nil {
+			return fmt.Errorf("read person %d participants before delete: %w", id, err)
+		}
+
 		var deletedUID string
 		err = tx.QueryRowContext(ctx,
 			`DELETE FROM persons WHERE id = ? AND revision = ? RETURNING vcard_uid`,
@@ -574,8 +607,26 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 		if err := retireDeletedPersonUIDTx(ctx, tx, deletedUID); err != nil {
 			return err
 		}
-		_, err = s.bumpIdentityRevisionContext(ctx, tx)
-		return err
+		identityRevision, err := s.bumpIdentityRevisionScopedContext(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(formerParticipants) < 2 {
+			// Removing a person with zero or one bound participant cannot
+			// change any surviving person's audience size or owner link; FK
+			// cascade already cleaned up this person's activity rows.
+			return nil
+		}
+		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return s.reconcileScopedPersonActivityTx(
+			ctx, tx, 0, formerParticipants, activityrecord.Revisions{
+				IdentityRevision:        identityRevision,
+				AccountIdentityRevision: accountRevision,
+			}, false, false, true,
+		)
 	})
 }
 

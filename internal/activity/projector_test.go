@@ -910,9 +910,10 @@ func TestProjectorIdentityChangeMidPassRestartsAtNewEpoch(t *testing.T) {
 
 	participant := f.EnsureParticipant(
 		"epoch-bump@example.com", "Epoch Bump", "example.com")
-	_, created, err := f.Store.CreatePersonFromParticipant(participant)
+	linked := f.EnsureParticipant(
+		"epoch-bump-alias@example.com", "Epoch Bump Alias", "example.com")
+	_, err = f.Store.LinkParticipants(participant, linked)
 	require.NoError(err)
-	require.True(created)
 	racing := &identityRacingProjectorStore{projectorStore: activityrepo.New(f.Store), Store: f.Store}
 	projector, err := NewProjector(racing, Options{
 		Timezone: "UTC", BatchSize: 1,

@@ -131,7 +131,7 @@ func (s *Store) hydrateDirectoryCadenceTx(ctx context.Context, tx *loggedTx, can
 			}
 			stale := globalStale
 			if stored.Valid {
-				stale = stale || dirty.Valid || identity.Int64 != revisions.IdentityRevision || account.Int64 != revisions.AccountIdentityRevision
+				stale = stale || dirty.Valid || identity.Int64 < revisions.IdentityRevision || account.Int64 < revisions.AccountIdentityRevision
 			} else {
 				stale = stale || direct != 0
 			}

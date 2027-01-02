@@ -233,7 +233,7 @@ func (s *Store) CreateStandalonePersonContext(
 		if err := s.bumpPersonDisplayNameRevisionContext(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		if _, err := s.bumpIdentityRevisionScopedContext(ctx, tx); err != nil {
 			return err
 		}
 		person, err = s.getPersonTx(ctx, tx, id)

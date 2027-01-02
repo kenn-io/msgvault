@@ -287,9 +287,23 @@ func (r *Repository) CompareAndSetActivityReconciledRevisionsContext(
 			strconv.FormatInt(identity, 10)); err != nil {
 			return err
 		}
-		return dbcore.SetMetadataValue(ctx, tx,
+		if err := dbcore.SetMetadataValue(ctx, tx,
 			activityrecord.ReconciledAccountRevisionKey,
-			strconv.FormatInt(account, 10))
+			strconv.FormatInt(account, 10)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM archive_metadata
+			WHERE key >= ? AND key < ?
+			  AND CAST(value AS BIGINT) <= ?
+		`,
+			activityrecord.SourceAccountRevisionPrefix,
+			activityrecord.SourceAccountRevisionUpper,
+			account,
+		); err != nil {
+			return fmt.Errorf("clear reconciled source account revisions: %w", err)
+		}
+		return nil
 	})
 }
 

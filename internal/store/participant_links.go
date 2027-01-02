@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
+	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
 
@@ -234,6 +236,51 @@ func (s *Store) bumpIdentityRevisionContext(
 		 WHERE key = ? RETURNING CAST(value AS INTEGER)`,
 		identityRevisionKey).Scan(&revision); err != nil {
 		return 0, fmt.Errorf("bump identity revision: %w", err)
+	}
+	if err := dbcore.SetMetadataValue(ctx, tx,
+		activityrecord.GlobalIdentityRevisionKey,
+		strconv.FormatInt(revision, 10)); err != nil {
+		return 0, err
+	}
+	return revision, nil
+}
+
+// bumpIdentityRevisionScopedContext increments identity_revision for caches
+// and API cursors without advancing the activity spine's global identity floor.
+// Callers must have no archive-wide activity impact (or repair their narrow
+// scope synchronously / via source-scoped floors).
+func (s *Store) bumpIdentityRevisionScopedContext(
+	ctx context.Context,
+	tx *loggedTx,
+) (int64, error) {
+	if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(
+		`INSERT OR IGNORE INTO archive_metadata (key, value) VALUES (?, '0')`),
+		identityRevisionKey); err != nil {
+		return 0, fmt.Errorf("seed identity revision: %w", err)
+	}
+	oldRevision, err := s.currentIdentityRevisionTxContext(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	oldValue := strconv.FormatInt(oldRevision, 10)
+	if _, err := tx.ExecContext(ctx, s.dialect.InsertOrIgnore(
+		`INSERT OR IGNORE INTO archive_metadata (key, value) VALUES (?, ?)`),
+		activityrecord.GlobalIdentityRevisionKey, oldValue); err != nil {
+		return 0, fmt.Errorf("freeze global activity identity revision: %w", err)
+	}
+	var revision int64
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE archive_metadata SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+		 WHERE key = ? RETURNING CAST(value AS INTEGER)`,
+		identityRevisionKey).Scan(&revision); err != nil {
+		return 0, fmt.Errorf("bump identity revision: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE archive_metadata SET value = ? WHERE key = ? AND value = ?`,
+		strconv.FormatInt(revision, 10),
+		activityrecord.ReconciledIdentityRevisionKey,
+		oldValue); err != nil {
+		return 0, fmt.Errorf("advance reconciled activity identity revision: %w", err)
 	}
 	return revision, nil
 }

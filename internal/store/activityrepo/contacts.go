@@ -62,11 +62,7 @@ func (r *Repository) StaleContactStatePersonsContext(
 		if err := tx.LockIdentityMutation(ctx); err != nil {
 			return err
 		}
-		identityRevision, err := dbcore.IdentityRevision(ctx, tx)
-		if err != nil {
-			return err
-		}
-		accountRevision, err := dbcore.AccountIdentityRevision(ctx, tx)
+		req, err := activityrecord.ReadRequirement(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -76,8 +72,8 @@ func (r *Repository) StaleContactStatePersonsContext(
 			SELECT p.id
 			FROM persons p LEFT JOIN person_contact_state pcs ON pcs.person_id = p.id
 			WHERE pcs.dirty_at IS NOT NULL
-			   OR pcs.identity_revision <> ?
-			   OR pcs.account_identity_revision <> ?
+			   OR pcs.identity_revision < ?
+			   OR pcs.account_identity_revision < ?
 			   OR (pcs.person_id IS NULL AND EXISTS (
 					SELECT 1 FROM activity_event_persons aep
 					WHERE aep.person_id = p.id AND aep.evidence = 'direct'
@@ -85,7 +81,7 @@ func (r *Repository) StaleContactStatePersonsContext(
 			   ))
 			ORDER BY p.id
 			LIMIT ?
-		`, identityRevision, accountRevision, limit)
+		`, req.GlobalIdentityRevision, req.GlobalAccountRevision, limit)
 		if err != nil {
 			return fmt.Errorf("select stale contact state: %w", err)
 		}
