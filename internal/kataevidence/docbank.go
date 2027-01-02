@@ -245,8 +245,12 @@ func (r *DocbankReader) ReadKataEvidenceSource(ctx context.Context, ref Referenc
 		return SourceRecord{}, err
 	}
 	a := binding.Reference
-	if a.ArchiveUID != ref.ArchiveUID || a.MessageID != ref.MessageID || a.SourceType != ref.SourceType || a.SourceIdentifier != ref.SourceIdentifier ||
-		a.SourceMessageID != ref.SourceMessageID || a.OccurrenceKey != ref.OccurrenceKey || binding.VaultUID != p.VaultUID {
+	sameSource := IdentitiesEqual(a.SourceIdentifier, ref.SourceIdentifier) && IdentitiesEqual(a.SourceMessageID, ref.SourceMessageID)
+	if !sameSource && binding.LegacySourceDigest != "" && !IsRedactedIdentity(ref.SourceIdentifier) && !IsRedactedIdentity(ref.SourceMessageID) {
+		sameSource = IdentitiesEqual(binding.LegacySourceDigest, LegacySourceDigest(ref.SourceIdentifier, ref.SourceMessageID))
+	}
+	if a.ArchiveUID != ref.ArchiveUID || a.MessageID != ref.MessageID || a.SourceType != ref.SourceType ||
+		!sameSource || a.OccurrenceKey != ref.OccurrenceKey || binding.VaultUID != p.VaultUID {
 		return SourceRecord{}, ErrUnavailable
 	}
 	if binding.ContentVersionID != p.ContentVersionID || !strings.EqualFold(binding.ContentSHA256, p.ContentSHA256) {

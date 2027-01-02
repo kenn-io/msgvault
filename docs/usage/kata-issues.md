@@ -6,8 +6,13 @@ description: Create Kata issues that quote exact text from messages, meeting tra
 
 Turn a commitment in an email, chat, meeting transcript, or attachment into a
 Kata issue. The issue quotes the exact passage you choose and records where it
-came from, so anyone reading it in Kata sees the original words. After that,
-Kata owns the issue, including its title, state, and history.
+came from, so anyone reading it in Kata sees the original words. New citations
+hash the account identifier and source message ID with a secret kept only in
+your archive, so your phone number, email address, and chat identifiers are not
+written to Kata. Callers that saved an earlier unredacted reference must run
+`msgvault kata evidence prepare` again before creating or linking an issue;
+historical Kata issues stay readable and findable. After that, Kata owns the
+issue, including its title, state, and history.
 
 ## Connect Kata
 

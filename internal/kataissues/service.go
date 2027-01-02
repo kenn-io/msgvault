@@ -4,6 +4,7 @@ package kataissues
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,6 +33,14 @@ const RequestMetadataKey = "msgvault.request"
 
 type Archive interface {
 	ArchiveUIDContext(ctx context.Context) (string, error)
+}
+
+// legacyArchive is implemented by archives that can locally map between
+// historical pre-redaction citations and archive-redacted references without
+// writing raw identifiers or unkeyed hashes to Kata.
+type legacyArchive interface {
+	RedactKataReference(ctx context.Context, ref kataevidence.Reference) (kataevidence.Reference, bool, error)
+	LegacyKataReference(ctx context.Context, ref kataevidence.Reference) (kataevidence.Reference, bool, error)
 }
 
 type Kata interface {
@@ -85,6 +94,7 @@ const MaxIssueEntries = 4 * MaxIssuePassages
 // derived from the key, so a retry finds it in Kata (open or closed) before
 // sending anything, even after Kata's own replay window has passed.
 func (s *Service) Create(ctx context.Context, key string, input CreateInput) (Result, error) {
+	rawInput := input
 	input, err := normalizeCreate(input)
 	if err != nil {
 		return Result{}, err
@@ -102,7 +112,7 @@ func (s *Service) Create(ctx context.Context, key string, input CreateInput) (Re
 		return Result{}, err
 	}
 	if found {
-		return s.replay(existing, hash)
+		return s.replay(ctx, existing, input, hash)
 	}
 	metadata := map[string]any{taskclient.ActionMetadataKey: marker, RequestMetadataKey: hash}
 	if input.PersonID != nil {
@@ -116,10 +126,13 @@ func (s *Service) Create(ctx context.Context, key string, input CreateInput) (Re
 	if err != nil {
 		return Result{}, err
 	}
+	if replayed, ok, err := s.findLegacyWebRetry(ctx, archive, key, rawInput, input, quotes, hash); err != nil || ok {
+		return replayed, err
+	}
 	metadata[EvidenceMetadataKey] = Envelope{Version: 1, Entries: entriesOf(quotes)}
 	issue, reused, err := s.Kata.CreateTaskReused(ctx, s.Project, marker, taskclient.KataCreate{Title: input.Title, Body: renderBody(input.Brief, firstOfEachPassage(quotes)), Metadata: metadata})
 	if errors.Is(err, taskclient.ErrConflict) {
-		return s.createConflict(ctx, marker, hash, taskclient.ErrorCode(err))
+		return s.createConflict(ctx, marker, input, hash, taskclient.ErrorCode(err))
 	}
 	if err != nil {
 		return Result{}, err
@@ -130,7 +143,7 @@ func (s *Service) Create(ctx context.Context, key string, input CreateInput) (Re
 // createConflict reads Kata's refusal of a create. A key Kata already holds
 // names the issue it filed, unless that issue was since deleted and no lookup
 // returns it; any other conflict is Kata rejecting the request itself.
-func (s *Service) createConflict(ctx context.Context, marker, hash, code string) (Result, error) {
+func (s *Service) createConflict(ctx context.Context, marker string, input CreateInput, hash, code string) (Result, error) {
 	switch code {
 	case "idempotency_deleted":
 		return Result{}, ErrIssueDeleted
@@ -140,7 +153,7 @@ func (s *Service) createConflict(ctx context.Context, marker, hash, code string)
 		case err != nil:
 			return Result{}, err
 		case found:
-			return s.replay(existing, hash)
+			return s.replay(ctx, existing, input, hash)
 		}
 		return Result{}, ErrIssueDeleted
 	}
@@ -149,11 +162,134 @@ func (s *Service) createConflict(ctx context.Context, marker, hash, code string)
 
 // replay returns the issue this key filed when it was filed for the same
 // request, and otherwise names it in a conflict.
-func (s *Service) replay(existing taskclient.KataTask, hash string) (Result, error) {
-	if recorded, _ := existing.Metadata[RequestMetadataKey].(string); recorded != hash {
-		return Result{Issue: existing}, ErrIdempotencyConflict
+func (s *Service) replay(ctx context.Context, existing taskclient.KataTask, input CreateInput, hash string) (Result, error) {
+	recorded, _ := existing.Metadata[RequestMetadataKey].(string)
+	if recorded == hash {
+		return Result{Issue: existing, Replayed: true}, nil
 	}
-	return Result{Issue: existing, Replayed: true}, nil
+	matched, err := s.matchesLegacyRequest(ctx, existing, input, recorded)
+	if err != nil {
+		return Result{}, err
+	}
+	if matched {
+		return Result{Issue: existing, Replayed: true}, nil
+	}
+	return Result{Issue: existing}, ErrIdempotencyConflict
+}
+
+func isLegacyReference(ref kataevidence.Reference) bool {
+	return !kataevidence.IsRedactedIdentity(ref.SourceIdentifier) || !kataevidence.IsRedactedIdentity(ref.SourceMessageID)
+}
+
+// matchesLegacyRequest checks whether an issue created before source redaction
+// was filed for the same request as input, matching each redacted reference
+// locally against the historical references already recorded on existing.
+func (s *Service) matchesLegacyRequest(ctx context.Context, existing taskclient.KataTask, input CreateInput, recorded string) (bool, error) {
+	if recorded == "" {
+		return false, nil
+	}
+	legacy, ok := s.Archive.(legacyArchive)
+	if !ok {
+		return false, nil
+	}
+	rawEnvelope, ok := existing.Metadata[EvidenceMetadataKey]
+	if !ok {
+		return false, nil
+	}
+	envelope, err := parseEnvelope(rawEnvelope)
+	if err != nil {
+		return false, err
+	}
+	byRedactedLocation := make(map[string]kataevidence.Reference, len(envelope.Entries))
+	for _, entry := range envelope.Entries {
+		if !isLegacyReference(entry.Reference) {
+			continue
+		}
+		redacted, hasSecret, err := legacy.RedactKataReference(ctx, entry.Reference)
+		if err != nil {
+			return false, err
+		}
+		if !hasSecret {
+			return false, nil
+		}
+		byRedactedLocation[kataevidence.PassageLocation(redacted)] = entry.Reference
+	}
+	if len(byRedactedLocation) == 0 {
+		return false, nil
+	}
+	legacyInput := input
+	legacyInput.Evidence = make([]kataevidence.Reference, len(input.Evidence))
+	for i, ref := range input.Evidence {
+		legacyRef, found := byRedactedLocation[kataevidence.PassageLocation(ref)]
+		if !found {
+			return false, nil
+		}
+		legacyInput.Evidence[i] = legacyRef
+	}
+	return requestHash(legacyInput) == recorded, nil
+}
+
+// findLegacyWebRetry matches an unsalted Web UI retry whose retryKey changed
+// because Prepare now returns redacted passage IDs, reusing the historical
+// issue instead of filing a duplicate.
+func (s *Service) findLegacyWebRetry(ctx context.Context, archive, key string, rawInput, input CreateInput, quotes []quotation, hash string) (Result, bool, error) {
+	if !strings.HasPrefix(key, "web-") {
+		return Result{}, false, nil
+	}
+	legacy, ok := s.Archive.(legacyArchive)
+	if !ok {
+		return Result{}, false, nil
+	}
+	currentPassages := make([]string, len(quotes))
+	for i, q := range quotes {
+		currentPassages[i] = q.Passage
+	}
+	if key != webRetryKey(rawInput.Title, rawInput.Brief, rawInput.List, currentPassages) {
+		return Result{}, false, nil
+	}
+	legacyPassages := make([]string, len(quotes))
+	for i, q := range quotes {
+		legacyRef, matched, err := legacy.LegacyKataReference(ctx, q.Reference)
+		if err != nil {
+			return Result{}, false, err
+		}
+		if !matched {
+			return Result{}, false, nil
+		}
+		legacyPassages[i] = kataevidence.PassageID(legacyRef, q.Snapshot)
+	}
+	legacyKey := webRetryKey(rawInput.Title, rawInput.Brief, rawInput.List, legacyPassages)
+	if legacyKey == "" || legacyKey == key {
+		return Result{}, false, nil
+	}
+	legacyMarker := kataevidence.Digest("msgvault.kata.create-marker.v1", archive, legacyKey)
+	existing, found, err := s.Kata.FindActionTask(ctx, s.Project, legacyMarker)
+	if err != nil || !found {
+		return Result{}, false, err
+	}
+	replayed, err := s.replay(ctx, existing, input, hash)
+	if err != nil {
+		return Result{}, false, err
+	}
+	return replayed, true, nil
+}
+
+func webRetryKey(title, brief, list string, passages []string) string {
+	sorted := slices.Clone(passages)
+	slices.Sort(sorted)
+	data, err := json.Marshal([]any{title, brief, list, sorted, ""})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("web-%016x%016x", fnv1a64(data, 0xcbf29ce484222325), fnv1a64(data, 0x84222325cbf29ce4))
+}
+
+func fnv1a64(data []byte, seed uint64) uint64 {
+	hash := seed
+	for _, b := range data {
+		hash = (hash ^ uint64(b)) * 0x100000001b3
+	}
+	return hash
 }
 
 // Link adds evidence to an existing issue. A guarded metadata write records
@@ -205,7 +341,9 @@ func (s *Service) Link(ctx context.Context, issueRef string, evidence []kataevid
 		}
 		// A reference to a passage already quoted, such as one prepared again
 		// after a re-sync, is recorded without a comment so a retry of the
-		// same request recognizes it without reading the source.
+		// same request recognizes it without reading the source. A historical
+		// pre-redaction entry quoting the exact same passage is left untouched
+		// with no new entry or comment.
 		var entries []Entry
 		added := 0
 		for _, ref := range refs {
@@ -214,6 +352,14 @@ func (s *Service) Link(ctx context.Context, issueRef string, evidence []kataevid
 				continue
 			}
 			quote := resolved[id]
+			alreadyQuoted, err := s.matchesLegacyPassage(ctx, envelope.Entries, quote)
+			if err != nil {
+				return taskclient.KataTask{}, err
+			}
+			if alreadyQuoted {
+				passageOf[id], recorded[quote.Passage] = quote.Passage, true
+				continue
+			}
 			entry := quote.Entry
 			if !recorded[quote.Passage] {
 				entry.Pending = &Pending{Quote: quote.Snapshot, Label: quote.Label}
@@ -244,6 +390,32 @@ func (s *Service) Link(ctx context.Context, issueRef string, evidence []kataevid
 		return s.postPending(ctx, project, current)
 	}
 	return taskclient.KataTask{}, ErrIssueChanged
+}
+
+// matchesLegacyPassage reports whether envelope already records a pre-redaction
+// citation for the exact same passage and quoted text as quote.
+func (s *Service) matchesLegacyPassage(ctx context.Context, entries []Entry, quote quotation) (bool, error) {
+	legacy, ok := s.Archive.(legacyArchive)
+	if !ok {
+		return false, nil
+	}
+	wantLocation := kataevidence.PassageLocation(quote.Reference)
+	for _, entry := range entries {
+		if !isLegacyReference(entry.Reference) {
+			continue
+		}
+		redacted, hasSecret, err := legacy.RedactKataReference(ctx, entry.Reference)
+		if err != nil {
+			return false, err
+		}
+		if !hasSecret {
+			return false, nil
+		}
+		if kataevidence.PassageLocation(redacted) == wantLocation && kataevidence.PassageID(entry.Reference, quote.Snapshot) == entry.Passage {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Citing scans recent issues and returns matches oldest first, with a flag when the list may be incomplete.
@@ -471,6 +643,9 @@ func canonicalReferences(refs []kataevidence.Reference) ([]kataevidence.Referenc
 		canonical, err := kataevidence.Canonicalize(ref)
 		if err != nil {
 			return nil, err
+		}
+		if !kataevidence.IsRedactedIdentity(canonical.SourceIdentifier) || !kataevidence.IsRedactedIdentity(canonical.SourceMessageID) {
+			return nil, kataevidence.ErrInvalidReference
 		}
 		if id := kataevidence.ID(canonical); !seen[id] {
 			seen[id] = true

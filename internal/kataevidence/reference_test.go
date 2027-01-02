@@ -33,3 +33,40 @@ func TestDigestSeparatesFields(t *testing.T) {
 	assert.NotEqual(kataevidence.Digest("domain", "a"), kataevidence.Digest("domain", "a", ""))
 	assert.NotEqual(kataevidence.Digest("one", "a"), kataevidence.Digest("two", "a"))
 }
+
+func TestRedactSourceIdentitiesUsesKeyedHMAC(t *testing.T) {
+	assert := assert.New(t)
+	secretA := []byte("0123456789abcdef0123456789abcdef")
+	secretB := []byte("fedcba9876543210fedcba9876543210")
+
+	redactedPhoneA := kataevidence.RedactSourceIdentifier(secretA, "+447700900123")
+	redactedPhoneB := kataevidence.RedactSourceIdentifier(secretB, "+447700900123")
+	assert.True(kataevidence.IsRedactedIdentity(redactedPhoneA))
+	assert.True(kataevidence.IsRedactedIdentity(redactedPhoneB))
+	assert.NotContains(redactedPhoneA, "447700900123")
+	assert.NotEqual(redactedPhoneA, redactedPhoneB, "different archive secrets must produce unrelated hashes for the same phone number")
+	assert.Equal(redactedPhoneA, kataevidence.RedactSourceIdentifier(secretA, "+447700900123"))
+
+	assert.NotEqual(
+		kataevidence.RedactSourceIdentifier(secretA, "same-value"),
+		kataevidence.RedactSourceMessageID(secretA, "same-value"),
+		"identifier and message ID redaction must use distinct domains",
+	)
+
+	for _, bad := range []string{
+		"",
+		"+447700900123",
+		"inbox@example.com",
+		"hmac-sha256:",
+		"hmac-sha256:" + strings.Repeat("a", 63),
+		"hmac-sha256:" + strings.Repeat("A", 64),
+		"sha256:" + strings.Repeat("a", 64),
+	} {
+		assert.False(kataevidence.IsRedactedIdentity(bad), "should reject %q", bad)
+	}
+
+	assert.NotEqual(
+		kataevidence.LegacySourceDigest("ab", "c"),
+		kataevidence.LegacySourceDigest("a", "bc"),
+	)
+}
