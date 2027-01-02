@@ -337,6 +337,31 @@ func TestCreateRetryUnderTheSameKey(t *testing.T) {
 		still, err := f.service.Create(t.Context(), "key-moved", input)
 		require.NoError(err)
 		require.Equal(again.Issue.Revision, still.Issue.Revision)
+
+		// Even when the moved issue has unsupported evidence metadata, Link
+		// checks project membership before parsing evidence and returns
+		// ErrOutsideProject for every ref form while Context still reports
+		// ErrUnsupportedEvidence across projects.
+		_, err = f.service.Kata.MutateMetadataKey(
+			t.Context(),
+			"other",
+			again.Issue.UID,
+			kataissues.EvidenceMetadataKey,
+			again.Issue.Metadata[kataissues.EvidenceMetadataKey],
+			kataissues.Envelope{Version: 2},
+		)
+		require.NoError(err)
+		for _, ref := range []string{
+			again.Issue.QualifiedRef,
+			created.Issue.QualifiedRef,
+			created.Issue.Ref,
+			created.Issue.UID,
+		} {
+			_, err = f.service.Link(t.Context(), ref, []kataevidence.Reference{f.evidence(t, f.evidence(t, 0).NextRune).Reference})
+			require.ErrorIs(err, kataissues.ErrOutsideProject, ref)
+			_, err = f.service.Context(t.Context(), ref, 0)
+			require.ErrorIs(err, kataissues.ErrUnsupportedEvidence, ref)
+		}
 	})
 	t.Run("issue deleted in Kata", func(t *testing.T) {
 		require := require.New(t)
