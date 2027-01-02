@@ -54,7 +54,7 @@ type tapbackResult struct{ email, value string }
 func (f *evidenceFixture) assertTapbacks(t *testing.T, want ...tapbackResult) {
 	t.Helper()
 	rows, err := f.st.DB().QueryContext(t.Context(), `
-		SELECT p.email_address, r.reaction_value FROM reactions r
+		SELECT COALESCE(p.email_address, p.phone_number, ''), r.reaction_value FROM reactions r
 		JOIN participants p ON p.id = r.participant_id WHERE r.removed_at IS NULL`)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
@@ -301,4 +301,35 @@ func TestImportTapbacksMergedDefaultOwner(t *testing.T) {
 	c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
 	f.importChat(t, c)
 	f.assertTapbacks(t)
+}
+
+func TestImportTapbacksPreservesHandleCountry(t *testing.T) {
+	t.Run("national add cleared by international removal", func(t *testing.T) {
+		f := newTapbackFixture(t)
+		_, err := f.chat.ExecContext(t.Context(), `
+			ALTER TABLE handle ADD COLUMN country TEXT;
+			INSERT INTO handle (ROWID, id, country) VALUES
+				(2, '07700900123', 'gb'),
+				(3, '+447700900123', 'gb');
+			INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES
+				('add-national',700000001,2,'target',2000),
+				('remove-e164',700000002,3,'target',3000);
+		`)
+		require.NoError(t, err)
+		f.importChat(t, f.client(t))
+		f.assertTapbacks(t)
+	})
+
+	t.Run("national reaction resolves to E.164 participant", func(t *testing.T) {
+		f := newTapbackFixture(t)
+		_, err := f.chat.ExecContext(t.Context(), `
+			ALTER TABLE handle ADD COLUMN country TEXT;
+			INSERT INTO handle (ROWID, id, country) VALUES (2, '07700900123', 'gb');
+			INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES
+				('add-national',700000001,2,'target',2000);
+		`)
+		require.NoError(t, err)
+		f.importChat(t, f.client(t))
+		f.assertTapbacks(t, tapbackResult{"+447700900123", "love"})
+	})
 }

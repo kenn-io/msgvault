@@ -80,6 +80,115 @@ func callingCodeKeepsLeadingZero(callingCode string) bool {
 	}
 }
 
+// callingCodeHasNoLeadingZeroTrunk reports whether callingCode uses a closed
+// numbering plan (or non-zero trunk prefix like '8') where a leading '0' is
+// not a valid domestic trunk prefix.
+func callingCodeHasNoLeadingZeroTrunk(callingCode string) bool {
+	switch callingCode {
+	case "1", "7", "34", "45", "47", "48",
+		"351", "352", "354", "356", "357", "371", "372", "420",
+		"65", "852", "853":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveNationalLeadingZero converts a digit-only national number starting
+// with a single '0' into its E.164 subscriber digits for callingCode.
+func resolveNationalLeadingZero(callingCode, justDigits string) (string, bool) {
+	if callingCode == "" || callingCodeHasNoLeadingZeroTrunk(callingCode) {
+		return "", false
+	}
+	if callingCodeKeepsLeadingZero(callingCode) {
+		return justDigits, len(justDigits) >= 7
+	}
+	if callingCode == "36" {
+		// Hungary uses domestic trunk prefix "06", not "0".
+		if !strings.HasPrefix(justDigits, "06") {
+			return "", false
+		}
+		subscriber := justDigits[2:]
+		return subscriber, len(subscriber) >= 7
+	}
+	if len(justDigits) < 7 {
+		return "", false
+	}
+	return justDigits[1:], true
+}
+
+type nsnLength struct{ min, max int }
+
+// callingCodeNSNLengths holds ITU-T National Significant Number (subscriber
+// without trunk prefix or country code) digit length bounds for bare non-zero
+// numbers. Used to tell whether bare digits starting with callingCode already
+// carry the country code or are a national number whose area code matches it.
+var callingCodeNSNLengths = map[string]nsnLength{
+	"1":   {10, 10}, // NANP
+	"7":   {10, 10}, // Russia, Kazakhstan
+	"20":  {8, 10},  // Egypt
+	"27":  {9, 9},   // South Africa
+	"30":  {10, 10}, // Greece
+	"31":  {9, 9},   // Netherlands
+	"32":  {8, 9},   // Belgium
+	"33":  {9, 9},   // France
+	"34":  {9, 9},   // Spain
+	"36":  {8, 9},   // Hungary
+	"39":  {9, 10},  // Italy (bare non-zero mobile NSNs; landlines start with 0)
+	"40":  {9, 9},   // Romania
+	"41":  {9, 9},   // Switzerland
+	"44":  {9, 10},  // United Kingdom
+	"45":  {8, 8},   // Denmark
+	"46":  {7, 9},   // Sweden
+	"47":  {8, 8},   // Norway
+	"48":  {9, 9},   // Poland
+	"49":  {7, 11},  // Germany
+	"51":  {8, 9},   // Peru
+	"52":  {10, 10}, // Mexico
+	"54":  {10, 11}, // Argentina
+	"55":  {10, 11}, // Brazil
+	"56":  {9, 9},   // Chile
+	"57":  {10, 10}, // Colombia
+	"58":  {10, 10}, // Venezuela
+	"60":  {8, 10},  // Malaysia
+	"61":  {9, 9},   // Australia
+	"62":  {9, 12},  // Indonesia
+	"63":  {9, 10},  // Philippines
+	"64":  {8, 10},  // New Zealand
+	"65":  {8, 8},   // Singapore
+	"66":  {8, 9},   // Thailand
+	"81":  {9, 10},  // Japan
+	"82":  {9, 10},  // South Korea
+	"84":  {9, 10},  // Vietnam
+	"86":  {10, 11}, // China
+	"90":  {10, 10}, // Turkey
+	"91":  {10, 10}, // India
+	"92":  {10, 10}, // Pakistan
+	"94":  {9, 9},   // Sri Lanka
+	"98":  {10, 10}, // Iran
+	"351": {9, 9},   // Portugal
+	"353": {7, 9},   // Ireland
+	"358": {6, 10},  // Finland
+	"380": {9, 9},   // Ukraine
+	"420": {9, 9},   // Czechia
+	"421": {9, 9},   // Slovakia
+	"852": {8, 8},   // Hong Kong
+	"886": {8, 9},   // Taiwan
+	"971": {8, 9},   // UAE
+	"972": {8, 9},   // Israel
+}
+
+func bareHasCallingCode(callingCode, justDigits string) bool {
+	if !strings.HasPrefix(justDigits, callingCode) {
+		return false
+	}
+	remainder := len(justDigits) - len(callingCode)
+	if bounds, ok := callingCodeNSNLengths[callingCode]; ok {
+		return remainder >= bounds.min && remainder <= bounds.max && len(justDigits) > bounds.max
+	}
+	return remainder >= 7 && len(justDigits) > 10
+}
+
 // CallingCodeForCountry returns the ITU-T E.164 calling code for an ISO 3166-1
 // alpha-2 country code (case-insensitive), or "" when unknown.
 func CallingCodeForCountry(isoCountry string) string {

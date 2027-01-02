@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -267,6 +268,11 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	var ownerPID int64
 	if c.ownerHandle != "" {
 		phone, email, _ := resolveHandle(c.ownerHandle)
+		if phone == "" && email == "" {
+			if _, err := textimport.NormalizePhone(c.ownerHandle); errors.Is(err, textimport.ErrMissingCountryCode) {
+				return nil, fmt.Errorf("resolve owner handle %q: %w", c.ownerHandle, err)
+			}
+		}
 		pid, err := c.resolveParticipant(
 			ctx,
 			s, phone, email,
@@ -389,7 +395,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				// Keep only the event fields while later pages import its target.
 				tapbacks[target] = append(tapbacks[target], messageRow{
 					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID, ChatGUID: msg.ChatGUID,
-					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
+					HandleID: msg.HandleID, HandleCountry: msg.HandleCountry, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
 				})
 				continue
 			}
@@ -1165,6 +1171,9 @@ func (c *Client) ensureConversation(
 		if handle == nil || *handle == "" {
 			handle = msg.ChatIdentifier
 			country = ""
+			if handle != nil && *handle != "" && msg.ChatROWID != nil {
+				country = c.chatHandleCountry(ctx, *msg.ChatROWID, *handle)
+			}
 		}
 		if handle != nil {
 			phone, email, name := resolveHandleWithCountry(*handle, country)
@@ -1284,6 +1293,27 @@ func (c *Client) buildGroupTitle(
 			fmt.Sprintf(" +%d more", totalCount-len(names))
 	}
 	return strings.Join(names, ", ")
+}
+
+// chatHandleCountry returns the country recorded on the chat handle matching
+// handleID, or "" when unavailable.
+func (c *Client) chatHandleCountry(ctx context.Context, chatROWID int64, handleID string) string {
+	if !c.handleColumns["country"] {
+		return ""
+	}
+	var country string
+	err := c.db.QueryRowContext(ctx, `
+		SELECT COALESCE(h.country, '')
+		FROM chat_handle_join chj
+		JOIN handle h ON h.ROWID = chj.handle_id
+		WHERE chj.chat_id = ? AND h.id = ?
+		ORDER BY h.ROWID
+		LIMIT 1
+	`, chatROWID, handleID).Scan(&country)
+	if err != nil {
+		return ""
+	}
+	return country
 }
 
 // linkChatParticipants resolves all handles in a chat and links them

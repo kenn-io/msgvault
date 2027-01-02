@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/store/activityrecord"
 	"go.kenn.io/msgvault/internal/store/activityrepo"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 func TestNewClientResolvesSymlinkBeforeParentDirectory(t *testing.T) {
@@ -2085,15 +2086,125 @@ func TestImportUsesHandleCountryForNationalPhoneNumbers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 3, summary.MessagesAdded)
 
-	rows, err := st.DB().QueryContext(t.Context(), `SELECT phone_number FROM participants WHERE COALESCE(phone_number, '') != ''`)
+	// Verify all non-owner participants (including any without phone_number)
+	// collapsed to the single +447700900123 participant.
+	rows, err := st.DB().QueryContext(t.Context(), `
+		SELECT id, COALESCE(phone_number, '')
+		FROM participants
+		WHERE COALESCE(email_address, '') != ?
+		ORDER BY id
+	`, defaultOwnerEmail)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
+	var senderID int64
 	var phones []string
 	for rows.Next() {
+		var id int64
 		var p string
-		require.NoError(t, rows.Scan(&p))
+		require.NoError(t, rows.Scan(&id, &p))
+		senderID = id
 		phones = append(phones, p)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, []string{"+447700900123"}, phones)
+	require.Equal(t, []string{"+447700900123"}, phones)
+
+	// Every imported message must share that single sender participant.
+	msgRows, err := st.DB().QueryContext(t.Context(), `SELECT COALESCE(sender_id, 0) FROM messages ORDER BY id`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, msgRows.Close()) }()
+	var msgSenders []int64
+	for msgRows.Next() {
+		var sid int64
+		require.NoError(t, msgRows.Scan(&sid))
+		msgSenders = append(msgSenders, sid)
+	}
+	require.NoError(t, msgRows.Err())
+	assert.Equal(t, []int64{senderID, senderID, senderID}, msgSenders)
+
+	// Both chats must have identical rosters pointing to that single participant.
+	rosterRows, err := st.DB().QueryContext(t.Context(), `
+		SELECT c.source_conversation_id, cp.participant_id
+		FROM conversations c
+		JOIN conversation_participants cp ON cp.conversation_id = c.id
+		ORDER BY c.source_conversation_id, cp.participant_id
+	`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rosterRows.Close()) }()
+	rosters := map[string][]int64{}
+	for rosterRows.Next() {
+		var guid string
+		var pid int64
+		require.NoError(t, rosterRows.Scan(&guid, &pid))
+		rosters[guid] = append(rosters[guid], pid)
+	}
+	require.NoError(t, rosterRows.Err())
+	assert.Equal(t, map[string][]int64{
+		"SMS;-;+447700900123": {senderID},
+		"SMS;-;07700900123":   {senderID},
+	}, rosters)
+}
+
+func TestImportRejectsLeadingZeroOwnerHandle(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), "UPDATE message SET is_from_me=1")
+	require.NoError(t, err)
+
+	_, err = f.client(t, WithOwnerHandle("07700900123")).Import(t.Context(), f.st, f.srcID)
+	require.ErrorIs(t, err, textimport.ErrMissingCountryCode)
+}
+
+func TestImportOutgoingFirstDirectChatTitleUsesHandleCountry(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `
+		DELETE FROM chat_message_join;
+		DELETE FROM chat_handle_join;
+		DELETE FROM message;
+		DELETE FROM chat;
+		DELETE FROM handle;
+		ALTER TABLE handle ADD COLUMN country TEXT;
+		INSERT INTO handle (ROWID, id, country) VALUES
+			(1, '7700900123', 'gb'),
+			(2, '07700900123', 'gb'),
+			(3, '5551234567', '');
+		INSERT INTO chat (ROWID, guid, chat_identifier) VALUES
+			(1, 'SMS;-;7700900123', '7700900123'),
+			(2, 'SMS;-;07700900123', '07700900123'),
+			(3, 'SMS;-;5551234567', '5551234567');
+		INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 1), (2, 2), (3, 3);
+		INSERT INTO message (ROWID, guid, text, handle_id, date, is_from_me, service) VALUES
+			(1, 'out-bare', 'hello bare', 0, 700000000, 1, 'SMS'),
+			(2, 'out-zero', 'hello zero', 0, 700000001, 1, 'SMS'),
+			(3, 'out-fallback', 'hello fallback', 0, 700000002, 1, 'SMS');
+		INSERT INTO chat_message_join (chat_id, message_id) VALUES (1, 1), (2, 2), (3, 3);
+	`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "outgoing-first-fixture")
+	require.NoError(t, err)
+
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT source_conversation_id, title FROM conversations ORDER BY source_conversation_id`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	titles := map[string]string{}
+	for rows.Next() {
+		var guid, title string
+		require.NoError(t, rows.Scan(&guid, &title))
+		titles[guid] = title
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[string]string{
+		"SMS;-;7700900123":  "+447700900123",
+		"SMS;-;07700900123": "+447700900123",
+		"SMS;-;5551234567":  "+15551234567",
+	}, titles)
 }

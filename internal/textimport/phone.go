@@ -10,6 +10,10 @@ import (
 
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
 
+// ErrMissingCountryCode indicates a national phone number starting with '0'
+// could not be resolved to E.164 without a valid country calling code.
+var ErrMissingCountryCode = errors.New("phone number starts with 0 and needs a country code")
+
 // IsE164 reports whether phone is already written in E.164 format.
 func IsE164(phone string) bool {
 	return e164.MatchString(phone)
@@ -93,18 +97,18 @@ func normalizePhone(raw, callingCode string, applyCountryToBare bool) (string, e
 		digits = "+" + justDigits[2:]
 	case strings.HasPrefix(justDigits, "0"):
 		// Leading single 0 is a national trunk prefix (e.g. UK 020..., DE 030...,
-		// AU 04...), never a valid E.164 country code.
-		if callingCode == "" || callingCode == "1" {
-			return "", fmt.Errorf("phone number %q starts with 0 and needs a country code (for example +44...)", raw)
+		// AU 04..., HU 06...), never a valid E.164 country code.
+		if callingCode == "" {
+			return "", fmt.Errorf("%w: %q (for example +44...)", ErrMissingCountryCode, raw)
 		}
-		if len(justDigits) < 7 {
-			return "", fmt.Errorf("too short for phone number: %q", raw)
+		subscriber, ok := resolveNationalLeadingZero(callingCode, justDigits)
+		if !ok {
+			if len(justDigits) < 7 {
+				return "", fmt.Errorf("too short for phone number: %q", raw)
+			}
+			return "", fmt.Errorf("%w for calling code +%s: %q", ErrMissingCountryCode, callingCode, raw)
 		}
-		if callingCodeKeepsLeadingZero(callingCode) {
-			digits = "+" + callingCode + justDigits
-		} else {
-			digits = "+" + callingCode + justDigits[1:]
-		}
+		digits = "+" + callingCode + subscriber
 	case applyCountryToBare && callingCode != "":
 		if len(justDigits) < 7 {
 			return "", fmt.Errorf("too short for phone number: %q", raw)
@@ -112,7 +116,7 @@ func normalizePhone(raw, callingCode string, applyCountryToBare bool) (string, e
 		switch {
 		case callingCode == "1" && len(justDigits) == 10:
 			digits = "+1" + justDigits
-		case strings.HasPrefix(justDigits, callingCode) && len(justDigits) >= len(callingCode)+7:
+		case bareHasCallingCode(callingCode, justDigits):
 			digits = "+" + justDigits
 		case len(justDigits)+len(callingCode) <= 15:
 			digits = "+" + callingCode + justDigits
