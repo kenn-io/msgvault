@@ -4536,3 +4536,106 @@ it('offers cache recovery after accepting a duplicate', async () => {
     await screen.findByText('Changes saved, but related views may be out of date.');
   } finally { rendered.unmount(); state.destroy(); }
 });
+
+it('opens an email and an unlinked calendar event clicked from Timeline in Messages', async () => {
+  const email = {
+    id: 14, source_id: 1, source_message_id: 'a1@example.test', conversation_id: 3,
+    subject: 'Lunch plan', message_type: 'email', from: 'ada@example.test',
+    to: ['owner@example.test'], sent_at: '2026-12-31T18:00:00Z', snippet: 'Shall we have lunch on Friday?',
+    labels: [], has_attachments: false, size_bytes: 64, body: 'Shall we have lunch on Friday?', attachments: [],
+  };
+  const meeting = {
+    id: 19, source_id: 2, source_message_id: 'evt-19@example.test', conversation_id: 4,
+    subject: 'Project check-in', message_type: 'calendar_event', from: 'ada@example.test',
+    to: ['owner@example.test'], sent_at: '2026-12-31T16:00:00Z', snippet: 'Weekly check-in agenda',
+    labels: [], has_attachments: false, size_bytes: 48, body: 'Weekly check-in agenda', attachments: [],
+  };
+  const timelinePayload = {
+    mode: 'day',
+    timezone: 'UTC',
+    timezone_is_default: false,
+    window: { from: '2026-12-31', to: '2026-12-31' },
+    now: '2026-12-31T20:00:00Z',
+    days: [{
+      date: '2026-12-31',
+      meetings: [{
+        kind: 'meeting',
+        ref: 'evt:19',
+        time: '2026-12-31T16:00:00Z',
+        meeting: {
+          untrusted_text: { text: 'Project check-in' },
+          start: '2026-12-31T16:00:00Z',
+          end: '2026-12-31T16:30:00Z',
+          all_day: false,
+          attendees: [{ name: 'Ada Example', address: 'ada@example.test' }],
+        },
+        open: [{ tool: 'get_meeting_record', args: { ref: 'evt:19' } }],
+      }],
+      bursts: [{
+        kind: 'message',
+        ref: 'msg:14',
+        time: '2026-12-31T18:00:00Z',
+        message: {
+          channel: 'email',
+          direction: 'inbound',
+          people: [{ name: 'Ada Example', address: 'ada@example.test' }],
+          untrusted_text: { text: 'Lunch plan' },
+        },
+        open: [{ tool: 'get_message', args: { id: 14 } }],
+      }],
+      notes: [],
+    }],
+  };
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/timeline') return Response.json(timelinePayload);
+    if (path === '/api/v1/messages/14') return Response.json(email);
+    if (path === '/api/v1/messages/19') return Response.json(meeting);
+    if (path === '/api/v1/conversations/3') {
+      return Response.json({ id: 3, anchor_id: 14, messages: [email], has_before: false, has_after: false, total: 1 });
+    }
+    if (path === '/api/v1/conversations/4') {
+      return Response.json({ id: 4, anchor_id: 19, messages: [meeting], has_before: false, has_after: false, total: 1 });
+    }
+    if (path === '/api/v1/explore') {
+      return Response.json(exploreResponse({
+        rows: [
+          {
+            key: 'source:1:message:a1@example.test', kind: 'message', message_type: 'email', conversation_type: 'email_thread',
+            title: 'Lunch plan', preview: 'Shall we have lunch on Friday?', occurred_at: '2026-12-31T18:00:00Z',
+            source_id: 1, source_identifier: 'owner@example.test', source_type: 'mbox',
+            participant_labels: ['Ada Example'], participant_ids: [1],
+            attachment_count: 0, attachment_size: 0, has_attachments: false, deleted_from_source: false, message_count: 1, match: {},
+          },
+          {
+            key: 'source:2:message:evt-19@example.test', kind: 'message', message_type: 'calendar_event', conversation_type: 'calendar',
+            title: 'Project check-in', preview: 'Weekly check-in agenda', occurred_at: '2026-12-31T16:00:00Z',
+            source_id: 2, source_identifier: 'demo-calendar', source_type: 'ics',
+            participant_labels: ['Ada Example'], participant_ids: [1],
+            attachment_count: 0, attachment_size: 0, has_attachments: false, deleted_from_source: false, message_count: 1, match: {},
+          },
+        ],
+        total_count: 2,
+      }));
+    }
+    return meetingFixtureResponse(path) ?? Response.json(exploreResponse());
+  });
+  const state = new ExploreState(null);
+  state.commitNavigation({ workspace: 'timeline', timelineDate: '2026-12-31' });
+  const rendered = render(AppShell, { client, state });
+  try {
+    await fireEvent.click(await screen.findByRole('link', { name: 'Lunch plan' }));
+    const emailReader = await screen.findByRole('complementary', { name: 'Reading pane: Lunch plan' });
+    expect((await within(emailReader).findByRole('article', { name: /^Message 14( from |$)/ })).textContent).toContain('Shall we have lunch on Friday?');
+    expect(state.current.workspace).toBe('everything');
+    expect(state.current.selectedRow).toBe('recording:14');
+
+    state.commitNavigation({ workspace: 'timeline', timelineDate: '2026-12-31' });
+    await fireEvent.click(await screen.findByRole('link', { name: 'Project check-in' }));
+    const meetingReader = await screen.findByRole('complementary', { name: 'Reading pane: Project check-in' });
+    expect((await within(meetingReader).findByRole('article', { name: /^Message 19( from |$)/ })).textContent).toContain('Weekly check-in agenda');
+    expect(state.current.workspace).toBe('everything');
+    expect(state.current.selectedRow).toBe('recording:19');
+  } finally { rendered.unmount(); state.destroy(); }
+});
