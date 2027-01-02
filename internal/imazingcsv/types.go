@@ -16,6 +16,8 @@ type Layout struct {
 	CSVDir         string
 	AttachmentsDir string
 	CSVFiles       []string
+	OtherCSVs      []string // Names of CSV files in CSVDir without iMazing's columns, sorted.
+	CSVDirFiles    []string // Names in CSVDir that may be attachments, sorted.
 }
 
 // Row is one normalized physical CSV record. Raw preserves every named value.

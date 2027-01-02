@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -64,11 +65,31 @@ func Discover(path string) (Layout, error) {
 	if len(files) == 0 {
 		return Layout{}, fmt.Errorf("no CSV files found in %s", csvDir)
 	}
+	// A CSV without iMazing's columns is an attachment or a damaged chat.
+	// ParseFiles tells them apart.
+	var messageFiles, otherCSVs, adjacent []string
+	for _, file := range files {
+		if _, err := detectDelimiter(file); err != nil {
+			otherCSVs = append(otherCSVs, filepath.Base(file))
+		} else {
+			messageFiles = append(messageFiles, file)
+		}
+	}
+	sort.Strings(otherCSVs)
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && (!strings.EqualFold(filepath.Ext(entry.Name()), ".csv") ||
+			slices.Contains(otherCSVs, entry.Name())) {
+			adjacent = append(adjacent, entry.Name())
+		}
+	}
+	sort.Strings(adjacent)
 	return Layout{
 		Root:           root,
 		CSVDir:         csvDir,
 		AttachmentsDir: filepath.Join(root, "attachments"),
-		CSVFiles:       files,
+		CSVFiles:       messageFiles,
+		OtherCSVs:      otherCSVs,
+		CSVDirFiles:    adjacent,
 	}, nil
 }
 
@@ -89,7 +110,73 @@ func ParseFiles(ctx context.Context, layout Layout, timezone string) ([]Row, err
 		}
 		rows = append(rows, parsed...)
 	}
+	if err := checkAttachedChats(layout, rows); err != nil {
+		return nil, err
+	}
+	if len(layout.OtherCSVs) == 0 {
+		return rows, nil
+	}
+	// A CSV that no message has as an attachment is a damaged chat.
+	attached := make(map[string]bool)
+	oneChat := !slices.ContainsFunc(rows, func(row Row) bool { return row.ChatSession != rows[0].ChatSession })
+	for _, row := range rows {
+		if row.Attachment == "" {
+			continue
+		}
+		attached[row.Attachment] = true
+		for _, name := range datedFiles(layout.OtherCSVs, row, oneChat) {
+			attached[name] = true
+		}
+	}
+	for _, name := range layout.OtherCSVs {
+		if attached[name] {
+			continue
+		}
+		if _, err := detectDelimiter(filepath.Join(layout.CSVDir, name)); err != nil {
+			return nil, err
+		}
+	}
 	return rows, nil
+}
+
+// checkAttachedChats refuses a chat CSV that a message in another file has as
+// its attachment. Importing it would archive a chat export that someone sent as
+// if it were the owner's own chat.
+func checkAttachedChats(layout Layout, rows []Row) error {
+	names := make([]string, 0, len(layout.CSVFiles))
+	for _, file := range layout.CSVFiles {
+		names = append(names, filepath.Base(file))
+	}
+	slices.Sort(names)
+	var index *attachmentIndex
+	for _, row := range rows {
+		if row.Attachment == "" {
+			continue
+		}
+		// This only stops the import, so a dated name counts with any chat label.
+		matches := datedFilesWithLabel(names, row, func(string) bool { return true })
+		if _, exact := slices.BinarySearch(names, row.Attachment); exact {
+			matches = append(matches, row.Attachment)
+		}
+		for _, name := range matches {
+			if name == row.File {
+				continue
+			}
+			if index == nil {
+				var err error
+				if index, err = newAttachmentIndex(layout.AttachmentsDir); err != nil {
+					return err
+				}
+			}
+			// With the attachment stored there, the CSV is a chat of its own.
+			if _, found, err := index.resolve(row.Attachment); err == nil && found {
+				continue
+			}
+			return fmt.Errorf("%s is a chat export, but %s record %d has it as an attachment: move it to %s to import it as an attachment",
+				name, row.File, row.Record, filepath.Join(layout.AttachmentsDir, row.Attachment))
+		}
+	}
+	return nil
 }
 
 func parseFile(ctx context.Context, path string, loc *time.Location) ([]Row, error) {

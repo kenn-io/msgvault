@@ -224,6 +224,7 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 	fileID := singleAttachmentID(t, f, messageID)
 
 	write.Filename = "after.jpg"
+	write.MIMEType = "image/heic"
 	write.StoragePath = ""
 	write.ContentHash = ""
 	write.Size = 0
@@ -232,21 +233,57 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 	require.NoError(f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
 
 	var id, size int64
-	var filename, storagePath, contentHash, state, skipReason string
+	var filename, mimeType, storagePath, contentHash, state, skipReason string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
-		SELECT id, filename, storage_path, content_hash, size,
+		SELECT id, filename, mime_type, storage_path, content_hash, size,
 		       COALESCE(attachment_state, ''), COALESCE(attachment_skip_reason, '')
 		FROM attachments WHERE message_id = ? AND source_part_key = ?`),
 		messageID, write.SourcePartKey).Scan(
-		&id, &filename, &storagePath, &contentHash, &size, &state, &skipReason,
+		&id, &filename, &mimeType, &storagePath, &contentHash, &size, &state, &skipReason,
 	))
 	assert.Equal(fileID, id)
-	assert.Equal("after.jpg", filename)
+	assert.Equal("before.jpg", filename)
+	assert.Equal("image/jpeg", mimeType)
 	assert.Equal(hash[:2]+"/"+hash, storagePath)
 	assert.Equal(hash, contentHash)
 	assert.Equal(int64(91), size)
 	assert.Equal(string(attachmentpolicy.StateStored), state)
 	assert.Empty(skipReason)
+}
+
+func TestUpsertAttachmentRecordPreservingStoredIgnoresEmptyTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name                                             string
+		storedMIME, storedMedia, resyncMIME, resyncMedia string
+	}{
+		{"resync has no type", "image/jpeg", "image", "", ""},
+		{"stored file has no type", "", "", "image/jpeg", "image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			messageID := f.CreateMessage("preserve-attachment-type")
+			hash := strings.Repeat("fa", 32)
+			write := store.AttachmentWrite{
+				Filename: "photo.jpg", MIMEType: tc.storedMIME, MediaType: tc.storedMedia,
+				StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: 91,
+				Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+				SourcePartKey: "imazing:photo", State: attachmentpolicy.StateStored,
+			}
+			require.NoError(t, f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
+
+			write.MIMEType, write.MediaType = tc.resyncMIME, tc.resyncMedia
+			write.StoragePath, write.ContentHash, write.Size = "", "", 0
+			write.State, write.SkipReason = attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure
+			require.NoError(t, f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
+
+			var mimeType, mediaType string
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
+				SELECT COALESCE(mime_type, ''), COALESCE(media_type, '')
+				FROM attachments WHERE message_id = ?`), messageID).Scan(&mimeType, &mediaType))
+			assert.Equal(t, "image/jpeg", mimeType)
+			assert.Equal(t, "image", mediaType)
+		})
+	}
 }
 
 // Regression: a missing attachment inserts a row with a NULL content_hash,
