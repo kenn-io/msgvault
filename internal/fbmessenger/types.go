@@ -84,8 +84,9 @@ type Attachment struct {
 
 // Reaction is a reaction attached to a message.
 type Reaction struct {
-	Actor    string
-	Reaction string
+	Actor     string
+	Reaction  string
+	CreatedAt time.Time
 }
 
 // Message is one message in a parsed DYI thread.
@@ -114,4 +115,8 @@ type Message struct {
 	// Type is the DYI "type" string (e.g. "Generic", "Share", "Call",
 	// "Unsubscribe"). Empty for HTML imports.
 	Type string
+	// UpdateExistingBody allows an explicit in-place body update for formats
+	// whose rendered Body intentionally upgrades an older IdentityBody
+	// (answered calls and untyped shares).
+	UpdateExistingBody bool
 }

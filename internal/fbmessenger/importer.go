@@ -93,21 +93,23 @@ type ImportSummary struct {
 	// FilesSkipped counts unrecognized sibling files (e.g.
 	// message_final.json) that were skipped without aborting the
 	// surrounding thread.
-	FilesSkipped          int64
-	UnreadDates           int
-	UnreadDateExample     string
-	UnknownSenderMessages int
-	MessagesProcessed     int64
-	MessagesAdded         int64
-	MessagesSkipped       int64
-	ParticipantsResolved  int
-	AttachmentsFound      int
-	AttachmentsStored     int
-	ReactionsAdded        int
-	FromMeCount           int64
-	Errors                int
-	HardErrors            bool
-	WasResumed            bool
+	FilesSkipped               int64
+	UnreadDates                int
+	UnreadDateExample          string
+	UnknownSenderMessages      int
+	LegacyReactedMatches       int64
+	HTMLReactedAddedInExisting int64
+	MessagesProcessed          int64
+	MessagesAdded              int64
+	MessagesSkipped            int64
+	ParticipantsResolved       int
+	AttachmentsFound           int
+	AttachmentsStored          int
+	ReactionsAdded             int
+	FromMeCount                int64
+	Errors                     int
+	HardErrors                 bool
+	WasResumed                 bool
 
 	// resumeFrom is where a resumed import starts: the thread being imported,
 	// or the first one that failed or skipped a message.
@@ -583,11 +585,19 @@ func writeThreadToStore(
 	// Raw bytes format tag.
 	rawFormat := "fbmessenger_" + thread.Format
 
+	senderEmails := make([]string, len(thread.Messages))
+	for i, m := range thread.Messages {
+		if m.SenderName != "" {
+			senderEmails[i] = threadAddress(td, m.SenderName, meLocal).Email
+		}
+	}
+
 	keyPrefix := threadKey + "__" + prefix
-	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, thread.Format, thread.Messages)
+	ka, err := assignMessageKeys(ctx, st, sourceID, convID, keyPrefix, thread.Format, thread.Messages, senderEmails)
 	if err != nil {
 		return err
 	}
+	assigned, existingIDs, preserve, legacyMatched := ka.keys, ka.existingIDs, ka.preserve, ka.legacyMatched
 
 	// participantID resolves a name the thread's participant list may lack.
 	participantID := func(name string) (int64, error) {
@@ -727,8 +737,12 @@ func writeThreadToStore(
 			if err != nil {
 				return pendingMessage{}, err
 			}
+			createdAt := r.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = m.SentAt
+			}
 			reactions = append(reactions, store.ReactionRef{
-				ParticipantID: pid, Type: "emoji", Value: r.Reaction, CreatedAt: m.SentAt,
+				ParticipantID: pid, Type: "emoji", Value: r.Reaction, CreatedAt: createdAt,
 			})
 		}
 
@@ -766,9 +780,15 @@ func writeThreadToStore(
 		if mi == 0 && len(thread.RawBytes) > 0 {
 			data.RawMIME, data.RawFormat, data.ClearRawHistory = thread.RawBytes, rawFormat, true
 		}
+		existingMessageID := existingIDs[mi]
+		if m.UpdateExistingBody {
+			existingMessageID = 0
+		}
 		return pendingMessage{
-			data: data, reactions: reactions,
-			attachments: prepareAttachments(ctx, m.Attachments, opts.AttachmentsDir),
+			existingMessageID: existingMessageID,
+			data:              data,
+			reactions:         reactions,
+			attachments:       prepareAttachments(ctx, m.Attachments, opts.AttachmentsDir),
 		}, nil
 	}
 
@@ -842,12 +862,21 @@ func writeThreadToStore(
 		}
 		summary.MessagesProcessed++
 		if preserve[mi] {
+			if legacyMatched[mi] {
+				summary.LegacyReactedMatches++
+				if s := thread.Messages[mi].SenderName; s != "" && Slug(s) == meLocal {
+					summary.FromMeCount++
+				}
+			}
 			continue
 		}
 		p, err := prepare(mi)
 		if err != nil {
 			skip(assigned[mi], err)
 			continue
+		}
+		if ka.hadStored && existingIDs[mi] == 0 && thread.Format == formatHTML && thread.Messages[mi].LegacyIdentityBody != "" {
+			summary.HTMLReactedAddedInExisting++
 		}
 		pending = append(pending, p)
 	}

@@ -271,6 +271,38 @@ func TestParseHTMLThread_ParticipantsAndUnknownSenders(t *testing.T) {
 		assert.Equal("Ben and Jerry", th.Messages[1].SenderName)
 	})
 
+	t.Run("comma-separated participant containing and stays intact without sender evidence", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bj_comma")
+		require.NoError(os.MkdirAll(chat, 0755))
+		page := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Ben and Jerry</div>
+			<div class="_a6-g"><div class="_a6-h">Alice</div><div class="_a6-p"><div>Anyone there?</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.html"), []byte(page), 0600))
+
+		th, err := ParseHTMLThread(root, chat)
+		require.NoError(err)
+		require.Len(th.Participants, 2)
+		assert.Equal([]Participant{{Name: "Alice"}, {Name: "Ben and Jerry"}}, th.Participants)
+		assert.Equal("direct_chat", th.ConvType)
+
+		// When one half actually appears as a sender, the non-Oxford list splits.
+		group := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "abc_group")
+		require.NoError(os.MkdirAll(group, 0755))
+		groupPage := `<!DOCTYPE html><html><body>
+			<div>Participants: Alice, Bob and Carol</div>
+			<div class="_a6-g"><div class="_a6-h">Bob</div><div class="_a6-p"><div>Hi all</div></div><div class="_a6-o">Jun 10, 2025, 10:15 PM</div></div>
+		</body></html>`
+		require.NoError(os.WriteFile(filepath.Join(group, "message_1.html"), []byte(groupPage), 0600))
+
+		thGroup, err := ParseHTMLThread(root, group)
+		require.NoError(err)
+		assert.Equal([]Participant{{Name: "Alice"}, {Name: "Bob"}, {Name: "Carol"}}, thGroup.Participants)
+		assert.Equal("group_chat", thGroup.ConvType)
+	})
+
 	t.Run("unknown sender messages are counted", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
 		root := t.TempDir()
@@ -342,12 +374,12 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		require.Len(th.Messages, 2)
 		assert.Equal("Lunch tomorrow?", th.Messages[0].Body)
 		assert.Equal([]Reaction{
-			{Actor: "Mira Example", Reaction: "❤"},
-			{Actor: "Ann Lee", Reaction: "👍"},
+			{Actor: "Mira Example", Reaction: "❤", CreatedAt: time.Date(2025, 6, 10, 22, 16, 0, 0, time.UTC)},
+			{Actor: "Ann Lee", Reaction: "👍", CreatedAt: time.Date(2025, 6, 10, 22, 17, 0, 0, time.UTC)},
 		}, th.Messages[0].Reactions)
 		assert.Equal("[photo]", th.Messages[1].Body)
 		assert.Equal([]Reaction{
-			{Actor: "Ann Lee", Reaction: "😂"},
+			{Actor: "Ann Lee", Reaction: "😂", CreatedAt: time.Date(2025, 6, 10, 22, 20, 0, 0, time.UTC)},
 		}, th.Messages[1].Reactions)
 	})
 
@@ -493,7 +525,7 @@ func TestParseHTMLThread_GreetingBoundaryReactionsAndFallback(t *testing.T) {
 		require.NoError(err)
 		require.Len(th.Messages, 1)
 		assert.Equal("Shopping list\n- bread\n- apples\n• milk\n• eggs", th.Messages[0].Body)
-		assert.Equal([]Reaction{{Actor: "Bob", Reaction: "❤"}}, th.Messages[0].Reactions)
+		assert.Equal([]Reaction{{Actor: "Bob", Reaction: "❤", CreatedAt: time.Date(2025, 6, 10, 22, 16, 0, 0, time.UTC)}}, th.Messages[0].Reactions)
 		assert.Equal(1, th.UnknownSenderMessages)
 	})
 

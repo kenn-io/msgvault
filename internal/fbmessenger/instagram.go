@@ -630,17 +630,22 @@ func writeInstagramThread(
 	}
 
 	plainMsgs := make([]Message, len(thread.messages))
+	senderEmails := make([]string, len(thread.messages))
 	for i, m := range thread.messages {
 		plainMsgs[i] = m.Message
 		plainMsgs[i].Attachments = slices.Clone(m.Attachments)
 		for j, att := range m.Attachments {
 			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
 		}
+		if m.SenderName != "" {
+			senderEmails[i] = nameToEmail[m.SenderName]
+		}
 	}
-	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
+	ka, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs, senderEmails)
 	if err != nil {
 		return err
 	}
+	assigned, preserve := ka.keys, ka.preserve
 
 	for i, m := range thread.messages {
 		if err := ctx.Err(); err != nil {

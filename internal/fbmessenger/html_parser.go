@@ -645,8 +645,11 @@ func parseHTMLParticipants(rest string, candidateSenders map[string]bool) ([]Par
 			}
 		}
 		// Two-person or non-Oxford list: "Ann Lee and Mira Example" or "A, B and C".
+		// Inside a comma-separated list ("Alice, Ben and Jerry"), split on " and "
+		// only when observed sender evidence matches at least one half so a single
+		// contact whose display name contains " and " stays intact.
 		if strings.Contains(part, " and ") && !candidateSenders[part] {
-			left, right, ok := splitParticipantAnd(part, candidateSenders)
+			left, right, ok := splitParticipantAnd(part, candidateSenders, len(rawParts) > 1)
 			if ok {
 				names = append(names, left, right)
 				continue
@@ -665,7 +668,7 @@ func parseHTMLParticipants(rest string, candidateSenders map[string]bool) ([]Par
 	return participants, participantNames
 }
 
-func splitParticipantAnd(part string, candidateSenders map[string]bool) (string, string, bool) {
+func splitParticipantAnd(part string, candidateSenders map[string]bool, requireEvidence bool) (string, string, bool) {
 	const sep = " and "
 	var positions []int
 	search := 0
@@ -703,6 +706,9 @@ func splitParticipantAnd(part string, candidateSenders map[string]bool) (string,
 		}
 	}
 	if bestLeft == "" || bestRight == "" {
+		return "", "", false
+	}
+	if requireEvidence && bestScore == 0 {
 		return "", "", false
 	}
 	return bestLeft, bestRight, true
@@ -776,10 +782,11 @@ func parseHTMLMessageBlocks(blocks []*html.Node, participantNames map[string]boo
 	return messages
 }
 
-// collectReactionItemText returns the emoji + actor text of a reaction <li>,
-// omitting nested timestamp elements and trailing reaction timestamps.
-func collectReactionItemText(li *html.Node) string {
+// collectReactionItem returns the emoji + actor text of a reaction <li> along
+// with any parsed timestamp found in nested elements or trailing text.
+func collectReactionItem(li *html.Node) (string, time.Time) {
 	var parts []string
+	var createdAt time.Time
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		switch n.Type {
@@ -789,7 +796,10 @@ func collectReactionItemText(li *html.Node) string {
 			}
 		case html.ElementNode:
 			if leaf, ok := singleLeafText(n); ok {
-				if _, isTS := parseHTMLTimestamp(leaf); isTS {
+				if ts, isTS := parseHTMLTimestamp(leaf); isTS {
+					if createdAt.IsZero() {
+						createdAt = ts
+					}
 					return
 				}
 			}
@@ -802,19 +812,27 @@ func collectReactionItemText(li *html.Node) string {
 	for c := li.FirstChild; c != nil; c = c.NextSibling {
 		walk(c)
 	}
-	return stripReactionTimestamp(strings.TrimSpace(strings.Join(parts, " ")))
+	cleaned, ts := extractReactionTimestamp(strings.TrimSpace(strings.Join(parts, " ")))
+	if createdAt.IsZero() && !ts.IsZero() {
+		createdAt = ts
+	}
+	return cleaned, createdAt
 }
 
-func stripReactionTimestamp(s string) string {
+func extractReactionTimestamp(s string) (string, time.Time) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return ""
+		return "", time.Time{}
 	}
+	var createdAt time.Time
 	// Strip trailing parenthesized timestamp, e.g. "❤Mira Example (Jun 10, 2025, 1:05 PM)".
 	if strings.HasSuffix(s, ")") {
 		if open := strings.LastIndexByte(s, '('); open > 0 {
 			inner := strings.TrimSpace(s[open+1 : len(s)-1])
-			if isTimestampLeafText(inner) {
+			if ts, ok := parseHTMLTimestamp(inner); ok {
+				createdAt = ts
+				s = strings.TrimSpace(s[:open])
+			} else if isTimestampLeafText(inner) {
 				s = strings.TrimSpace(s[:open])
 			}
 		}
@@ -824,7 +842,16 @@ func stripReactionTimestamp(s string) string {
 		var kept []string
 		for line := range strings.SplitSeq(s, "\n") {
 			line = strings.TrimSpace(line)
-			if line == "" || isTimestampLeafText(line) {
+			if line == "" {
+				continue
+			}
+			if ts, ok := parseHTMLTimestamp(line); ok {
+				if createdAt.IsZero() {
+					createdAt = ts
+				}
+				continue
+			}
+			if isTimestampLeafText(line) {
 				continue
 			}
 			kept = append(kept, line)
@@ -835,12 +862,15 @@ func stripReactionTimestamp(s string) string {
 	for i := range len(s) {
 		if s[i] == ' ' {
 			suffix := strings.TrimSpace(s[i+1:])
-			if _, ok := parseHTMLTimestamp(suffix); ok {
-				return strings.TrimSpace(s[:i])
+			if ts, ok := parseHTMLTimestamp(suffix); ok {
+				if createdAt.IsZero() {
+					createdAt = ts
+				}
+				return strings.TrimSpace(s[:i]), createdAt
 			}
 		}
 	}
-	return s
+	return s, createdAt
 }
 
 func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
@@ -861,7 +891,7 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 		if c.Data != "li" {
 			return false
 		}
-		text := collectReactionItemText(c)
+		text, _ := collectReactionItem(c)
 		if text == "" {
 			continue
 		}
@@ -874,7 +904,7 @@ func isReactionListNode(n *html.Node, participantNames map[string]bool) bool {
 }
 
 func parseHTMLKnownParticipantReaction(text string, participantNames map[string]bool) (Reaction, bool) {
-	text = stripReactionTimestamp(text)
+	text, createdAt := extractReactionTimestamp(text)
 	if text == "" || len(participantNames) == 0 {
 		return Reaction{}, false
 	}
@@ -891,14 +921,14 @@ func parseHTMLKnownParticipantReaction(text string, participantNames map[string]
 		return Reaction{}, false
 	}
 	emoji := strings.TrimSpace(strings.TrimSuffix(text, bestActor))
-	return Reaction{Actor: bestActor, Reaction: emoji}, true
+	return Reaction{Actor: bestActor, Reaction: emoji, CreatedAt: createdAt}, true
 }
 
 func parseHTMLReactionItem(text string, participantNames map[string]bool) (Reaction, bool) {
 	if r, ok := parseHTMLKnownParticipantReaction(text, participantNames); ok {
 		return r, true
 	}
-	text = stripReactionTimestamp(text)
+	text, createdAt := extractReactionTimestamp(text)
 	if text == "" {
 		return Reaction{}, false
 	}
@@ -919,7 +949,7 @@ func parseHTMLReactionItem(text string, participantNames map[string]bool) (React
 	if emoji == "" || actor == "" || !isReactionPrefix(emoji) {
 		return Reaction{}, false
 	}
-	return Reaction{Actor: actor, Reaction: emoji}, true
+	return Reaction{Actor: actor, Reaction: emoji, CreatedAt: createdAt}, true
 }
 
 func isReactionPrefix(s string) bool {
@@ -968,7 +998,7 @@ func collectBlockBody(
 			if c.Type != html.ElementNode || c.Data != "li" {
 				continue
 			}
-			text := collectReactionItemText(c)
+			text, createdAt := collectReactionItem(c)
 			if text != "" {
 				var (
 					r  Reaction
@@ -980,6 +1010,9 @@ func collectBlockBody(
 					r, ok = parseHTMLKnownParticipantReaction(text, participantNames)
 				}
 				if ok {
+					if r.CreatedAt.IsZero() && !createdAt.IsZero() {
+						r.CreatedAt = createdAt
+					}
 					*reactions = append(*reactions, r)
 					continue
 				}
