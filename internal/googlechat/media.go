@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -84,8 +85,8 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 		if err != nil {
 			return file, err
 		}
-		info, statErr := root.Stat(name)
-		if statErr == nil && !info.Mode().IsRegular() {
+		info, statErr := fileutil.StatInRoot(root, name)
+		if (statErr == nil && !info.Mode().IsRegular()) || errors.Is(statErr, fileutil.ErrNotRegularFile) {
 			statErr = &os.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
 		}
 		if statErr != nil {
@@ -146,7 +147,10 @@ func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string)
 		if err != nil {
 			return nil, err
 		}
-		dir, err := root.Open(osDir)
+		var dir *os.File
+		if _, err = fileutil.StatInRoot(root, osDir); err == nil {
+			dir, err = root.Open(osDir)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			_ = root.Close()
 			continue
@@ -176,7 +180,7 @@ func (r *exportReader) listDirEntries(ctx context.Context, group, relDir string)
 					rel = cleanDir + "/" + name
 				}
 				cur := entriesByPath[rel]
-				info, statErr := root.Stat(filepath.FromSlash(rel))
+				info, statErr := fileutil.StatInRoot(root, filepath.FromSlash(rel))
 				if statErr == nil && info.Mode().IsRegular() {
 					cur.regularCount++
 				} else {

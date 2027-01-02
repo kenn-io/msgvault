@@ -531,3 +531,20 @@ func copySlackdumpFixture(t *testing.T) string {
 	require.NoError(t, os.CopyFS(root, os.DirFS(slackdumpFixture)))
 	return root
 }
+
+func TestSlackdumpRejectsOwnFolderLink(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "d"), 0700))
+	if err := os.Symlink(".", filepath.Join(dir, "d", "users.json")); err != nil {
+		t.Skipf("symbolic links are not available: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+
+	e := slackdumpExport{fsys: root.FS(), name: "export"}
+	_, _, err = e.readAttachmentFile("d/users.json", 1<<20)
+	require.ErrorContains(t, err, "export/d/users.json")
+	_, err = e.readJSON("d/users.json", &[]User{}, true)
+	require.ErrorContains(t, err, "export/d/users.json")
+}

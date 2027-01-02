@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -90,7 +91,7 @@ func mediaWrites(ctx context.Context, st *store.Store, root *os.Root, messageID 
 		if ok && dest != "" {
 			// Stat before open avoids blocking on FIFOs and rejects other nonregular sources.
 			// An empty file is treated as missing so a later import can fill the slot.
-			info, err := root.Stat(relative)
+			info, err := fileutil.StatInRoot(root, relative)
 			if err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= attachmentpolicy.DefaultChatMaxBytes {
 				f, openErr := root.Open(relative)
 				if openErr == nil {

@@ -4,10 +4,33 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 // ErrNotRegularFile reports a name that is a directory, pipe or device.
 var ErrNotRegularFile = errors.New("not a regular file")
+
+// StatInRoot calls root.Stat(name) and, on Windows, converts Go 1.27.5's
+// os.Root index-out-of-range panic on a symlink to its own folder into
+// ErrNotRegularFile.
+// https://github.com/golang/go/issues/84122
+func StatInRoot(root interface {
+	Stat(name string) (os.FileInfo, error)
+}, name string) (info os.FileInfo, err error) {
+	if runtime.GOOS == "windows" {
+		defer func() {
+			if r := recover(); r != nil {
+				if re, ok := r.(runtime.Error); ok && strings.Contains(re.Error(), "index out of range") {
+					err = &os.PathError{Op: "stat", Path: name, Err: ErrNotRegularFile}
+					return
+				}
+				panic(r)
+			}
+		}()
+	}
+	return root.Stat(name)
+}
 
 // OpenRegularInDir opens the regular file name below dir. A symbolic link is
 // followed only if its target is below dir as well, so that a folder from
@@ -19,12 +42,12 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 	}
 	defer func() { _ = root.Close() }()
 	// Opening a pipe that has no writer would block, so check the type first.
-	info, err := root.Stat(name)
+	info, err := StatInRoot(root, name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Root refuses every absolute link, also one that stays below dir.
 		if target, ok := ResolveInDir(dir, name); ok {
 			name = target
-			info, err = root.Stat(name)
+			info, err = StatInRoot(root, name)
 		}
 	}
 	if err != nil {

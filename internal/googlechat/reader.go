@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 const maxJSONBytes int64 = 64 << 20
@@ -74,10 +75,13 @@ func openExport(ctx context.Context, roots []string, owner string) (reader *expo
 		} else {
 			for _, prefix := range []string{filepath.Join("Takeout", "Google Chat"), "Google Chat", "."} {
 				candidate := filepath.Join(prefix, "Groups")
-				_, groupErr := root.Stat(candidate)
-				_, userErr := root.Stat(filepath.Join(prefix, "Users"))
+				_, groupErr := fileutil.StatInRoot(root, candidate)
+				_, userErr := fileutil.StatInRoot(root, filepath.Join(prefix, "Users"))
 				if groupErr == nil || userErr == nil {
 					if prefix != "." {
+						if _, err := fileutil.StatInRoot(root, prefix); err != nil {
+							return reader, err
+						}
 						nested, err := root.OpenRoot(prefix)
 						if err != nil {
 							return reader, err
@@ -194,7 +198,7 @@ func (r *exportReader) directories(ctx context.Context, p *part, path string, vi
 }
 
 func readJSON(ctx context.Context, root *os.Root, path string) (jsontext.Value, error) {
-	before, err := root.Stat(path)
+	before, err := fileutil.StatInRoot(root, path)
 	if err != nil {
 		return nil, fmt.Errorf("googlechat: stat JSON %s: %w", path, err)
 	}

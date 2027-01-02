@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiimport"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -127,7 +128,7 @@ func attachFile(ctx context.Context, st *store.Store, files *attachmentFiles, me
 	}
 	// Check the type before opening: opening a FIFO with no writer blocks
 	// and cannot be cancelled. Stat follows a symlink, within the root.
-	if info, err := files.root.Stat(rel); err != nil {
+	if info, err := fileutil.StatInRoot(files.root, rel); err != nil {
 		return false, fmt.Errorf("%w: %w", ErrAttachmentUnreadable, err)
 	} else if !info.Mode().IsRegular() {
 		return false, fmt.Errorf("%w: %s is not a regular file", ErrAttachmentUnreadable, file.Path)

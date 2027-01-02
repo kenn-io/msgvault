@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 const (
@@ -321,7 +322,12 @@ func (r *reader) mediaName(hash string) (string, string) {
 	prefix := hash[:2]
 	m, ok := r.media[prefix]
 	if !ok {
-		d, err := r.root.Open("files/" + prefix)
+		name := "files/" + prefix
+		var d *os.File
+		_, err := fileutil.StatInRoot(r.root, name)
+		if err == nil {
+			d, err = r.root.Open(name)
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			r.media[prefix] = map[string]string{}
 			return "", "missing"
