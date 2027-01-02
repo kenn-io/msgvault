@@ -47,17 +47,18 @@ type personSplitAncestorRestoration struct {
 }
 
 type personSplitJournalRow struct {
-	tableName     string
-	originalRowID sql.NullInt64
-	originalKey   string
-	currentRowID  sql.NullInt64
-	currentKey    sql.NullString
-	provenance    personmerge.ProvenanceKind
-	originSide    personmerge.OriginSide
-	participantID sql.NullInt64
-	action        string
-	snapshotPath  string
-	postMergeJSON sql.NullString
+	tableName       string
+	originalRowID   sql.NullInt64
+	originalKey     string
+	currentRowID    sql.NullInt64
+	currentKey      sql.NullString
+	provenance      personmerge.ProvenanceKind
+	originSide      personmerge.OriginSide
+	participantID   sql.NullInt64
+	action          string
+	snapshotPath    string
+	postMergeJSON   sql.NullString
+	replacedByRowID sql.NullInt64
 }
 
 // SplitPersonMergeContext restores a merged profile into a fresh person.
@@ -183,13 +184,22 @@ func (s *Store) splitPersonMergeOnce(
 		if err != nil {
 			return err
 		}
-		var displayName, displayNameSourceNameID any
+		var displayName, displayNameSourceNameID, displayNameSourceMergeID any
 		var displayNameOwnerID *int64
 		if selection.restoresAbsorbed && absorbedRoot.DisplayName != nil {
-			displayName = *absorbedRoot.DisplayName
-			displayNameOwnerID = absorbedRoot.DisplayNameSourceNameID
-			if displayNameOwnerID != nil {
-				displayNameSourceNameID = *displayNameOwnerID
+			restoreDisplayName, ownerMergeID, err := s.resolveRestoredDisplayNameMergeOwnerTx(
+				ctx, tx, request.SourcePersonID, absorbedRoot.DisplayNameSourceMergeID, &transferredMergeIDs,
+			)
+			if err != nil {
+				return err
+			}
+			if restoreDisplayName {
+				displayName = *absorbedRoot.DisplayName
+				displayNameSourceMergeID = ownerMergeID
+				displayNameOwnerID = absorbedRoot.DisplayNameSourceNameID
+				if displayNameOwnerID != nil {
+					displayNameSourceNameID = *displayNameOwnerID
+				}
 			}
 		}
 		displayOwnerRows := snapshot.Rows
@@ -199,9 +209,9 @@ func (s *Store) splitPersonMergeOnce(
 		}
 		var newPersonID int64
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO persons (vcard_uid, display_name, display_name_source_name_id)
-			VALUES (?, ?, ?) RETURNING id`,
-			newUID, displayName, displayNameSourceNameID,
+			`INSERT INTO persons (vcard_uid, display_name, display_name_source_name_id, display_name_source_merge_id)
+			VALUES (?, ?, ?, ?) RETURNING id`,
+			newUID, displayName, displayNameSourceNameID, displayNameSourceMergeID,
 		).Scan(&newPersonID); err != nil {
 			return fmt.Errorf("create split person: %w", err)
 		}
@@ -301,8 +311,14 @@ func (s *Store) splitPersonMergeOnce(
 					displayName, displayNameOwnerID = nil, nil
 				}
 			}
-			if ancestor.absorbedRoot.DisplayName != nil {
-				if displayName == nil {
+			if ancestor.absorbedRoot.DisplayName != nil && displayName == nil {
+				restoreAncestorName, ancestorOwnerMergeID, err := s.resolveRestoredDisplayNameMergeOwnerTx(
+					ctx, tx, request.SourcePersonID, ancestor.absorbedRoot.DisplayNameSourceMergeID, &transferredMergeIDs,
+				)
+				if err != nil {
+					return err
+				}
+				if restoreAncestorName {
 					candidateOwnerID := ancestor.absorbedRoot.DisplayNameSourceNameID
 					ownerCurrent := true
 					if candidateOwnerID != nil {
@@ -316,13 +332,15 @@ func (s *Store) splitPersonMergeOnce(
 					if ownerCurrent {
 						displayName = *ancestor.absorbedRoot.DisplayName
 						displayNameSourceNameID = nil
+						displayNameSourceMergeID = ancestorOwnerMergeID
 						displayNameOwnerID = candidateOwnerID
 						if displayNameOwnerID != nil {
 							displayNameSourceNameID = *displayNameOwnerID
 						}
 						if _, err := tx.ExecContext(ctx, `UPDATE persons SET
-							display_name = ?, display_name_source_name_id = ? WHERE id = ?`,
-							displayName, displayNameSourceNameID, newPersonID); err != nil {
+							display_name = ?, display_name_source_name_id = ?, display_name_source_merge_id = ?
+							WHERE id = ?`,
+							displayName, displayNameSourceNameID, displayNameSourceMergeID, newPersonID); err != nil {
 							return fmt.Errorf("restore ancestor split display name: %w", err)
 						}
 						displayOwnerRows = ancestor.snapshot.Rows
@@ -416,14 +434,33 @@ func (s *Store) splitPersonMergeOnce(
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE person_merges
 				SET current_person_id = NULL
-				WHERE current_person_id = ? AND NOT EXISTS (
+				WHERE current_person_id = ?
+				  AND EXISTS (
+					SELECT 1 FROM person_merge_participants lineage
+					WHERE lineage.merge_id = person_merges.id
+					  AND lineage.origin_side = 'absorbed'
+				  )
+				  AND NOT EXISTS (
 					SELECT 1 FROM person_merge_participants lineage
 					WHERE lineage.merge_id = person_merges.id
 					  AND lineage.origin_side = 'absorbed'
 					  AND lineage.split_id IS NULL
-				)`, request.SourcePersonID); err != nil {
+				  )`, request.SourcePersonID); err != nil {
 				return fmt.Errorf("close fully split merge lineage: %w", err)
 			}
+		}
+		reassignedMergeIDs := make(map[int64]struct{}, 1+len(ancestorRestorations)+len(transferredMergeIDs))
+		if selection.restoresAbsorbed {
+			reassignedMergeIDs[request.MergeID] = struct{}{}
+		}
+		for _, ancestor := range ancestorRestorations {
+			reassignedMergeIDs[ancestor.merge.ID] = struct{}{}
+		}
+		for _, mergeID := range transferredMergeIDs {
+			reassignedMergeIDs[mergeID] = struct{}{}
+		}
+		if err := s.reconcileSplitSourceDisplayNameTx(ctx, tx, request.SourcePersonID, reassignedMergeIDs); err != nil {
+			return err
 		}
 		identityRevision, err := s.bumpIdentityRevisionContext(ctx, tx)
 		if err != nil {
@@ -455,7 +492,7 @@ func (s *Store) splitPersonMergeOnce(
 		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
 			return err
 		}
-		exactReversal := selection.exact && len(unrestored) == 0
+		exactReversal := selection.exact && len(unrestored) == 0 && len(ambiguous) == 0
 		if _, err := tx.ExecContext(ctx, `UPDATE person_splits
 			SET is_exact_reversal = ? WHERE id = ?`, exactReversal, splitID); err != nil {
 			return fmt.Errorf("record exact person split outcome: %w", err)
@@ -1138,11 +1175,16 @@ func (s *Store) restorePersonSplitRowsTx(
 			}
 			continue
 		}
-		if err := s.restoreExistingPersonSplitRowTx(
+		replacementRef, hasReplacement, err := s.restoreExistingPersonSplitRowTx(
 			ctx, tx, row, snapshotRow, sourceID, newPersonID,
 			survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, err
+		}
+		if hasReplacement {
+			ambiguous = append(ambiguous, replacementRef)
+			appendPersonSplitUnrestoredRow(unrestored, selection, row)
 		}
 		if err := s.rebasePriorPersonMergeRowsAfterSplitTx(
 			ctx, tx, mergeID, row, snapshotRow, sourceID, newPersonID,
@@ -1155,6 +1197,86 @@ func (s *Store) restorePersonSplitRowsTx(
 		}
 	}
 	return ambiguous, nil
+}
+
+func (s *Store) resolveRestoredDisplayNameMergeOwnerTx(
+	ctx context.Context,
+	tx *loggedTx,
+	sourcePersonID int64,
+	sourceMergeID *int64,
+	transferredMergeIDs *[]int64,
+) (bool, any, error) {
+	if sourceMergeID == nil {
+		return true, nil, nil
+	}
+	ownerMergeID := *sourceMergeID
+	if slices.Contains(*transferredMergeIDs, ownerMergeID) {
+		return true, ownerMergeID, nil
+	}
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_merges WHERE id = ? AND current_person_id = ?
+	)`, ownerMergeID, sourcePersonID).Scan(&active); err != nil {
+		return false, nil, fmt.Errorf("check merge %d active on person %d: %w", ownerMergeID, sourcePersonID, err)
+	}
+	if !active {
+		return false, nil, nil
+	}
+	// Participantless merges are not listed in participant-derived
+	// transferredMergeIDs; transfer them alongside the restored profile.
+	// Participant-bearing merges not already in transferredMergeIDs still have
+	// participants remaining on sourcePersonID, so the restored profile must
+	// not inherit their display name.
+	var hasUnsplitParticipants bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_merge_participants
+		WHERE merge_id = ? AND origin_side = 'absorbed' AND split_id IS NULL
+	)`, ownerMergeID).Scan(&hasUnsplitParticipants); err != nil {
+		return false, nil, fmt.Errorf("check merge %d unsplit participants: %w", ownerMergeID, err)
+	}
+	if hasUnsplitParticipants {
+		return false, nil, nil
+	}
+	*transferredMergeIDs = append(*transferredMergeIDs, ownerMergeID)
+	return true, ownerMergeID, nil
+}
+
+func (s *Store) reconcileSplitSourceDisplayNameTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, reassignedMergeIDs map[int64]struct{},
+) error {
+	var sourceMergeID sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT display_name_source_merge_id FROM persons WHERE id = ?`, sourceID,
+	).Scan(&sourceMergeID); err != nil {
+		return fmt.Errorf("read split source display-name owner merge: %w", err)
+	}
+	if !sourceMergeID.Valid {
+		return nil
+	}
+	var stillActive bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM person_merges WHERE id = ? AND current_person_id = ?
+	)`, sourceMergeID.Int64, sourceID).Scan(&stillActive); err != nil {
+		return fmt.Errorf("check split source display-name merge %d: %w", sourceMergeID.Int64, err)
+	}
+	if stillActive {
+		return nil
+	}
+	if _, reassigned := reassignedMergeIDs[sourceMergeID.Int64]; !reassigned {
+		if _, err := tx.ExecContext(ctx, `UPDATE persons
+			SET display_name_source_merge_id = NULL
+			WHERE id = ?`, sourceID); err != nil {
+			return fmt.Errorf("clear closed split source display-name merge owner: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE persons
+		SET display_name = NULL, display_name_source_name_id = NULL,
+		    display_name_source_merge_id = NULL
+		WHERE id = ?`, sourceID); err != nil {
+		return fmt.Errorf("revert inherited split source display name: %w", err)
+	}
+	return s.bumpDisplayNameCounterpartVCardProjectionsTx(ctx, tx, sourceID)
 }
 
 func (s *Store) personSplitDisplayNameOwnerCurrentTx(
@@ -1176,7 +1298,8 @@ func (s *Store) clearPersonSplitDisplayNameOwnerTx(
 	ctx context.Context, tx *loggedTx, personID, nameID int64,
 ) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE persons
-		SET display_name = NULL, display_name_source_name_id = NULL
+		SET display_name = NULL, display_name_source_name_id = NULL,
+		    display_name_source_merge_id = NULL
 		WHERE id = ? AND display_name_source_name_id = ?`, personID, nameID); err != nil {
 		return fmt.Errorf("clear retired split display-name owner %d for person %d: %w", nameID, personID, err)
 	}
@@ -1624,7 +1747,7 @@ func loadPersonSplitJournalTx(
 ) ([]personSplitJournalRow, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT table_name, original_row_id,
 		original_row_key, current_row_id, current_row_key, provenance_kind, origin_side,
-		participant_id, action, snapshot_path, post_merge_row_json
+		participant_id, action, snapshot_path, post_merge_row_json, replaced_by_row_id
 		FROM person_merge_rows WHERE merge_id = ? AND split_id IS NULL
 		ORDER BY table_name, original_row_key`, mergeID)
 	if err != nil {
@@ -1638,6 +1761,7 @@ func loadPersonSplitJournalTx(
 			&row.tableName, &row.originalRowID, &row.originalKey,
 			&row.currentRowID, &row.currentKey, &row.provenance, &row.originSide,
 			&row.participantID, &row.action, &row.snapshotPath, &row.postMergeJSON,
+			&row.replacedByRowID,
 		); err != nil {
 			return nil, fmt.Errorf("scan person split journal: %w", err)
 		}
@@ -1683,44 +1807,54 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 	row personmerge.Row,
 	sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID int64,
 	sourceUID, newUID string,
-) error {
+) (PersonMergeRowRef, bool, error) {
 	spec, ok := personmerge.Lookup(row.TableName)
 	if !ok {
-		return fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, row.TableName)
+		return PersonMergeRowRef{}, false, fmt.Errorf("%w: unregistered split table %q", personmerge.ErrInvalid, row.TableName)
 	}
 	where, whereArgs, err := personmerge.CurrentRowWhere(spec, journal.currentRowID, journal.currentKey)
 	if err != nil {
-		return err
+		return PersonMergeRowRef{}, false, err
 	}
 	currentRows, err := personmerge.CaptureQuery(ctx, tx, spec,
 		`SELECT * FROM `+dbschema.QuoteIdentifier(row.TableName)+` WHERE `+where,
 		whereArgs, absorbedSnapshotID)
 	if err != nil {
-		return err
+		return PersonMergeRowRef{}, false, err
 	}
 	if len(currentRows) == 0 {
 		// A supported post-merge deletion is user state, not merge damage.
 		// Leave the row absent and close its journal entry below.
-		return nil
+		return PersonMergeRowRef{}, false, nil
 	}
 	if len(currentRows) != 1 {
-		return fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
+		return PersonMergeRowRef{}, false, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
 	recordTargetPresent, err := s.personSplitSnapshotRecordTargetPresentTx(
 		ctx, tx, row, sourceID, newPersonID, survivorSnapshotID, absorbedSnapshotID,
 	)
 	if err != nil {
-		return err
+		return PersonMergeRowRef{}, false, err
 	}
 	currentByName := personSplitSnapshotColumnsByName(currentRows[0].Columns)
 	postByName := map[string]personmerge.Value{}
 	if journal.postMergeJSON.Valid {
 		var post personmerge.Row
 		if err := json.Unmarshal([]byte(journal.postMergeJSON.String), &post); err != nil {
-			return fmt.Errorf("%w: decode %s post-merge row: %w",
+			return PersonMergeRowRef{}, false, fmt.Errorf("%w: decode %s post-merge row: %w",
 				personmerge.ErrSnapshotCorrupt, row.TableName, err)
 		}
 		postByName = personSplitSnapshotColumnsByName(post.Columns)
+	}
+	var replacementRef PersonMergeRowRef
+	var hasReplacement bool
+	if journal.originSide == personmerge.Absorbed && journal.replacedByRowID.Valid {
+		replacementRef, hasReplacement, err = s.findRecordedPostMergeReplacementRowTx(
+			ctx, tx, row.TableName, journal.replacedByRowID.Int64,
+		)
+		if err != nil {
+			return PersonMergeRowRef{}, false, err
+		}
 	}
 	keyColumns := make(map[string]struct{}, len(spec.KeyNames()))
 	for _, name := range spec.KeyNames() {
@@ -1742,7 +1876,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			survivorSnapshotID, absorbedSnapshotID,
 		)
 		if err != nil {
-			return err
+			return PersonMergeRowRef{}, false, err
 		}
 		if !dependencyPresent {
 			continue
@@ -1752,7 +1886,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			survivorSnapshotID, absorbedSnapshotID, sourceUID, newUID,
 		)
 		if err != nil {
-			return err
+			return PersonMergeRowRef{}, false, err
 		}
 		if restore && personReference && journal.postMergeJSON.Valid {
 			postValue, hasPost := postByName[column.Name]
@@ -1786,20 +1920,50 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 			"revision = revision + 1", "updated_at = "+s.dialect.Now())
 	}
 	if len(assignments) == 0 {
-		return nil
+		return replacementRef, hasReplacement, nil
 	}
 	args = append(args, whereArgs...)
 	result, err := tx.ExecContext(ctx, `UPDATE `+dbschema.QuoteIdentifier(row.TableName)+
 		` SET `+strings.Join(assignments, ", ")+` WHERE `+where, args...)
 	if err != nil {
-		return fmt.Errorf("restore split row %s: %w", row.TableName, err)
+		return PersonMergeRowRef{}, false, fmt.Errorf("restore split row %s: %w", row.TableName, err)
 	}
 	if changed, err := result.RowsAffected(); err != nil {
-		return fmt.Errorf("count restored split row %s: %w", row.TableName, err)
+		return PersonMergeRowRef{}, false, fmt.Errorf("count restored split row %s: %w", row.TableName, err)
 	} else if changed != 1 {
-		return fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
+		return PersonMergeRowRef{}, false, fmt.Errorf("%w: current %s row is missing", personmerge.ErrSplitParticipants, row.TableName)
 	}
-	return nil
+	return replacementRef, hasReplacement, nil
+}
+
+// findRecordedPostMergeReplacementRowTx checks whether the recorded
+// post-merge replacement row is still active so split reversal flags the
+// retained user edit as ambiguous without timestamp or ordinal inference.
+func (s *Store) findRecordedPostMergeReplacementRowTx(
+	ctx context.Context, tx *loggedTx, tableName string, replacementID int64,
+) (PersonMergeRowRef, bool, error) {
+	if tableName != personmerge.PersonAttributeValuesTableName &&
+		tableName != "organization_attribute_values" {
+		return PersonMergeRowRef{}, false, nil
+	}
+	var active bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM `+dbschema.QuoteIdentifier(tableName)+`
+		 WHERE id = ? AND active_until IS NULL AND superseded_at IS NULL)`,
+		replacementID,
+	).Scan(&active)
+	if err != nil {
+		return PersonMergeRowRef{}, false, fmt.Errorf("check recorded post-merge replacement %d in %s: %w", replacementID, tableName, err)
+	}
+	if !active {
+		return PersonMergeRowRef{}, false, nil
+	}
+	return PersonMergeRowRef{
+		TableName:     tableName,
+		OriginalRowID: &replacementID,
+		OriginalKey:   strconv.FormatInt(replacementID, 10),
+		Action:        "post_merge_edit",
+	}, true, nil
 }
 
 func personSplitSnapshotColumnsByName(

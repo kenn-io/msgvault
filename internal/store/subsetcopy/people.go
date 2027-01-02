@@ -380,6 +380,9 @@ func CopyPeople(ctx context.Context, tx *sql.Tx, options Options, result *Result
 	if err := copyPersonMergePackets(ctx, tx, options, result); err != nil {
 		return err
 	}
+	if err := copyPersonDisplayNameMergeOwners(ctx, tx); err != nil {
+		return err
+	}
 	// Every table a native vCard mapping can own a row in — profile
 	// components, relationships, employments, attribute values — has been
 	// copied or deliberately skipped by now, so this is the first point at
@@ -882,6 +885,31 @@ func copyPersonDisplayNameOwners(ctx context.Context, tx *sql.Tx) error {
 			WHERE p.id = persons.id AND p.display_name_source_name_id IS NOT NULL
 		)`); err != nil {
 		return fmt.Errorf("drop uncopied inferred display names: %w", err)
+	}
+	return nil
+}
+
+// copyPersonDisplayNameMergeOwners copies display_name_source_merge_id after
+// person_merges has been populated so merge-inherited display names retain
+// ownership when the owning merge packet is included in the subset.
+func copyPersonDisplayNameMergeOwners(ctx context.Context, tx *sql.Tx) error {
+	hasMergeOwner, err := SourceColumnExists(ctx, tx, "persons", "display_name_source_merge_id")
+	if err != nil {
+		return fmt.Errorf("check person display-name merge owner schema: %w", err)
+	}
+	if !hasMergeOwner {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE persons SET display_name_source_merge_id = (
+			SELECT p.display_name_source_merge_id FROM src.persons p WHERE p.id = persons.id
+		)
+		WHERE EXISTS (
+			SELECT 1 FROM src.persons p
+			JOIN person_merges m ON m.id = p.display_name_source_merge_id AND m.current_person_id = p.id
+			WHERE p.id = persons.id
+		)`); err != nil {
+		return fmt.Errorf("copy person display-name merge owners: %w", err)
 	}
 	return nil
 }

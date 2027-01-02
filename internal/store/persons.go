@@ -950,10 +950,12 @@ func (s *Store) updatePersonDisplayNameOnce(
 		}
 		var previousName sql.NullString
 		var ownerID sql.NullInt64
+		var mergeOwnerID sql.NullInt64
 		err := tx.QueryRowContext(ctx,
-			`SELECT display_name, display_name_source_name_id FROM persons WHERE id = ? AND revision = ?`,
+			`SELECT display_name, display_name_source_name_id, display_name_source_merge_id
+			 FROM persons WHERE id = ? AND revision = ?`,
 			id, expectedRevision,
-		).Scan(&previousName, &ownerID)
+		).Scan(&previousName, &ownerID, &mergeOwnerID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return s.personCASMissTx(ctx, tx, id)
 		}
@@ -965,9 +967,11 @@ func (s *Store) updatePersonDisplayNameOnce(
 			nameChanged = !previousName.Valid || previousName.String != *displayName
 		}
 
-		// An unchanged name keeps its owning inferred row, so the link stays.
+		// An unchanged non-inherited name keeps its owning inferred row, so
+		// the link stays. Saving a merge-inherited name explicitly releases
+		// both links without retiring the absorbed profile's name row.
 		releaseOwner := ""
-		if nameChanged {
+		if nameChanged || mergeOwnerID.Valid {
 			releaseOwner = "display_name_source_name_id = NULL,"
 		}
 		var updatedID int64
@@ -975,6 +979,7 @@ func (s *Store) updatePersonDisplayNameOnce(
 			err := tx.QueryRowContext(ctx, fmt.Sprintf(`
 				UPDATE persons
 				SET display_name = ?, %s
+				    display_name_source_merge_id = NULL,
 				    revision = revision + 1,
 				    vcard_projection_revision = vcard_projection_revision + 1,
 				    updated_at = %s
