@@ -36,7 +36,7 @@ func (w *Worker) withOperationGate(ctx context.Context, write func() error) erro
 	return write()
 }
 
-func withOperationGateValue[T any](w *Worker, ctx context.Context, write func() (T, error)) (T, error) {
+func withOperationGateValue[T any](ctx context.Context, w *Worker, write func() (T, error)) (T, error) {
 	var zero T
 	if w == nil || w.OperationGate == nil {
 		return write()
@@ -103,13 +103,13 @@ type gatedWorkStore struct {
 }
 
 func (g gatedWorkStore) EnsurePersonSweepWork(ctx context.Context, personID int64, forceAvailable bool) (bool, error) {
-	return withOperationGateValue(g.worker, ctx, func() (bool, error) {
+	return withOperationGateValue(ctx, g.worker, func() (bool, error) {
 		return g.inner.EnsurePersonSweepWork(ctx, personID, forceAvailable)
 	})
 }
 
 func (g gatedWorkStore) StartPersonSweepRun(ctx context.Context, input StartRun) (Run, error) {
-	return withOperationGateValue(g.worker, ctx, func() (Run, error) {
+	return withOperationGateValue(ctx, g.worker, func() (Run, error) {
 		return g.inner.StartPersonSweepRun(ctx, input)
 	})
 }
@@ -133,31 +133,31 @@ func (g gatedWorkStore) RebindPersonSweepAttempt(ctx context.Context, lease Leas
 }
 
 func (g gatedWorkStore) ReconcilePersonSweepWorkContext(ctx context.Context, request GapRequest) (GapResult, error) {
-	return withOperationGateValue(g.worker, ctx, func() (GapResult, error) {
+	return withOperationGateValue(ctx, g.worker, func() (GapResult, error) {
 		return g.inner.ReconcilePersonSweepWorkContext(ctx, request)
 	})
 }
 
 func (g gatedWorkStore) ClaimPersonSweep(ctx context.Context, request ClaimRequest) (*Lease, error) {
-	return withOperationGateValue(g.worker, ctx, func() (*Lease, error) {
+	return withOperationGateValue(ctx, g.worker, func() (*Lease, error) {
 		return g.inner.ClaimPersonSweep(ctx, request)
 	})
 }
 
 func (g gatedWorkStore) RenewPersonSweep(ctx context.Context, lease Lease, duration time.Duration) (*Lease, error) {
-	return withOperationGateValue(g.worker, ctx, func() (*Lease, error) {
+	return withOperationGateValue(ctx, g.worker, func() (*Lease, error) {
 		return g.inner.RenewPersonSweep(ctx, lease, duration)
 	})
 }
 
 func (g gatedWorkStore) EnsurePersonSweepCursors(ctx context.Context, keys []CursorKey) ([]Cursor, error) {
-	return withOperationGateValue(g.worker, ctx, func() ([]Cursor, error) {
+	return withOperationGateValue(ctx, g.worker, func() ([]Cursor, error) {
 		return g.inner.EnsurePersonSweepCursors(ctx, keys)
 	})
 }
 
 func (g gatedWorkStore) ReservePersonSweepBudget(ctx context.Context, input BudgetReservationRequest) (BudgetReservation, error) {
-	return withOperationGateValue(g.worker, ctx, func() (BudgetReservation, error) {
+	return withOperationGateValue(ctx, g.worker, func() (BudgetReservation, error) {
 		return g.inner.ReservePersonSweepBudget(ctx, input)
 	})
 }

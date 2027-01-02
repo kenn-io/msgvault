@@ -60,6 +60,7 @@ func (g *recordingGate) tryAcquireImmediate() bool {
 
 type gateAssertingWorkStore struct {
 	WorkStore
+
 	gate     *recordingGate
 	ungated  atomic.Int32
 	writeOps atomic.Int32
@@ -154,6 +155,7 @@ func (s *gateAssertingWorkStore) DeferPersonSweepAttempt(ctx context.Context, le
 
 type gateAssertingSink struct {
 	ClaimSink
+
 	gate    *recordingGate
 	ungated atomic.Int32
 }
@@ -296,6 +298,16 @@ func (gateTestAuthority) HasActivePersonCommitmentConsent(context.Context, strin
 	return true, nil
 }
 
+type gateTestHarness struct {
+	worker      Worker
+	rawStore    *workerFailureStore
+	gatedStore  *gateAssertingWorkStore
+	rawSink     *workerProductionSink
+	gatedSink   *gateAssertingSink
+	driver      *gateHookDriver
+	commitStore *gateCommitmentStore
+}
+
 func newGateTestWorker(
 	t *testing.T,
 	responses []DriverResponse,
@@ -303,7 +315,7 @@ func newGateTestWorker(
 	verifier SourceVerifier,
 	gate *recordingGate,
 	withCommitments bool,
-) (Worker, *workerFailureStore, *gateAssertingWorkStore, *workerProductionSink, *gateAssertingSink, *gateHookDriver, *gateCommitmentStore) {
+) gateTestHarness {
 	t.Helper()
 	config, catalog := workerTestConfig(t)
 	mutateTestProvider(&config, func(provider *ProviderConfig) { provider.AllowSensitive = true })
@@ -370,7 +382,15 @@ func newGateTestWorker(
 	if commitStore != nil {
 		worker.Commitments = commitStore
 	}
-	return worker, rawStore, gatedStore, rawSink, gatedSink, driver, commitStore
+	return gateTestHarness{
+		worker:      worker,
+		rawStore:    rawStore,
+		gatedStore:  gatedStore,
+		rawSink:     rawSink,
+		gatedSink:   gatedSink,
+		driver:      driver,
+		commitStore: commitStore,
+	}
 }
 
 func TestWorkerReleasesOperationGateDuringProviderCalls(t *testing.T) {
@@ -382,7 +402,7 @@ func TestWorkerReleasesOperationGateDuringProviderCalls(t *testing.T) {
 	gateHeldDuringCall := make([]bool, 3)
 	concurrentAcquired := make([]bool, 3)
 
-	worker, _, gatedStore, rawSink, gatedSink, driver, commitStore := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{
 			briefDriverResponse(json.RawMessage(`{"claims":[]}`), "req-extract"),
@@ -401,7 +421,7 @@ func TestWorkerReleasesOperationGateDuringProviderCalls(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+		_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 		done <- err
 	}()
 
@@ -419,24 +439,24 @@ func TestWorkerReleasesOperationGateDuringProviderCalls(t *testing.T) {
 	}
 	required.NoError(<-done)
 
-	checks.Equal(int32(3), driver.calls.Load())
+	checks.Equal(int32(3), h.driver.calls.Load())
 	checks.Equal([]bool{false, false, false}, gateHeldDuringCall, "operation gate must not be held during provider calls")
 	checks.Equal([]bool{true, true, true}, concurrentAcquired, "other saves must acquire the gate while waiting on the provider")
-	checks.Greater(gatedStore.writeOps.Load(), int32(0))
-	checks.Zero(gatedStore.ungated.Load(), "every work store write must hold the operation gate")
-	checks.Zero(gatedSink.ungated.Load(), "every sink write must hold the operation gate")
-	checks.Zero(commitStore.ungated.Load(), "every commitment write must hold the operation gate")
-	required.Len(rawSink.requests, 1)
-	checks.NotNil(rawSink.requests[0].Brief)
-	checks.Equal(1, commitStore.reserved)
-	checks.Equal(1, commitStore.settled)
-	checks.Len(commitStore.saved, 1)
+	checks.Positive(h.gatedStore.writeOps.Load())
+	checks.Zero(h.gatedStore.ungated.Load(), "every work store write must hold the operation gate")
+	checks.Zero(h.gatedSink.ungated.Load(), "every sink write must hold the operation gate")
+	checks.Zero(h.commitStore.ungated.Load(), "every commitment write must hold the operation gate")
+	required.Len(h.rawSink.requests, 1)
+	checks.NotNil(h.rawSink.requests[0].Brief)
+	checks.Equal(1, h.commitStore.reserved)
+	checks.Equal(1, h.commitStore.settled)
+	checks.Len(h.commitStore.saved, 1)
 }
 
 func TestWorkerFailsCleanlyWhenOperationGateRefuses(t *testing.T) {
 	gate := newRecordingGate()
 	gate.refuse.Store(true)
-	worker, _, gatedStore, rawSink, _, driver, _ := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{briefDriverResponse(json.RawMessage(`{"claims":[]}`), "req-extract")},
 		nil,
@@ -444,17 +464,17 @@ func TestWorkerFailsCleanlyWhenOperationGateRefuses(t *testing.T) {
 		gate,
 		false,
 	)
-	_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	require.ErrorIs(t, err, ErrOperationGateBusy)
-	assert.Zero(t, gatedStore.writeOps.Load(), "refused gate must prevent store writes")
-	assert.Zero(t, driver.calls.Load(), "refused gate must prevent provider calls")
-	assert.Empty(t, rawSink.requests)
+	assert.Zero(t, h.gatedStore.writeOps.Load(), "refused gate must prevent store writes")
+	assert.Zero(t, h.driver.calls.Load(), "refused gate must prevent provider calls")
+	assert.Empty(t, h.rawSink.requests)
 }
 
 func TestWorkerStopsExtractionRepairWhenSourceChanges(t *testing.T) {
 	checks, required := assert.New(t), require.New(t)
 	verifier := &mutableSourceVerifier{}
-	worker, rawStore, _, rawSink, _, driver, _ := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{
 			// Invalid output would normally trigger a repair call.
@@ -471,19 +491,19 @@ func TestWorkerStopsExtractionRepairWhenSourceChanges(t *testing.T) {
 		false,
 	)
 
-	_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	required.ErrorIs(err, ErrPersonSweepSourceChanged)
-	checks.Equal(int32(1), driver.calls.Load(), "repair request must not be sent after source text changed")
-	checks.Empty(rawSink.requests, "stale extraction must not be applied")
-	required.Len(rawStore.finalized, 1)
-	checks.Equal(FailureInvalidOutput, rawStore.finalized[0].Class)
+	checks.Equal(int32(1), h.driver.calls.Load(), "repair request must not be sent after source text changed")
+	checks.Empty(h.rawSink.requests, "stale extraction must not be applied")
+	required.Len(h.rawStore.finalized, 1)
+	checks.Equal(FailureInvalidOutput, h.rawStore.finalized[0].Class)
 }
 
 func TestWorkerRejectsExtractionApplyWhenSourceChanges(t *testing.T) {
 	checks, required := assert.New(t), require.New(t)
 	verifier := &mutableSourceVerifier{}
 	items := briefWorkerArchiveItems()
-	worker, rawStore, _, rawSink, _, driver, _ := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{
 			briefDriverResponse(json.RawMessage(`{"claims":[]}`), "req-extract-ok"),
@@ -499,19 +519,19 @@ func TestWorkerRejectsExtractionApplyWhenSourceChanges(t *testing.T) {
 		false,
 	)
 
-	_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	required.ErrorIs(err, ErrPersonSweepSourceChanged)
-	checks.Equal(int32(2), driver.calls.Load())
-	checks.Empty(rawSink.requests, "stale extraction must not be applied or advance cursors")
-	required.Len(rawStore.finalized, 1)
-	checks.Equal(FailureInvalidOutput, rawStore.finalized[0].Class)
+	checks.Equal(int32(2), h.driver.calls.Load())
+	checks.Empty(h.rawSink.requests, "stale extraction must not be applied or advance cursors")
+	required.Len(h.rawStore.finalized, 1)
+	checks.Equal(FailureInvalidOutput, h.rawStore.finalized[0].Class)
 }
 
 func TestWorkerStopsBriefRepairWhenSourceChanges(t *testing.T) {
 	checks, required := assert.New(t), require.New(t)
 	verifier := &mutableSourceVerifier{}
 	items := briefWorkerArchiveItems()
-	worker, _, _, rawSink, _, driver, _ := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{
 			briefDriverResponse(json.RawMessage(`{"claims":[]}`), "req-extract-ok"),
@@ -529,20 +549,20 @@ func TestWorkerStopsBriefRepairWhenSourceChanges(t *testing.T) {
 		false,
 	)
 
-	_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	required.NoError(err, "brief source change must preserve completed extraction")
-	checks.Equal(int32(2), driver.calls.Load(), "brief repair request must not be sent after source text changed")
-	required.Len(rawSink.requests, 1)
-	checks.Nil(rawSink.requests[0].Brief)
-	checks.Equal(FailureInvalidOutput, rawSink.requests[0].BriefFailureClass)
-	checks.False(rawSink.requests[0].BriefRetryAt.IsZero())
+	checks.Equal(int32(2), h.driver.calls.Load(), "brief repair request must not be sent after source text changed")
+	required.Len(h.rawSink.requests, 1)
+	checks.Nil(h.rawSink.requests[0].Brief)
+	checks.Equal(FailureInvalidOutput, h.rawSink.requests[0].BriefFailureClass)
+	checks.False(h.rawSink.requests[0].BriefRetryAt.IsZero())
 }
 
 func TestWorkerDropsBriefWhenSourceChangesBeforeApply(t *testing.T) {
 	checks, required := assert.New(t), require.New(t)
 	verifier := &mutableSourceVerifier{}
 	items := briefWorkerArchiveItems()
-	worker, _, _, rawSink, _, driver, _ := newGateTestWorker(
+	h := newGateTestWorker(
 		t,
 		[]DriverResponse{
 			briefDriverResponse(json.RawMessage(`{"claims":[]}`), "req-extract-ok"),
@@ -558,11 +578,11 @@ func TestWorkerDropsBriefWhenSourceChangesBeforeApply(t *testing.T) {
 		false,
 	)
 
-	_, err := worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
+	_, err := h.worker.Run(t.Context(), RunRequest{Kind: RunScheduled, Mode: RunIncremental, Limit: 1})
 	required.NoError(err, "brief source change must preserve completed extraction")
-	checks.Equal(int32(2), driver.calls.Load())
-	required.Len(rawSink.requests, 1)
-	checks.Nil(rawSink.requests[0].Brief, "stale brief must not be saved")
-	checks.Equal(FailureInvalidOutput, rawSink.requests[0].BriefFailureClass)
-	checks.False(rawSink.requests[0].BriefRetryAt.IsZero())
+	checks.Equal(int32(2), h.driver.calls.Load())
+	required.Len(h.rawSink.requests, 1)
+	checks.Nil(h.rawSink.requests[0].Brief, "stale brief must not be saved")
+	checks.Equal(FailureInvalidOutput, h.rawSink.requests[0].BriefFailureClass)
+	checks.False(h.rawSink.requests[0].BriefRetryAt.IsZero())
 }

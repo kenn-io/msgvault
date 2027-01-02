@@ -624,7 +624,7 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
-	recheck, err := withOperationGateValue(w, ctx, func() (ApplyMutationMetadata, error) {
+	recheck, err := withOperationGateValue(ctx, w, func() (ApplyMutationMetadata, error) {
 		return w.Sink.RecheckPersonSweepEvidence(withBriefEmailPins(ctx, w.briefEmailPins()), lease,
 			statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
 	})
@@ -779,7 +779,7 @@ func (w *Worker) runPerson(
 		generation := statusGeneration(lease.PersonID, profile, catalog, resolvedAt)
 		generation.SourceCursors = sourceCursors
 		generation.EvidenceStatusChanges = changes
-		applied, err := withOperationGateValue(w, ctx, func() (Lease, error) {
+		applied, err := withOperationGateValue(ctx, w, func() (Lease, error) {
 			return w.Sink.ApplyPersonSweepStatusOnly(ctx, StatusOnlyApplyRequest{
 				AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: generation,
 			})
