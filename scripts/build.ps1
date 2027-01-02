@@ -180,18 +180,7 @@ function Initialize-Arm64Toolchain {
     # mise verifies the checksum in mise.lock. Name the tool, because a bare
     # install also covers the tools in the user's own mise config.
     Invoke-Checked mise install 'github:mstorsjo/llvm-mingw' | Out-Host
-    $compilerDirectory = Split-Path -Parent (Invoke-Checked mise which aarch64-w64-mingw32-clang | Out-String).Trim()
-    $compilerTools = @(
-        (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang.exe'),
-        (Join-Path $compilerDirectory 'aarch64-w64-mingw32-clang++.exe'),
-        (Join-Path $compilerDirectory 'llvm-ar.exe'),
-        (Join-Path $compilerDirectory 'llvm-ranlib.exe')
-    )
-    $missingTools = $compilerTools | Where-Object { -not (Test-Path -LiteralPath $_) }
-    if ($missingTools) {
-        throw "ARM64 compiler tools were not found: $($missingTools -join ', ')"
-    }
-    return $compilerDirectory
+    return Split-Path -Parent (Invoke-Checked mise which aarch64-w64-mingw32-clang | Out-String).Trim()
 }
 
 function Initialize-Arm64DuckDB {
