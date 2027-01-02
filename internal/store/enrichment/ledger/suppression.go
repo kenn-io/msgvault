@@ -3,15 +3,19 @@ package ledger
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store/dbcore"
 )
+
+const minGlobalSuppressionSchemaVersion = 93
 
 type SuppressionReason string
 
@@ -127,6 +131,18 @@ func LoadAttemptIdentifiers(
 func RecheckSuppressions(
 	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest,
 ) error {
+	return recheckSuppressions(ctx, tx, input, false)
+}
+
+func RecheckDeletionSuppressions(
+	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest,
+) error {
+	return recheckSuppressions(ctx, tx, input, true)
+}
+
+func recheckSuppressions(
+	ctx context.Context, tx dbcore.BoundTx, input []personenrichment.SuppressionDigest, deletionOnly bool,
+) error {
 	if len(input) == 0 {
 		return nil
 	}
@@ -161,12 +177,24 @@ func RecheckSuppressions(
 			return err
 		}
 		var suppressed bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM person_enrichment_suppressions
-			WHERE provider_namespace = ? AND identifier_class = ?
-			  AND normalization_version = ? AND key_id = ? AND digest = ?)`,
-			digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
-			digest.KeyID, digest.Digest).Scan(&suppressed); err != nil {
+		var err error
+		if deletionOnly {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM person_enrichment_suppressions
+				WHERE provider_namespace = ? AND identifier_class = ?
+				  AND normalization_version = ? AND key_id = ? AND digest = ?
+				  AND reason = ?)`,
+				digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
+				digest.KeyID, digest.Digest, SuppressionDeletion).Scan(&suppressed)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM person_enrichment_suppressions
+				WHERE provider_namespace = ? AND identifier_class = ?
+				  AND normalization_version = ? AND key_id = ? AND digest = ?)`,
+				digest.ProviderNamespace, digest.IdentifierClass, digest.NormalizationVersion,
+				digest.KeyID, digest.Digest).Scan(&suppressed)
+		}
+		if err != nil {
 			return fmt.Errorf("recheck checked person enrichment suppression: %w", err)
 		}
 		if suppressed {
@@ -176,15 +204,23 @@ func RecheckSuppressions(
 	return nil
 }
 
-// InsertSuppressions inserts already validated digest-only
-// suppressions in deterministic lock order. It intentionally treats an exact
-// existing tuple as sufficient: an earlier opt-out or DSR record must not make
-// a later person deletion fail or rewrite the original audit metadata.
+// InsertSuppressions inserts already validated digest-only suppressions in
+// deterministic lock order. An existing tuple is preserved without rewriting
+// its original audit metadata, except that a later deletion upgrades an
+// earlier non-deletion reason so cross-provider deletion checks see it.
 func InsertSuppressions(
 	ctx context.Context,
 	tx dbcore.BoundTx,
 	inputs []SuppressionInput,
 ) error {
+	for i := range inputs {
+		if inputs[i].ProviderNamespace == personenrichment.GlobalSuppressionNamespace {
+			if err := requireGlobalSuppressionSchemaVersion(ctx, tx); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	sort.Slice(inputs, func(i, j int) bool {
 		return personEnrichmentSuppressionLockKey(
 			inputs[i].ProviderNamespace, inputs[i].IdentifierClass,
@@ -209,12 +245,40 @@ func InsertSuppressions(
 				 key_id, digest, reason, actor)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (provider_namespace, identifier_class, normalization_version,
-			             key_id, digest) DO NOTHING`,
+			             key_id, digest) DO UPDATE SET
+				reason = excluded.reason
+			WHERE excluded.reason = ?
+			  AND person_enrichment_suppressions.reason <> ?`,
 			input.ProviderNamespace, input.IdentifierClass, input.NormalizationVersion,
 			input.KeyID, input.Digest, input.Reason, input.Actor,
+			SuppressionDeletion, SuppressionDeletion,
 		); err != nil {
 			return fmt.Errorf("insert person enrichment suppression %d: %w", i, err)
 		}
+	}
+	return nil
+}
+
+func requireGlobalSuppressionSchemaVersion(
+	ctx context.Context, tx dbcore.BoundTx,
+) error {
+	var raw string
+	err := tx.QueryRowContext(ctx,
+		`SELECT value FROM archive_metadata WHERE key = 'schema_version'`,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf(
+			"global person enrichment suppressions require archive schema version %d; finish the archive upgrade first",
+			minGlobalSuppressionSchemaVersion)
+	}
+	if err != nil {
+		return fmt.Errorf("check archive schema version before global person enrichment suppression: %w", err)
+	}
+	version, err := strconv.Atoi(raw)
+	if err != nil || version < minGlobalSuppressionSchemaVersion {
+		return fmt.Errorf(
+			"global person enrichment suppressions require archive schema version %d (found %q); finish the archive upgrade first",
+			minGlobalSuppressionSchemaVersion, raw)
 	}
 	return nil
 }
@@ -249,10 +313,12 @@ func ValidateSuppressionInput(
 func ValidateSuppressionLookup(
 	lookup personenrichment.SuppressionLookup,
 ) error {
-	kind, _, ok := strings.Cut(lookup.ProviderNamespace, ":")
-	if !ok || !ValidProviderNamespace(lookup.ProviderNamespace, kind) ||
-		(kind != personenrichment.ProviderExa && kind != personenrichment.ProviderSixtyfour) {
-		return errors.New("person enrichment suppression has invalid provider namespace")
+	if lookup.ProviderNamespace != personenrichment.GlobalSuppressionNamespace {
+		kind, _, ok := strings.Cut(lookup.ProviderNamespace, ":")
+		if !ok || !ValidProviderNamespace(lookup.ProviderNamespace, kind) ||
+			(kind != personenrichment.ProviderExa && kind != personenrichment.ProviderSixtyfour) {
+			return errors.New("person enrichment suppression has invalid provider namespace")
+		}
 	}
 	if !ValidSuppressionClass(lookup.IdentifierClass) {
 		return fmt.Errorf("invalid person enrichment suppression class %q", lookup.IdentifierClass)

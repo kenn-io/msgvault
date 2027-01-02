@@ -40,7 +40,7 @@ func TestDeletePersonWithEnrichmentSuppressionsCopiesDigestsAndCascades(t *testi
 	} {
 		checks.Equal(int64(0), enrichmentTableCount(t, f.store, table), table)
 	}
-	checks.Equal(int64(3), enrichmentTableCount(t, f.store, "person_enrichment_suppressions"))
+	checks.Equal(int64(4), enrichmentTableCount(t, f.store, "person_enrichment_suppressions"))
 }
 
 func TestDeletePersonWithEnrichmentSuppressionsRollsBackOnSuppressionFailure(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,12 +163,16 @@ func TestPersonEnrichmentGateLoadsStableStoredCredentialOnlyAfterSuppression(t *
 	keyID, err := hasher.KeyID()
 	requirements.NoError(err)
 	events := []string{}
+	var installOnce sync.Once
 	suppressions := &installingEnrichmentSuppression{
 		events: &events, keyID: keyID,
 		install: func() error {
-			_, putErr := providercredentials.Put(cfg.TokensDir(), empty.ETag,
-				providercredentials.PersonEnrichmentID(profile.Name), profile.Endpoint,
-				"stored-after-suppression")
+			var putErr error
+			installOnce.Do(func() {
+				_, putErr = providercredentials.Put(cfg.TokensDir(), empty.ETag,
+					providercredentials.PersonEnrichmentID(profile.Name), profile.Endpoint,
+					"stored-after-suppression")
+			})
 			return putErr
 		},
 	}
@@ -183,7 +188,7 @@ func TestPersonEnrichmentGateLoadsStableStoredCredentialOnlyAfterSuppression(t *
 	})
 	requirements.NoError(err)
 	assert.Equal(t, "stored-after-suppression", authorization.Credential)
-	assert.Equal(t, []string{"consent", "key_ids", "suppression"}, events)
+	assert.Equal(t, []string{"consent", "key_ids", "suppression", "suppression"}, events)
 }
 
 func TestDefaultCLIProxyLookupsNeverForwardStoredCredentials(t *testing.T) {

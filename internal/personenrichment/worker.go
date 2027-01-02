@@ -368,8 +368,11 @@ func (w *Worker) beginAndStart(
 			RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 			PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 			PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
-			HardCostCap: profileHasHardCostCap(profile), GuaranteedMaxCost: guaranteed,
-			CheckedIdentifiers: authorization.CheckedIdentifiers,
+			HardCostCap:                      profileHasHardCostCap(profile),
+			GuaranteedMaxCost:                guaranteed,
+			RequireActiveConsent:             true,
+			CheckedIdentifiers:               authorization.CheckedIdentifiers,
+			LegacyDeletionCheckedIdentifiers: authorization.LegacyDeletionCheckedIdentifiers,
 		})
 	})
 	if err != nil {
@@ -380,14 +383,20 @@ func (w *Worker) beginAndStart(
 		if errors.Is(err, ErrSuppressed) {
 			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "suppressed")
 		}
-		if errors.Is(err, ErrAccountingDisabled) {
+		if errors.Is(err, ErrConsentRequired) || errors.Is(err, ErrAccountingDisabled) {
 			return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "policy")
+		}
+		if errors.Is(err, ErrStaleLease) {
+			// BeginAttempt detached the pre-attempt work row after a fresh trigger
+			// (such as a person edit or immediate revoke+re-grant) or lease reclaim;
+			// return cleanly so the scheduler loop can claim any remaining fresh work.
+			return nil
 		}
 		return fmt.Errorf("begin person enrichment attempt: %w", err)
 	}
 	lease.Token = attempt.Token
 	lease.ActiveAttempt = attempt
-	return w.startAttempt(ctx, lease, request, profile, config, provider, knownIDs)
+	return w.startAttempt(ctx, lease, request, profile, config, provider, authorization, knownIDs)
 }
 
 func guaranteedCharge(
@@ -429,7 +438,7 @@ func (w *Worker) resumeAttempt(
 	switch active.State {
 	case "retry_wait":
 		if active.JobID != "" {
-			return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
+			return w.pollAttempt(ctx, lease, request, profile, config, provider, authorization, knownIDs)
 		}
 		if active.RequestID != "" {
 			return w.work.MarkUncertainStart(ctx, lease.Token,
@@ -444,23 +453,33 @@ func (w *Worker) resumeAttempt(
 				RunID: lease.RunID, PersonID: lease.PersonID, ProfileFingerprint: lease.ProfileFingerprint,
 				PayloadHash: hashes.PayloadHash, RequestHash: hashes.RequestHash,
 				PersonRevision: input.PersonRevision, Trigger: lease.Trigger,
-				HardCostCap:        profileHasHardCostCap(profile),
-				GuaranteedMaxCost:  durableGuaranteedCost(active),
-				CheckedIdentifiers: authorization.CheckedIdentifiers,
+				HardCostCap:                      profileHasHardCostCap(profile),
+				GuaranteedMaxCost:                durableGuaranteedCost(active),
+				RequireActiveConsent:             true,
+				CheckedIdentifiers:               authorization.CheckedIdentifiers,
+				LegacyDeletionCheckedIdentifiers: authorization.LegacyDeletionCheckedIdentifiers,
 			})
 		})
 		if err != nil {
+			if errors.Is(err, ErrSuppressed) {
+				return w.work.MarkTerminal(ctx, lease.Token,
+					safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before retry"))
+			}
+			if errors.Is(err, ErrConsentRequired) {
+				return w.work.MarkTerminal(ctx, lease.Token,
+					safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before retry"))
+			}
 			return err
 		}
 		lease.Token = attempt.Token
 		lease.ActiveAttempt = attempt
-		return w.startAttempt(ctx, lease, request, profile, config, provider, knownIDs)
+		return w.startAttempt(ctx, lease, request, profile, config, provider, authorization, knownIDs)
 	case "pending":
 		if active.JobID == "" {
 			return w.work.MarkUncertainStart(ctx, lease.Token,
 				safeFailure(FailureUncertainStart, 0, active.RequestID, "jobless start cannot be replayed"))
 		}
-		return w.pollAttempt(ctx, lease, request, profile, config, provider, knownIDs)
+		return w.pollAttempt(ctx, lease, request, profile, config, provider, authorization, knownIDs)
 	default:
 		return w.work.MarkTerminal(ctx, lease.Token,
 			safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid durable attempt state"))
@@ -481,18 +500,22 @@ func (w *Worker) startAttempt(
 	profile ProviderProfile,
 	config ProviderConfig,
 	provider Provider,
+	authorization Authorization,
 	knownIDs []string,
 ) error {
-	if err := w.work.AuthorizeAttemptDispatch(lease.held, lease.Token); err != nil {
-		if errors.Is(err, ErrSuppressed) {
+	authErr := w.work.AuthorizeAttemptDispatch(
+		lease.held, lease.Token, authorization.LegacyDeletionCheckedIdentifiers...,
+	)
+	if authErr != nil {
+		if errors.Is(authErr, ErrSuppressed) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, "", "enrichment suppressed before dispatch"))
 		}
-		if errors.Is(err, ErrConsentRequired) {
+		if errors.Is(authErr, ErrConsentRequired) {
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, "", "enrichment consent revoked before dispatch"))
 		}
-		return fmt.Errorf("authorize person enrichment dispatch: %w", err)
+		return fmt.Errorf("authorize person enrichment dispatch: %w", authErr)
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
 	started, err := provider.Start(callCtx, request)
@@ -512,14 +535,19 @@ func (w *Worker) startAttempt(
 			return err
 		}
 		lease.ActiveAttempt = durableAttemptFromStart(lease, started)
-		return w.work.SchedulePoll(ctx, lease.Token, Result{
+		err := w.work.SchedulePoll(ctx, lease.Token, Result{
 			State: ResultPending, RequestID: started.RequestID, JobID: started.JobID,
 			PollAfter: started.PollAfter, AdapterVersion: started.AdapterVersion,
 			SchemaVersion: started.SchemaVersion, GeneratedSchema: started.GeneratedSchema,
 			GeneratedSchemaHash: started.GeneratedSchemaHash,
 		})
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, 0, started.RequestID, "enrichment consent revoked during start"))
+		}
+		return err
 	}
-	return w.completeAttempt(ctx, lease, request, profile, knownIDs, *started.Result)
+	return w.completeAttempt(ctx, lease, request, profile, authorization, knownIDs, *started.Result)
 }
 
 func validateStartedAttempt(started Attempt, request Request) error {
@@ -580,6 +608,7 @@ func (w *Worker) pollAttempt(
 	profile ProviderProfile,
 	config ProviderConfig,
 	provider Provider,
+	authorization Authorization,
 	knownIDs []string,
 ) error {
 	active := lease.ActiveAttempt
@@ -594,16 +623,20 @@ func (w *Worker) pollAttempt(
 		GeneratedSchemaHash: active.GeneratedSchemaHash,
 		ProgramFingerprint:  active.ProgramFingerprint, Targets: cloneDurableAttemptTargets(active.Targets),
 	}
-	if err := w.work.AuthorizeAttemptPoll(lease.held, lease.Token); err != nil {
+	pollAuthErr := w.work.AuthorizeAttemptPoll(
+		lease.held, lease.Token, authorization.CheckedIdentifiers,
+		authorization.LegacyDeletionCheckedIdentifiers...,
+	)
+	if pollAuthErr != nil {
 		switch {
-		case errors.Is(err, ErrSuppressed):
+		case errors.Is(pollAuthErr, ErrSuppressed):
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureSuppressed, 0, active.RequestID, "enrichment suppressed before poll"))
-		case errors.Is(err, ErrConsentRequired):
+		case errors.Is(pollAuthErr, ErrConsentRequired):
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailurePolicy, 0, active.RequestID, "enrichment consent revoked before poll"))
 		default:
-			return fmt.Errorf("authorize person enrichment poll: %w", err)
+			return fmt.Errorf("authorize person enrichment poll: %w", pollAuthErr)
 		}
 	}
 	callCtx, cancel := context.WithTimeout(lease.held, config.RequestTimeout)
@@ -626,9 +659,14 @@ func (w *Worker) pollAttempt(
 			return w.work.MarkTerminal(ctx, lease.Token,
 				safeFailure(FailureInvalidOutput, 0, active.RequestID, "invalid provider poll delay"))
 		}
-		return w.work.SchedulePoll(ctx, lease.Token, result)
+		err := w.work.SchedulePoll(ctx, lease.Token, result)
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, 0, active.RequestID, "enrichment consent revoked during poll"))
+		}
+		return err
 	}
-	return w.completeAttempt(ctx, lease, request, profile, knownIDs, result)
+	return w.completeAttempt(ctx, lease, request, profile, authorization, knownIDs, result)
 }
 
 func validateDurablePollAttempt(active *DurableAttempt) error {
@@ -684,6 +722,7 @@ func (w *Worker) completeAttempt(
 	lease WorkLease,
 	request Request,
 	profile ProviderProfile,
+	authorization Authorization,
 	knownIDs []string,
 	result Result,
 ) error {
@@ -691,12 +730,22 @@ func (w *Worker) completeAttempt(
 	for i, id := range knownIDs {
 		verified[i] = ProviderPersonID{ID: id}
 	}
+	var legacyDeletionNamespaces []string
+	if lister, ok := w.gate.Suppressions.(LegacySuppressionNamespaceLister); ok {
+		legacy, err := lister.ListLegacyPersonEnrichmentSuppressionNamespacesContext(ctx)
+		if err != nil {
+			return fmt.Errorf("load legacy person enrichment suppression namespaces: %w", err)
+		}
+		legacyDeletionNamespaces = legacy.DeletionNamespaces
+	}
 	assessment := AssessIdentity(request, result, verified)
 	commit, err := NewClaimCommit(ClaimCommitInput{
 		AttemptID: lease.Token.AttemptID, RunID: lease.RunID, PersonID: lease.PersonID,
 		LeaseFence: lease.Token.Fence, ProfileFingerprint: lease.ProfileFingerprint,
 		ProviderNamespace: profile.ProviderNamespace, RequestHash: request.RequestHash,
-		IdentityAssessment: assessment,
+		IdentityAssessment:               assessment,
+		LegacyDeletionNamespaces:         legacyDeletionNamespaces,
+		LegacyDeletionCheckedIdentifiers: authorization.LegacyDeletionCheckedIdentifiers,
 	}, result, w.gate.Hasher)
 	if err != nil {
 		return w.work.MarkTerminal(ctx, lease.Token,
@@ -731,9 +780,14 @@ func (w *Worker) persistProviderFailure(
 		if delay <= 0 {
 			delay = time.Millisecond
 		}
-		return w.work.ScheduleRetry(ctx, lease.Token, RetryUpdate{
+		err = w.work.ScheduleRetry(ctx, lease.Token, RetryUpdate{
 			Failure: failure, NextActionAt: w.options.Clock().UTC().Add(delay),
 		})
+		if errors.Is(err, ErrConsentRequired) {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, failure.HTTPStatus, failure.ProviderRequestID, "enrichment consent revoked before retry"))
+		}
+		return err
 	}
 	return w.work.MarkTerminal(ctx, lease.Token, failure)
 }
@@ -817,7 +871,17 @@ func (w *Worker) releaseRetry(
 	if input != nil {
 		release.PersonRevision = input.PersonRevision
 	}
-	return w.work.ReleaseWork(ctx, lease.Token, release)
+	err = w.work.ReleaseWork(ctx, lease.Token, release)
+	if errors.Is(err, ErrConsentRequired) {
+		if lease.ActiveAttempt != nil {
+			return w.work.MarkTerminal(ctx, lease.Token,
+				safeFailure(FailurePolicy, 0, "", "enrichment consent revoked"))
+		}
+		return w.work.ReleaseWork(ctx, lease.Token, WorkRelease{
+			Outcome: "policy", PersonRevision: release.PersonRevision,
+		})
+	}
+	return err
 }
 
 func activeAttemptCount(lease WorkLease) int64 {

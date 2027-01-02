@@ -10,7 +10,8 @@ import (
 	"go.kenn.io/msgvault/internal/store/enrichment/ledger"
 )
 
-// DeletionDigests snapshots current identifiers for every persisted provider namespace.
+// DeletionDigests snapshots current identifiers for cross-provider opt-out and
+// deletion suppression, plus provider-scoped opaque IDs for persisted providers.
 func DeletionDigests(
 	ctx context.Context, st *store.Store,
 	personID int64,
@@ -79,37 +80,38 @@ func DeletionDigests(
 		})
 		return nil
 	}
+	// Values that cannot be normalized can never be sent in a lookup request,
+	// so skip them instead of blocking opt-out or person deletion.
+	appendEligible := func(namespace string, class personenrichment.SuppressionIdentifierClass, values ...string) {
+		_ = appendDigest(namespace, class, values...)
+	}
+
+	global := personenrichment.GlobalSuppressionNamespace
+	for i := range input.Emails {
+		appendEligible(global, personenrichment.SuppressionEmail, input.Emails[i].Value)
+	}
+	for i := range input.Phones {
+		appendEligible(global, personenrichment.SuppressionPhone, input.Phones[i].Value)
+	}
+	for i := range input.PublicProfileURLs {
+		appendEligible(global, personenrichment.SuppressionPublicProfileURL, input.PublicProfileURLs[i].Value)
+	}
+	for i := range input.Names {
+		for _, embeddedEmail := range personenrichment.ExtractEmbeddedEmails(input.Names[i].Value) {
+			appendEligible(global, personenrichment.SuppressionEmail, embeddedEmail)
+		}
+		for j := range input.CurrentCompanies {
+			appendEligible(global, personenrichment.SuppressionNameCompany,
+				input.Names[i].Value, input.CurrentCompanies[j].Value)
+		}
+	}
+	for _, uid := range input.PersonUIDs {
+		if err := appendDigest(global, personenrichment.SuppressionProviderPersonID,
+			personenrichment.LocalPersonIdentifier(uid)); err != nil {
+			return nil, 0, fmt.Errorf("normalize person ID for deletion: %w", err)
+		}
+	}
 	for _, namespace := range namespaces {
-		for i := range input.Emails {
-			if err := appendDigest(namespace, personenrichment.SuppressionEmail, input.Emails[i].Value); err != nil {
-				return nil, 0, fmt.Errorf("normalize current email for deletion: %w", err)
-			}
-		}
-		for i := range input.Phones {
-			if err := appendDigest(namespace, personenrichment.SuppressionPhone, input.Phones[i].Value); err != nil {
-				return nil, 0, fmt.Errorf("normalize current phone for deletion: %w", err)
-			}
-		}
-		for i := range input.PublicProfileURLs {
-			if err := appendDigest(namespace, personenrichment.SuppressionPublicProfileURL,
-				input.PublicProfileURLs[i].Value); err != nil {
-				return nil, 0, fmt.Errorf("normalize current public profile URL for deletion: %w", err)
-			}
-		}
-		for i := range input.Names {
-			for j := range input.CurrentCompanies {
-				if err := appendDigest(namespace, personenrichment.SuppressionNameCompany,
-					input.Names[i].Value, input.CurrentCompanies[j].Value); err != nil {
-					return nil, 0, fmt.Errorf("normalize current name-company identity for deletion: %w", err)
-				}
-			}
-		}
-		for _, uid := range input.PersonUIDs {
-			if err := appendDigest(namespace, personenrichment.SuppressionProviderPersonID,
-				personenrichment.LocalPersonIdentifier(uid)); err != nil {
-				return nil, 0, fmt.Errorf("normalize person ID for deletion: %w", err)
-			}
-		}
 		providerIDs, loadErr := enrichment.New(st).LoadProviderPersonIDs(ctx, personID, namespace)
 		if loadErr != nil {
 			return nil, 0, loadErr

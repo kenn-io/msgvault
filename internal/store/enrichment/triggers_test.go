@@ -1302,3 +1302,44 @@ func TestApplyPersonProfilePatchPublishesIdentityEnrichment(t *testing.T) {
 	requirements.Len(work, 1)
 	checks.Equal("revision:"+strconv.FormatInt(patched.Person.Revision, 10), work[0].TriggerGeneration)
 }
+
+func TestPersonEnrichmentRevokeAndRenewLeaseDoNotDeadlock(t *testing.T) {
+	requirements := require.New(t)
+	checks := assert.New(t)
+	ctx := t.Context()
+
+	// Exercise concurrent consent revocation (cancelPersonEnrichmentTx) and
+	// RenewLease on an active leased attempt across multiple rounds to confirm
+	// both lock person_enrichment_work before person_enrichment_attempts.
+	for i := range 5 {
+		f := newEnrichmentWorkFixture(t)
+		run := f.startRun(t, "revoke-renew-"+strconv.Itoa(i))
+		f.enqueue(t)
+		lease := f.claim(t, run.ID, "worker-"+strconv.Itoa(i))
+		attempt, _, err := f.repo.BeginAttempt(ctx, lease.Token, testAttemptStart(&f, run.ID, "a"))
+		requirements.NoError(err)
+
+		start := make(chan struct{})
+		revokeErrCh := make(chan error, 1)
+		renewErrCh := make(chan error, 1)
+		go func() {
+			<-start
+			_, revokeErr := f.repo.RevokePersonEnrichmentConsent(ctx, f.profile.Fingerprint, "test-revoke")
+			revokeErrCh <- revokeErr
+		}()
+		go func() {
+			<-start
+			renewErrCh <- f.repo.RenewLease(ctx, attempt.Token, f.now.Add(10*time.Minute))
+		}()
+		close(start)
+
+		requirements.NoError(<-revokeErrCh)
+		requirements.NoError(<-renewErrCh)
+
+		var failureClass string
+		requirements.NoError(f.store.DB().QueryRowContext(ctx, f.store.Rebind(
+			`SELECT COALESCE(failure_class, '') FROM person_enrichment_attempts WHERE id = ?`),
+			attempt.ID).Scan(&failureClass))
+		checks.Equal(string(personenrichment.FailurePolicy), failureClass)
+	}
+}
