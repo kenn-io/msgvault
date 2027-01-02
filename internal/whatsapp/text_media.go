@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
@@ -21,32 +22,65 @@ import (
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
-const textMediaLimit = 100 << 20
+const (
+	textMediaLimit               = 100 << 20
+	maxLocalizedMarkerLabelRunes = 64
+)
 
-var textAttached = regexp.MustCompile(`^<\s*attached:\s*(.+?)\s*>$`)
-var textOmitted = regexp.MustCompile(`\x{200e}[\p{L} ]{2,40} omitted(?: \x{200e}<This message was edited>)?$`)
+var (
+	textAttached          = regexp.MustCompile(`^<\s*attached:\s*(.+?)\s*>$`)
+	textLocalizedAttached = regexp.MustCompile(`^<\s*([^<>:：/\\]+?)\s*[:：]\s*(.+?)\s*>$`)
+	textOmitted           = regexp.MustCompile(`\x{200e}[\p{L} ]{2,40} omitted(?: \x{200e}<This message was edited>)?$`)
+)
 
 // importTextMedia archives the files one message refers to. blobs is nil if the
 // import has no attachment directory, and then no recorded file can be found.
 func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstore.Store, root *os.Root, messageID int64, body string, opts TextOptions, summary *TextSummary) error {
 	var existing map[string]string // Content hashes by source part key.
+	loadExisting := func() (map[string]string, error) {
+		if existing != nil {
+			return existing, nil
+		}
+		refs, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
+		if err != nil {
+			return nil, err
+		}
+		existing = make(map[string]string, len(refs))
+		for _, a := range refs {
+			existing[a.SourcePartKey] = a.ContentHash
+		}
+		return existing, nil
+	}
+
 	for line := range strings.SplitSeq(body, "\n") {
-		marker := strings.TrimSpace(strings.TrimLeft(line, "\u200e\u200f"))
-		if strings.EqualFold(marker, "<Media omitted>") || textOmitted.MatchString(strings.TrimSpace(line)) {
+		trimmedLine := strings.TrimSpace(line)
+		marker := strings.TrimSpace(strings.Trim(trimmedLine, "\u200e\u200f"))
+		if strings.EqualFold(marker, "<Media omitted>") || textOmitted.MatchString(trimmedLine) {
 			summary.MediaOmitted++
 			continue
 		}
-		// iPhone document lines put the file name and page count before the marker,
-		// which U+200E sets apart from typed text.
-		if i := strings.Index(marker, "\u200e<attached"); i >= 0 {
-			marker = marker[i+len("\u200e"):]
-		}
-		marker = strings.TrimSuffix(marker, " \u200e<This message was edited>")
-		ref := ""
-		if match := textAttached.FindStringSubmatch(marker); match != nil {
-			ref = strings.TrimSpace(match[1])
-		} else if name, ok := strings.CutSuffix(marker, " (file attached)"); ok {
-			ref = name
+		marker = stripTextEditedSuffix(marker)
+		marker = trimIPhoneMarkerPrefix(marker)
+
+		ref, explicit := matchEnglishTextMediaMarker(marker)
+		if !explicit {
+			candidate := extractLocalizedTextMediaCandidate(marker)
+			if candidate != "" && candidate != "." && validTextExportPath(candidate) {
+				if st != nil {
+					recordedMap, err := loadExisting()
+					if err != nil {
+						return err
+					}
+					if recordedMap["whatsapp_txt:"+textHash(candidate)] != "" {
+						ref = candidate
+					}
+				}
+				if ref == "" && root != nil {
+					if _, err := root.Lstat(candidate); err == nil {
+						ref = candidate
+					}
+				}
+			}
 		}
 		if ref == "" {
 			if strings.HasPrefix(marker, "<") && (strings.Contains(marker, "attached") || strings.Contains(marker, "omitted")) {
@@ -59,23 +93,17 @@ func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstor
 		}
 		// Export paths are portable relative names; deny Windows drives/backslashes
 		// as well as POSIX traversal, before opening anything under the supplied root.
-		if !fs.ValidPath(ref) || strings.ContainsAny(ref, "\\:\x00") {
+		if !validTextExportPath(ref) {
 			report(errors.New("invalid export path"))
 			summary.MediaSkipped++
 			continue
 		}
-		if existing == nil {
-			refs, err := st.MessageMIMEAttachmentsContext(ctx, messageID)
-			if err != nil {
-				return err
-			}
-			existing = make(map[string]string, len(refs))
-			for _, a := range refs {
-				existing[a.SourcePartKey] = a.ContentHash
-			}
+		recordedMap, err := loadExisting()
+		if err != nil {
+			return err
 		}
 		key := "whatsapp_txt:" + textHash(ref)
-		recorded := existing[key]
+		recorded := recordedMap[key]
 		if recorded != "" && blobs != nil {
 			readable, err := textMediaReadable(ctx, blobs, recorded)
 			if err != nil {
@@ -197,4 +225,103 @@ func restoreTextMedia(ctx context.Context, st *store.Store, dir string, f *os.Fi
 	}
 	// An index entry for a lost pack would hide the restored loose file.
 	return true, packcatalog.New(st).DeletePackIndexEntryContext(ctx, hash)
+}
+
+func validTextExportPath(ref string) bool {
+	return fs.ValidPath(ref) && !strings.ContainsAny(ref, "\\:\x00")
+}
+
+// stripTextEditedSuffix removes a trailing WhatsApp edited-message marker when
+// it follows an attachment marker.
+func stripTextEditedSuffix(marker string) string {
+	if stripped, ok := strings.CutSuffix(marker, " \u200e<This message was edited>"); ok {
+		return strings.TrimRight(stripped, " \t\u200e\u200f")
+	}
+	if !strings.HasSuffix(marker, ">") {
+		return marker
+	}
+	idx := strings.LastIndex(marker, " \u200e<")
+	if rIdx := strings.LastIndex(marker, " \u200f<"); rIdx > idx {
+		idx = rIdx
+	}
+	if idx < 0 {
+		return marker
+	}
+	// Require a closing marker delimiter immediately before the note so
+	// malformed lines like "Plan.pdf \u200e<attached 00000013-Plan.pdf>" stay intact.
+	before := strings.TrimRight(marker[:idx], " \t\u200e\u200f")
+	if !strings.HasSuffix(before, ">") && !strings.HasSuffix(before, ")") && !strings.HasSuffix(before, "）") {
+		return marker
+	}
+	note := marker[idx+len(" \u200e<") : len(marker)-1]
+	if note == "" || strings.ContainsAny(note, "<>:：") || utf8.RuneCountInString(note) > maxLocalizedMarkerLabelRunes {
+		return marker
+	}
+	return before
+}
+
+// trimIPhoneMarkerPrefix strips the filename and page count that iPhone
+// document exports place before an invisible U+200E/U+200F-prefixed marker.
+func trimIPhoneMarkerPrefix(marker string) string {
+	idx := strings.LastIndex(marker, "\u200e<")
+	if rIdx := strings.LastIndex(marker, "\u200f<"); rIdx > idx {
+		idx = rIdx
+	}
+	if idx >= 0 {
+		return marker[idx+len("\u200e"):]
+	}
+	return marker
+}
+
+func matchEnglishTextMediaMarker(marker string) (string, bool) {
+	if match := textAttached.FindStringSubmatch(marker); match != nil {
+		return strings.TrimSpace(strings.Trim(match[1], "\u200e\u200f")), true
+	}
+	if name, ok := strings.CutSuffix(marker, " (file attached)"); ok {
+		return strings.Trim(name, "\u200e\u200f"), true
+	}
+	return "", false
+}
+
+// extractLocalizedTextMediaCandidate parses non-English WhatsApp attachment
+// shapes (<label: NAME>, NAME (label), NAME（label）) without hardcoding locale
+// strings. Callers verify the candidate against the media directory or archive.
+func extractLocalizedTextMediaCandidate(marker string) string {
+	if match := textLocalizedAttached.FindStringSubmatch(marker); match != nil {
+		label := strings.TrimSpace(strings.Trim(match[1], "\u200e\u200f"))
+		if label != "" && utf8.RuneCountInString(label) <= maxLocalizedMarkerLabelRunes {
+			return strings.TrimSpace(strings.Trim(match[2], "\u200e\u200f"))
+		}
+	}
+	if name, ok := cutLocalizedParenSuffix(marker, "(", ")", true); ok {
+		return name
+	}
+	if name, ok := cutLocalizedParenSuffix(marker, "（", "）", false); ok {
+		return name
+	}
+	return ""
+}
+
+func cutLocalizedParenSuffix(marker, openDelim, closeDelim string, requireSpace bool) (string, bool) {
+	trimmed, ok := strings.CutSuffix(marker, closeDelim)
+	if !ok {
+		return "", false
+	}
+	idx := strings.LastIndex(trimmed, openDelim)
+	if idx <= 0 {
+		return "", false
+	}
+	before := strings.TrimRight(trimmed[:idx], "\u200e\u200f")
+	if requireSpace && !strings.HasSuffix(before, " ") && !strings.HasSuffix(before, "\t") {
+		return "", false
+	}
+	label := strings.TrimSpace(strings.Trim(trimmed[idx+len(openDelim):], "\u200e\u200f"))
+	if label == "" || strings.ContainsAny(label, "/\\<>()（）") || utf8.RuneCountInString(label) > maxLocalizedMarkerLabelRunes {
+		return "", false
+	}
+	name := strings.TrimSpace(strings.Trim(before, "\u200e\u200f"))
+	if name == "" {
+		return "", false
+	}
+	return name, true
 }

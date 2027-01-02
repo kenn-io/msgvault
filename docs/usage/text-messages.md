@@ -149,11 +149,13 @@ date order or timezone.
   message body. Inputs are bounded to 128 MiB, 250,000 records, and 1 MiB per
   record.
 - **Media.** WhatsApp's `<attached: NAME>` and whole-line
-  `NAME (file attached)` markers resolve inside `--media-dir` (regular files up
-  to 100 MiB, rejecting path traversal and symlinks outside the directory).
-  `<attached: NAME>` must start the line or follow the invisible U+200E mark
-  after an iPhone document's name and page count. Only the edited-message note
-  may come after it.
+  `NAME (file attached)` markers—as well as localized `<label: NAME>` and
+  `NAME (label)` markers when a matching file exists in `--media-dir`—resolve
+  inside `--media-dir` (regular files up to 100 MiB, rejecting path traversal
+  and symlinks outside the directory).
+  Angle-bracket markers must start the line or follow the invisible
+  U+200E/U+200F mark after an iPhone document's name and page count. Only the
+  edited-message note may come after a marker.
   Missing files can be supplied on a later import of the same TXT; once
   archived, the first stored file is kept. If that archived file is later lost,
   importing again restores it from an identical copy in `--media-dir`, or counts
