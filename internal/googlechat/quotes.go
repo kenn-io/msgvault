@@ -40,10 +40,9 @@ func hasQuotedContent(q *quotedMessage) bool {
 	return strings.TrimSpace(q.Text) != "" || len(q.Files) > 0
 }
 
-// reconcileConversationQuotes recomputes heuristic quote links and inline quote
-// fallbacks across every archived message in conversationID so reply linking
-// does not depend on import order and never retains newly ambiguous links or
-// links to skipped parents. When no archived message in the conversation
+// reconcileConversationQuotes computes heuristic quote links and inline quote
+// fallbacks across unlinked archived messages in conversationID while keeping
+// any reply links already saved. When no archived message in the conversation
 // carries quoted metadata, it skips decoding archived payloads altogether.
 func reconcileConversationQuotes(
 	ctx context.Context,
@@ -125,23 +124,22 @@ func reconcileConversationQuotes(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Keep saved reply links: a partial export can omit a same-second
+		// parent or sibling, which must not erase an already-saved link.
+		if c.replyTo.Valid {
+			continue
+		}
 		targetDBID, matched := idx.matchUnique(c.sourceMessageID, c.quoted)
 		formatted := formatQuotedBody(c.quoted, c.text)
 		if matched && targetDBID != 0 {
-			needLink := !c.replyTo.Valid || c.replyTo.Int64 != targetDBID
 			body, err := st.GetMessageBodyText(ctx, c.dbID)
 			if err != nil {
 				return err
 			}
 			needCleanBody := formatted != c.text && body == formatted
-			if !needLink && !needCleanBody {
-				continue
-			}
 			if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
-				if needLink {
-					if err := st.SetMessageReplyContext(ctx, c.dbID, targetDBID); err != nil {
-						return err
-					}
+				if err := st.SetMessageReplyContext(ctx, c.dbID, targetDBID); err != nil {
+					return err
 				}
 				if needCleanBody {
 					snippet := textcut.PrefixRunes(strings.TrimSpace(c.text), 200)
@@ -154,28 +152,17 @@ func reconcileConversationQuotes(
 				return err
 			}
 		} else {
-			needClearLink := c.replyTo.Valid
 			body, err := st.GetMessageBodyText(ctx, c.dbID)
 			if err != nil {
 				return err
 			}
 			needInlineBody := formatted != c.text && body == c.text
-			if !needClearLink && !needInlineBody {
+			if !needInlineBody {
 				continue
 			}
 			if err := st.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
-				if needClearLink {
-					if err := st.ClearMessageRepliesContext(ctx, sourceID, []int64{c.dbID}); err != nil {
-						return err
-					}
-				}
-				if needInlineBody {
-					snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
-					if err := st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""}); err != nil {
-						return err
-					}
-				}
-				return nil
+				snippet := textcut.PrefixRunes(strings.TrimSpace(formatted), 200)
+				return st.RepairMessageBodyContext(ctx, c.dbID, sql.NullString{String: formatted, Valid: formatted != ""}, sql.NullString{String: snippet, Valid: snippet != ""})
 			}); err != nil {
 				return err
 			}

@@ -1383,22 +1383,25 @@ func TestImportGoogleChatSanitizedAttachmentNames(t *testing.T) {
 	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
 	summary, err := Import(t.Context(), st, opts)
 	require.NoError(err)
-	assert.Equal(2, summary.AttachmentsStored)
-	assert.Equal(2, summary.AttachmentsMissing)
+	assert.Equal(1, summary.AttachmentsStored)
+	assert.Equal(3, summary.AttachmentsMissing)
+	assert.Equal(1, summary.AttachmentsAmbiguous)
 	assert.Equal(map[string]string{
-		"s/t/1/file:0": "hangouts photo",
+		"s/t/1/file:0": "",
 		"s/t/2/file:0": "",
 		"s/t/3/file:0": "",
 		"s/t/4/file:0": "explicit underscore file",
 	}, storedMedia(t, st, opts.AttachmentsDir))
 
-	// Adding Ann's sanitized file repairs the missing attachment on replay.
+	// A sanitized-only file on disk for Ann's plan is also treated as ambiguous
+	// and reported as missing instead of guessing.
 	write(t, root, "Groups/DM sanitized/File-Ann_s plan.pdf", "ann plan pdf")
 	summary, err = Import(t.Context(), st, opts)
 	require.NoError(err)
-	assert.Equal(1, summary.AttachmentsStored)
-	assert.Equal(1, summary.AttachmentsMissing)
-	assert.Equal("ann plan pdf", storedMedia(t, st, opts.AttachmentsDir)["s/t/2/file:0"])
+	assert.Zero(summary.AttachmentsStored)
+	assert.Equal(3, summary.AttachmentsMissing)
+	assert.Equal(2, summary.AttachmentsAmbiguous)
+	assert.Empty(storedMedia(t, st, opts.AttachmentsDir)["s/t/2/file:0"])
 }
 
 func TestImportGoogleChatEditedMessageDatesAndRepair(t *testing.T) {
@@ -1691,7 +1694,8 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		require.NoError(err)
 		assert.Equal("Done", body)
 
-		// Import 3: a second matching earlier parent makes the quote ambiguous -> link cleared and inline quote restored.
+		// Import 3: a second matching earlier parent arrives later; the already-saved
+		// reply link is preserved instead of being cleared.
 		r3 := t.TempDir()
 		write(t, r3, "Groups/Space order/messages.json", `{"messages":[
 			{"message_id":"o/t/p0","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:01:00 PM UTC","text":"Please check"}
@@ -1701,10 +1705,11 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		require.NoError(err)
 
 		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
-		assert.False(replyTo.Valid)
+		require.True(replyTo.Valid)
+		assert.Equal(p1ID, replyTo.Int64)
 		body, err = st.GetMessageBodyText(t.Context(), replyID)
 		require.NoError(err)
-		assert.Equal("> Ann: Please check\n\nDone", body)
+		assert.Equal("Done", body)
 	})
 
 	t.Run("skipped cross-conversation parent preserves inline quote fallback", func(t *testing.T) {
@@ -1851,5 +1856,125 @@ func TestImportGoogleChatReviewRegressions(t *testing.T) {
 		require.NoError(err)
 		assert.Zero(s.AttachmentsStored)
 		assert.Equal(2, s.AttachmentsAmbiguous)
+	})
+
+	t.Run("incomplete export with missing attachment reference or numbered sanitized duplicates does not steal another message's file", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com", AttachmentsDir: t.TempDir()}
+
+		// Incomplete export: msg 2's attachment reference is missing, while its
+		// underscore file sits on disk alongside msg 1's '?' reference; and msg 3
+		// has numbered sanitized duplicate files on disk.
+		partial := t.TempDir()
+		write(t, partial, "Groups/DM partial/messages.json", `{"messages":[
+			{"message_id":"inc/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.txt","export_name":"File-a?b.txt"}]},
+			{"message_id":"inc/2","creator":{"email":"owner@example.com"}},
+			{"message_id":"inc/3","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"c'd.jpg","export_name":"File-c'd.jpg"}]}
+		]}`)
+		write(t, partial, "Groups/DM partial/File-a_b.txt", "belongs to inc/2")
+		write(t, partial, "Groups/DM partial/File-c_d.jpg", "first dup")
+		write(t, partial, "Groups/DM partial/File-c_d(1).jpg", "second dup")
+		opts.Roots = []string{partial}
+
+		s1, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s1.AttachmentsStored)
+		assert.Equal(2, s1.AttachmentsMissing)
+		assert.Equal(2, s1.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{"inc/1/file:0": "", "inc/3/file:0": ""}, storedMedia(t, st, opts.AttachmentsDir))
+
+		// Complete export arrives later: inc/2's real reference claims File-a_b.txt cleanly.
+		full := t.TempDir()
+		write(t, full, "Groups/DM partial/messages.json", `{"messages":[
+			{"message_id":"inc/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a?b.txt","export_name":"File-a?b.txt"}]},
+			{"message_id":"inc/4","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"a_b.txt","export_name":"File-a_b.txt"}]}
+		]}`)
+		write(t, full, "Groups/DM partial/File-a_b.txt", "belongs to inc/4")
+		opts.Roots = []string{full}
+
+		s2, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, s2.AttachmentsStored)
+		assert.Equal(1, s2.AttachmentsMissing)
+		assert.Equal(map[string]string{
+			"inc/1/file:0": "",
+			"inc/3/file:0": "",
+			"inc/4/file:0": "belongs to inc/4",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("partial export never reuses filename already archived for another message", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com", AttachmentsDir: t.TempDir()}
+
+		// Import 1 archives File-shared.jpg for msg/1.
+		r1 := t.TempDir()
+		write(t, r1, "Groups/DM archive/messages.json", `{"messages":[
+			{"message_id":"arch/1","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"shared.jpg","export_name":"File-shared.jpg"}]}
+		]}`)
+		write(t, r1, "Groups/DM archive/File-shared.jpg", "msg 1 bytes")
+		opts.Roots = []string{r1}
+		s1, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Equal(1, s1.AttachmentsStored)
+
+		// Import 2 is a partial export omitting msg/1 and listing msg/2 with
+		// File-shared.jpg: msg/2 must NOT reuse msg/1's archived filename.
+		r2 := t.TempDir()
+		write(t, r2, "Groups/DM archive/messages.json", `{"messages":[
+			{"message_id":"arch/2","creator":{"email":"owner@example.com"},"attached_files":[{"original_name":"shared.jpg","export_name":"File-shared.jpg"}]}
+		]}`)
+		write(t, r2, "Groups/DM archive/File-shared.jpg", "msg 1 bytes")
+		opts.Roots = []string{r2}
+		s2, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s2.AttachmentsStored)
+		assert.Equal(1, s2.AttachmentsMissing)
+		assert.Equal(1, s2.AttachmentsAmbiguous)
+		assert.Equal(map[string]string{
+			"arch/1/file:0": "msg 1 bytes",
+			"arch/2/file:0": "",
+		}, storedMedia(t, st, opts.AttachmentsDir))
+	})
+
+	t.Run("partial export keeps saved reply link between messages sent in the same second", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		opts := ImportOptions{Me: "owner@example.com"}
+
+		// Import 1: parent and reply share the exact same second in one export -> linked.
+		full := t.TempDir()
+		write(t, full, "Groups/Space samesec/messages.json", `{"messages":[
+			{"message_id":"ss/1","creator":{"name":"Ann","email":"ann@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Quick question"},
+			{"message_id":"ss/2","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Quick answer","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Quick question"}}
+		]}`)
+		opts.Roots = []string{full}
+		_, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		var parentID, replyID int64
+		var replyTo sql.NullInt64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'ss/1'`).Scan(&parentID))
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, reply_to_message_id FROM messages WHERE source_message_id = 'ss/2'`).Scan(&replyID, &replyTo))
+		require.True(replyTo.Valid)
+		assert.Equal(parentID, replyTo.Int64)
+
+		// Import 2: partial export omits the same-second parent -> saved link must survive.
+		partial := t.TempDir()
+		write(t, partial, "Groups/Space samesec/messages.json", `{"messages":[
+			{"message_id":"ss/2","creator":{"name":"Owner","email":"owner@example.com"},"created_date":"Monday, January 18, 2021 at 1:00:00 PM UTC","text":"Quick answer","quoted_message_metadata":{"creator":{"name":"Ann","email":"ann@example.com"},"text":"Quick question"}}
+		]}`)
+		opts.Roots = []string{partial}
+		_, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
+		require.True(replyTo.Valid)
+		assert.Equal(parentID, replyTo.Int64)
+		body, err := st.GetMessageBodyText(t.Context(), replyID)
+		require.NoError(err)
+		assert.Equal("Quick answer", body)
 	})
 }

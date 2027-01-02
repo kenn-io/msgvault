@@ -220,7 +220,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	if raw == nil {
 		return false, nil
 	}
-	mediaPlan, err = buildConversationMediaPlan(ctx, st, reader, group, conversationID, envelope.Messages, existing, opts)
+	mediaPlan, err = buildConversationMediaPlan(ctx, st, reader, sourceID, group, conversationID, envelope.Messages, existing, opts)
 	if err != nil {
 		return false, err
 	}
