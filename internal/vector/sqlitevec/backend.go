@@ -2114,6 +2114,52 @@ func (b *Backend) pruneEmbeddingBatch(ctx context.Context, policy, resetProgress
 		orphanWhere = `e.message_id IN (SELECT candidate.message_id FROM vec.embeddings candidate WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=candidate.message_id AND ` + store.FullMessageWhere("m") + `) GROUP BY candidate.message_id ORDER BY candidate.message_id LIMIT 500)`
 	}
 
+	var orphanDocsTombstoned bool
+	if !policy {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_checkpoints
+			WHERE owner LIKE 'message:%'
+			  AND NOT EXISTS (
+				SELECT 1 FROM messages m
+				WHERE m.id = CAST(substr(owner, 9) AS INTEGER)
+				  AND 'message:' || m.id = owner
+			  )`); err != nil {
+			return 0, 0, fmt.Errorf("delete orphan embedding checkpoints: %w", err)
+		}
+		tombstoneRes, err := tx.ExecContext(ctx, `UPDATE vec.embedding_documents
+			SET state = 'tombstoned'
+			WHERE state = 'current'
+			  AND EXISTS (
+				SELECT 1 FROM vec.embedding_document_members dm
+				WHERE dm.generation_id = vec.embedding_documents.generation_id
+				  AND dm.document_key = vec.embedding_documents.document_key
+				  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = dm.message_id)
+			  )`)
+		if err != nil {
+			return 0, 0, fmt.Errorf("tombstone orphan embedding documents: %w", err)
+		}
+		if n, rowsErr := tombstoneRes.RowsAffected(); rowsErr == nil && n > 0 {
+			orphanDocsTombstoned = true
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_checkpoints
+			WHERE owner LIKE 'context:%'
+			  AND EXISTS (
+				SELECT 1 FROM vec.embedding_documents d
+				WHERE d.generation_id = vec.embedding_checkpoints.generation_id
+				  AND d.state = 'tombstoned'
+				  AND 'context:' || d.document_key = vec.embedding_checkpoints.owner
+			  )`); err != nil {
+			return 0, 0, fmt.Errorf("delete tombstoned contextual embedding checkpoints: %w", err)
+		}
+		orphanWhere = `(NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id) OR EXISTS (
+			SELECT 1 FROM vec.embedding_document_members dm
+			JOIN vec.embedding_documents d
+			  ON d.generation_id = dm.generation_id AND d.document_key = dm.document_key
+			WHERE dm.generation_id = e.generation_id
+			  AND dm.message_id = e.message_id
+			  AND d.state = 'tombstoned'
+		))`
+	}
+
 	if policy {
 		released, err := b.prunePolicyLedgerBatch(ctx, tx)
 		if err != nil {
@@ -2165,6 +2211,23 @@ func (b *Backend) pruneEmbeddingBatch(ctx context.Context, policy, resetProgress
 		return 0, 0, fmt.Errorf("count orphan embeddings: %w", err)
 	}
 	if pruned == 0 {
+		if !policy {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_document_members
+				WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_id)
+				   OR EXISTS (
+					SELECT 1 FROM vec.embedding_documents d
+					WHERE d.generation_id = vec.embedding_document_members.generation_id
+					  AND d.document_key = vec.embedding_document_members.document_key
+					  AND d.state = 'tombstoned'
+				   )`); err != nil {
+				return 0, 0, fmt.Errorf("delete orphan embedding document members: %w", err)
+			}
+			if orphanDocsTombstoned {
+				if _, err := tx.ExecContext(ctx, `UPDATE vec.embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
+					return 0, 0, fmt.Errorf("reset embedding document progress: %w", err)
+				}
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return 0, 0, fmt.Errorf("commit empty orphan prune: %w", err)
 		}
@@ -2247,6 +2310,26 @@ func (b *Backend) pruneEmbeddingBatch(ctx context.Context, policy, resetProgress
 	for i := range accelerators {
 		if err := syncReadyAcceleratorSchema(ctx, tx, &accelerators[i], "vec."); err != nil {
 			return 0, 0, err
+		}
+	}
+	if !policy {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vec.embedding_document_members
+			WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = message_id)
+			   OR EXISTS (
+				SELECT 1 FROM vec.embedding_documents d
+				WHERE d.generation_id = vec.embedding_document_members.generation_id
+				  AND d.document_key = vec.embedding_document_members.document_key
+				  AND d.state = 'tombstoned'
+			   )`); err != nil {
+			return 0, 0, fmt.Errorf("delete orphan embedding document members: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vec.embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
+			return 0, 0, fmt.Errorf("reset embed watermark after orphan prune: %w", err)
+		}
+		if orphanDocsTombstoned {
+			if _, err := tx.ExecContext(ctx, `UPDATE vec.embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
+				return 0, 0, fmt.Errorf("reset embedding document progress: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

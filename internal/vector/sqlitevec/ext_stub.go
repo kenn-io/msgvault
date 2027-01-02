@@ -154,6 +154,8 @@ func (b *Backend) EmbeddingCheckpoints() vector.EmbeddingCheckpoints {
 	return vector.EmbeddingCheckpoints{}
 }
 
+func (b *Backend) PruneOrphanEmbeddings(context.Context) (int64, error) { return 0, ErrNotBuilt }
+
 func (b *Backend) PruneIneligibleEmbeddings(context.Context) (int64, error) { return 0, ErrNotBuilt }
 
 func (b *Backend) PruneIneligiblePersons(context.Context) (int64, error) { return 0, ErrNotBuilt }

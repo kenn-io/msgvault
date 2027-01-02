@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clioutput"
+	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
 
 	"go.kenn.io/kit/packstore"
 )
@@ -22,7 +23,7 @@ files. It is safe to retry after interruption or a Windows file-sharing error.`,
 	RunE: runDaemonCLICommandHTTPFromCobra,
 }
 
-func writeRepackAttachmentsStats(out io.Writer, stats packstore.RepackStats) {
+func writeRepackAttachmentsStats(out io.Writer, stats packstore.RepackStats, remaining attachmentjobs.DeadPackSummary) {
 	_, _ = fmt.Fprintf(out,
 		"Repacked %d blob(s) (%s) from %d pack(s) into %d pack(s); removed %d old pack(s).\n",
 		stats.BlobsRepacked, clioutput.FormatSize(stats.BytesRepacked), stats.PacksRewritten,
@@ -37,6 +38,18 @@ func writeRepackAttachmentsStats(out io.Writer, stats packstore.RepackStats) {
 	}
 	if stats.BudgetExhausted {
 		_, _ = fmt.Fprintln(out, "Repack byte budget reached; another run will continue with remaining sparse packs.")
+	}
+	if remaining.MajorityLivePacks > 0 {
+		_, _ = fmt.Fprintf(out,
+			"Left %d shared pack(s) with %d dead blob(s) (%s) because at least half of their entries are still live; stop the daemon and run `msgvault unpack-attachments` followed by `msgvault pack-attachments` to purge dead bytes from shared packs.\n",
+			remaining.MajorityLivePacks, remaining.MajorityLiveDeadEntries, clioutput.FormatSize(remaining.MajorityLiveDeadBytes))
+	}
+	if remaining.EmptyPacks+remaining.SparsePacks > 0 && stats.PacksDeferredOversized == 0 && !stats.BudgetExhausted {
+		_, _ = fmt.Fprintf(out,
+			"Left %d sparse pack(s) with %d dead blob(s) (%s) awaiting another repack pass.\n",
+			remaining.EmptyPacks+remaining.SparsePacks,
+			remaining.EmptyDeadEntries+remaining.SparseDeadEntries,
+			clioutput.FormatSize(remaining.EmptyDeadBytes+remaining.SparseDeadBytes))
 	}
 }
 

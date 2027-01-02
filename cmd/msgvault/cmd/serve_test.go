@@ -1392,6 +1392,69 @@ func TestStoreAPIAdapterExplicitRepackCancellationFailsFast(t *testing.T) {
 	assert.True(has, "fail-fast cancellation leaves physical inventory untouched")
 }
 
+func TestStoreAPIAdapterExplicitRepackReclaimsYoungSmallSparsePackAndExplainsSharedPack(t *testing.T) {
+	t.Run("reclaims young small sparse pack", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := packfixture.New(t, attachmentjobs.New, true)
+		liveHash := f.AddLoose([]byte("live small entry"))
+		deadAHash := f.AddLoose([]byte("dead small entry one"))
+		deadBHash := f.AddLoose([]byte("dead small entry two"))
+		_, err := f.Maintenance.Pack(t.Context(), 0)
+		require.NoError(err)
+		oldEntry := f.PackedEntry(liveHash)
+		require.NotNil(oldEntry)
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			`DELETE FROM attachments WHERE content_hash IN (?, ?)`), deadAHash, deadBHash)
+		require.NoError(err)
+
+		adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
+		var out strings.Builder
+		err = adapter.RunCLICommand(
+			t.Context(), api.CLIRunRequest{Args: []string{"repack-attachments"}},
+			func(event api.CLIRunEvent) error {
+				out.WriteString(event.Data)
+				return nil
+			},
+		)
+		require.NoError(err)
+		assert.Contains(out.String(), "Repacked 1 blob(s)")
+		assert.Contains(out.String(), "removed 1 old pack(s)")
+		assert.NotContains(out.String(), "Left ")
+		has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldEntry.PackID)
+		require.NoError(err)
+		assert.False(has)
+	})
+
+	t.Run("explains shared pack left behind", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := packfixture.New(t, attachmentjobs.New, true)
+		_ = f.AddLoose([]byte("kept shared entry"))
+		deadHash := f.AddLoose([]byte("removed shared entry"))
+		_, err := f.Maintenance.Pack(t.Context(), 0)
+		require.NoError(err)
+		_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			`DELETE FROM attachments WHERE content_hash = ?`), deadHash)
+		require.NoError(err)
+
+		adapter := &storeAPIAdapter{store: f.Store, attachmentMaintenance: f.Maintenance}
+		var out strings.Builder
+		err = adapter.RunCLICommand(
+			t.Context(), api.CLIRunRequest{Args: []string{"repack-attachments"}},
+			func(event api.CLIRunEvent) error {
+				out.WriteString(event.Data)
+				return nil
+			},
+		)
+		require.NoError(err)
+		assert.Contains(out.String(), "Repacked 0 blob(s)")
+		assert.Contains(out.String(), "Left 1 shared pack(s) with 1 dead blob(s)")
+		assert.Contains(out.String(), "at least half of their entries are still live")
+		assert.Contains(out.String(), "unpack-attachments")
+	})
+}
+
 func TestStoreAPIAdapterServesCLIInitDB(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

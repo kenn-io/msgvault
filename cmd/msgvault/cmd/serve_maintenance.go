@@ -110,11 +110,15 @@ func (a *storeAPIAdapter) maintenanceCommand(req api.CLIRunRequest, emit func(st
 func (a *storeAPIAdapter) wrapRemoval(cmd *cobra.Command, emit func(string, string) error) *cobra.Command {
 	remove := cmd.RunE
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if cmd.Name() == mediapurge.CommandName {
+		if cmd.Name() == mediapurge.CommandName || cmd.Name() == removeAccountCommandName {
 			flags := cmd.Flags()
 			dry, _ := flags.GetBool("dry-run")
 			yes, _ := flags.GetBool("yes")
-			confirmed, _ := flags.GetBool(mediapurge.ConfirmedFlag)
+			confirmedFlag := mediapurge.ConfirmedFlag
+			if cmd.Name() == removeAccountCommandName {
+				confirmedFlag = removeAccountConfirmedFlag
+			}
+			confirmed, _ := flags.GetBool(confirmedFlag)
 			if dry || (!yes && !confirmed) {
 				return remove(cmd, args)
 			}

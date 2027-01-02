@@ -36,12 +36,59 @@ func PruneOrphanEmbeddings(ctx context.Context, db *sql.DB, schema string) (int6
 		return 0, fmt.Errorf("delete orphan embedding checkpoints: %w", err)
 	}
 
+	var hasDocuments, hasDocumentMembers, hasDocumentProgress, hasWatermark bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		to_regclass('embedding_documents') IS NOT NULL,
+		to_regclass('embedding_document_members') IS NOT NULL,
+		to_regclass('embedding_document_progress') IS NOT NULL,
+		to_regclass('embed_watermark') IS NOT NULL`).Scan(&hasDocuments, &hasDocumentMembers, &hasDocumentProgress, &hasWatermark); err != nil {
+		return 0, fmt.Errorf("inspect orphan prune tables: %w", err)
+	}
+
+	orphanWhere := `NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id)`
+	var orphanDocsTombstoned bool
+	if hasDocuments && hasDocumentMembers {
+		res, err := tx.ExecContext(ctx, `UPDATE embedding_documents d
+			SET state = 'tombstoned'
+			WHERE d.state = 'current'
+			  AND EXISTS (
+				SELECT 1 FROM embedding_document_members dm
+				WHERE dm.generation_id = d.generation_id
+				  AND dm.document_key = d.document_key
+				  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = dm.message_id)
+			  )`)
+		if err != nil {
+			return 0, fmt.Errorf("tombstone orphan embedding documents: %w", err)
+		}
+		if n, rowsErr := res.RowsAffected(); rowsErr == nil && n > 0 {
+			orphanDocsTombstoned = true
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_checkpoints c
+			WHERE c.owner LIKE 'context:%'
+			  AND EXISTS (
+				SELECT 1 FROM embedding_documents d
+				WHERE d.generation_id = c.generation_id
+				  AND d.state = 'tombstoned'
+				  AND 'context:' || d.document_key = c.owner
+			  )`); err != nil {
+			return 0, fmt.Errorf("delete tombstoned contextual embedding checkpoints: %w", err)
+		}
+		orphanWhere = `(NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id) OR EXISTS (
+			SELECT 1 FROM embedding_document_members dm
+			JOIN embedding_documents d
+			  ON d.generation_id = dm.generation_id AND d.document_key = dm.document_key
+			WHERE dm.generation_id = e.generation_id
+			  AND dm.message_id = e.message_id
+			  AND d.state = 'tombstoned'
+		))`
+	}
+
 	var pruned int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM (
 			SELECT e.generation_id, e.message_id
 			  FROM embeddings e
-			 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id)
+			 WHERE `+orphanWhere+`
 			 GROUP BY e.generation_id, e.message_id
 		) orphan_embeddings`).Scan(&pruned); err != nil {
 		return 0, fmt.Errorf("count orphan embeddings: %w", err)
@@ -49,7 +96,7 @@ func PruneOrphanEmbeddings(ctx context.Context, db *sql.DB, schema string) (int6
 	if pruned > 0 {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM embeddings e
-			 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id)`); err != nil {
+			 WHERE `+orphanWhere); err != nil {
 			return 0, fmt.Errorf("delete orphan embeddings: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -60,6 +107,28 @@ func PruneOrphanEmbeddings(ctx context.Context, db *sql.DB, schema string) (int6
 				 WHERE e.generation_id = g.id
 			   )`); err != nil {
 			return 0, fmt.Errorf("repair generation message counts: %w", err)
+		}
+		if hasWatermark {
+			if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id = 0 WHERE watermark_id <> 0`); err != nil {
+				return 0, fmt.Errorf("reset embed watermark after orphan prune: %w", err)
+			}
+		}
+	}
+	if hasDocuments && hasDocumentMembers {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_document_members dm
+			WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = dm.message_id)
+			   OR EXISTS (
+				SELECT 1 FROM embedding_documents d
+				WHERE d.generation_id = dm.generation_id
+				  AND d.document_key = dm.document_key
+				  AND d.state = 'tombstoned'
+			   )`); err != nil {
+			return 0, fmt.Errorf("delete orphan embedding document members: %w", err)
+		}
+		if orphanDocsTombstoned && hasDocumentProgress {
+			if _, err := tx.ExecContext(ctx, `UPDATE embedding_document_progress SET reconcile_cursor = '', journal_cursor = '' WHERE reconcile_cursor <> '' OR journal_cursor <> ''`); err != nil {
+				return 0, fmt.Errorf("reset embedding document progress: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

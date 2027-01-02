@@ -27,8 +27,11 @@ import (
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/sourceops"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
+	"go.kenn.io/msgvault/internal/vector/pgvector"
+	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
 
 const (
@@ -463,15 +466,33 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 		}
 	}
 
+	// Once the source cascade has committed, vector pruning must finish even if
+	// the caller cancels so stale vectors cannot match later reused SQLite IDs.
+	vectorPruneCtx, cancelVectorPrune := context.WithTimeout(context.WithoutCancel(cmd.Context()), 5*time.Minute)
+	prunedVectors, vectorPruneErr := pruneOrphanVectorsAfterAccountRemoval(vectorPruneCtx, s, cfg)
+	cancelVectorPrune()
 	cacheRefreshErr := refreshCache()
-	if cacheRefreshErr != nil {
-		return fmt.Errorf(
-			"account was removed, but analytics cache refresh failed: %w",
-			cacheRefreshErr,
-		)
+	if vectorPruneErr != nil || cacheRefreshErr != nil {
+		var postErr error
+		if vectorPruneErr != nil {
+			postErr = errors.Join(postErr, fmt.Errorf(
+				"account was removed, but vector cleanup failed (run `msgvault embeddings prune` to retry): %w",
+				vectorPruneErr,
+			))
+		}
+		if cacheRefreshErr != nil {
+			postErr = errors.Join(postErr, fmt.Errorf(
+				"account was removed, but analytics cache refresh failed: %w",
+				cacheRefreshErr,
+			))
+		}
+		return postRemovalError{err: postErr}
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nAccount %s removed.\n", email)
+	if prunedVectors > 0 {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed %d message vector(s).\n", prunedVectors)
+	}
 	if deletedFiles > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted %d attachment file(s) from disk.\n", deletedFiles)
 	}
@@ -488,6 +509,57 @@ func (op removeAccountOperation) remove(cmd *cobra.Command, args []string, crede
 		)
 	}
 	return nil
+}
+
+type postRemovalError struct {
+	err error
+}
+
+func (e postRemovalError) Error() string          { return e.err.Error() }
+func (e postRemovalError) Unwrap() error          { return e.err }
+func (e postRemovalError) RemovalCommitted() bool { return true }
+
+// pruneOrphanVectorsAfterAccountRemoval deletes vectors whose messages were
+// removed from the archive. It opens only an existing vector store so archives
+// without embeddings never create a new vectors.db file.
+func pruneOrphanVectorsAfterAccountRemoval(ctx context.Context, s *store.Store, cfg *config.Config) (int64, error) {
+	if s.IsPostgreSQL() {
+		present, err := s.ConversationPolicyNativeVectorsPresent(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if !present {
+			return 0, nil
+		}
+		return pgvector.PruneOrphanEmbeddings(ctx, s.DB(), "")
+	}
+	dsn := cfg.Vector.DBPath
+	if dsn == "" {
+		dsn = filepath.Join(cfg.Data.DataDir, "vectors.db")
+	}
+	resolvedDSN, filesystemPath, err := sqliteutil.ResolveDSN(dsn)
+	if err != nil {
+		return 0, fmt.Errorf("resolve vector store path: %w", err)
+	}
+	if _, err := os.Stat(filesystemPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("stat vector store: %w", err)
+	}
+	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{
+		Path:         resolvedDSN,
+		ExistingOnly: true,
+		MainPath:     cfg.DatabaseDSN(),
+		MainDB:       s.DB(),
+		PolicyStore:  s,
+		ReadOnly:     true,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("open vector store: %w", err)
+	}
+	defer func() { _ = backend.Close() }()
+	return backend.PruneOrphanEmbeddings(ctx)
 }
 
 func removeDiscordCredentialAfterCascade(

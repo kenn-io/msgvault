@@ -3359,7 +3359,8 @@ func TestCopySubset_MultiSourceScoping(t *testing.T) {
 			(4, 2, 'Personal', 'user')`)
 	require.NoError(err, "insert labels")
 
-	// Source 1 messages: recent (will be selected)
+	// Source 1 messages: recent (will be selected). Attach only label 1 to a
+	// selected message so label 2 remains unreferenced and excluded.
 	for i := 1; i <= 3; i++ {
 		_, err = db.ExecContext(t.Context(), `
 			INSERT INTO messages
@@ -3378,6 +3379,8 @@ func TestCopySubset_MultiSourceScoping(t *testing.T) {
 			 VALUES (?, 1, 'from')`, i)
 		require.NoError(err, "insert alice recipient %d", i)
 	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message_labels (message_id, label_id) VALUES (1, 1)`)
+	require.NoError(err, "attach alice label to selected message")
 
 	// Source 2 messages: older (won't be selected with limit 3)
 	for i := 4; i <= 6; i++ {
@@ -3398,6 +3401,8 @@ func TestCopySubset_MultiSourceScoping(t *testing.T) {
 			 VALUES (?, 2, 'from')`, i)
 		require.NoError(err, "insert bob recipient %d", i)
 	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message_labels (message_id, label_id) VALUES (4, 3), (5, 4)`)
+	require.NoError(err, "attach bob labels to unselected messages")
 
 	_ = db.Close()
 
@@ -3428,13 +3433,13 @@ func TestCopySubset_MultiSourceScoping(t *testing.T) {
 	).Scan(&identifier))
 	assert.Equal("alice@example.com", identifier, "source identifier")
 
-	// Only source 1 labels should be present
+	// Only labels attached to selected messages should be present
 	var labelCount int64
 	require.NoError(dstDB.QueryRowContext(
 		t.Context(),
 		"SELECT COUNT(*) FROM labels",
 	).Scan(&labelCount))
-	assert.Equal(int64(2), labelCount, "labels count (Alice's labels only)")
+	assert.Equal(int64(1), labelCount, "labels count (only labels attached to selected messages)")
 
 	// No Bob conversations
 	var convCount int64

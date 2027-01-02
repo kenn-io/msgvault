@@ -686,3 +686,164 @@ func TestVerificationPruningRequestsLoosePacking(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitAndPostRemovalRepackReclaimYoungSmallSparsePack(t *testing.T) {
+	for _, mode := range []string{"explicit", "post-removal"} {
+		t.Run(mode, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f := packfixture.New(t, New, true)
+			live := []byte("kept attachment payload")
+			deadA := []byte("removed-account-secret-alpha")
+			deadB := []byte("removed-account-secret-beta")
+			liveHash := f.AddLoose(live)
+			deadAHash := f.AddLoose(deadA)
+			deadBHash := f.AddLoose(deadB)
+
+			_, err := f.Maintenance.Pack(t.Context(), 0)
+			require.NoError(err)
+			oldEntry := f.PackedEntry(liveHash)
+			require.NotNil(oldEntry)
+			oldPackPath := filepath.Join(f.Dir, "packs", oldEntry.PackID[:2], oldEntry.PackID+packstore.PackExt)
+			require.FileExists(oldPackPath)
+
+			deleteDead := func(ctx context.Context) error {
+				_, execErr := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+					`DELETE FROM attachments WHERE content_hash IN (?, ?)`), deadAHash, deadBHash)
+				return execErr
+			}
+
+			var warnings []string
+			if mode == "explicit" {
+				require.NoError(deleteDead(t.Context()))
+				stats, repackErr := f.Maintenance.Repack(t.Context(), 0)
+				require.NoError(repackErr)
+				assert.Equal(1, stats.PacksRewritten)
+				assert.Equal(1, stats.PacksRemoved)
+			} else {
+				err = Remove(t.Context(), f.Maintenance, deleteDead, func(msg string) error {
+					warnings = append(warnings, msg)
+					return nil
+				})
+				require.NoError(err)
+				assert.Empty(warnings, "no leftover warning when all dead bytes are reclaimed")
+			}
+
+			assert.NoFileExists(oldPackPath, "young small sparse pack must be removed immediately")
+			newEntry := f.PackedEntry(liveHash)
+			require.NotNil(newEntry)
+			assert.NotEqual(oldEntry.PackID, newEntry.PackID)
+			assert.Equal(live, readBlob(t, f, liveHash))
+
+			remaining, err := f.Maintenance.RemainingDeadPacks(t.Context())
+			require.NoError(err)
+			assert.False(remaining.HasDeadData())
+
+			newPackPath := filepath.Join(f.Dir, "packs", newEntry.PackID[:2], newEntry.PackID+packstore.PackExt)
+			packBytes, err := os.ReadFile(newPackPath)
+			require.NoError(err)
+			assert.NotContains(string(packBytes), string(deadA))
+			assert.NotContains(string(packBytes), string(deadB))
+		})
+	}
+}
+
+func TestPostRemovalRepackReportsSharedPackLeftBehind(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := packfixture.New(t, New, true)
+	live := []byte("shared pack live payload")
+	dead := []byte("shared pack removed payload")
+	liveHash := f.AddLoose(live)
+	deadHash := f.AddLoose(dead)
+
+	_, err := f.Maintenance.Pack(t.Context(), 0)
+	require.NoError(err)
+	oldEntry := f.PackedEntry(liveHash)
+	require.NotNil(oldEntry)
+
+	var warnings []string
+	err = Remove(t.Context(), f.Maintenance, func(ctx context.Context) error {
+		_, execErr := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+			`DELETE FROM attachments WHERE content_hash = ?`), deadHash)
+		return execErr
+	}, func(msg string) error {
+		warnings = append(warnings, msg)
+		return nil
+	})
+	require.NoError(err)
+
+	remaining, err := f.Maintenance.RemainingDeadPacks(t.Context())
+	require.NoError(err)
+	assert.Equal(1, remaining.MajorityLivePacks)
+	assert.Equal(int64(1), remaining.MajorityLiveDeadEntries)
+	assert.Positive(remaining.MajorityLiveDeadBytes)
+
+	joined := strings.Join(warnings, "")
+	assert.Contains(joined, "Left 1 shared pack(s) with 1 dead blob(s)")
+	assert.Contains(joined, "at least half of their entries are still live")
+	assert.Contains(joined, "unpack-attachments")
+	assert.Contains(joined, "pack-attachments")
+}
+
+type committedPostError struct{ err error }
+
+func (e committedPostError) Error() string          { return e.err.Error() }
+func (e committedPostError) Unwrap() error          { return e.err }
+func (e committedPostError) RemovalCommitted() bool { return true }
+
+func TestPostRemovalRepackRunsAfterCommittedPostStepFailureAndLooseModeReportsDeadPacks(t *testing.T) {
+	t.Run("reclaims sparse pack when post-commit step fails", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := packfixture.New(t, New, true)
+		liveHash := f.AddLoose([]byte("live blob survives post-commit error"))
+		deadAHash := f.AddLoose([]byte("dead blob alpha"))
+		deadBHash := f.AddLoose([]byte("dead blob beta"))
+		_, err := f.Maintenance.Pack(t.Context(), 0)
+		require.NoError(err)
+		oldEntry := f.PackedEntry(liveHash)
+		require.NotNil(oldEntry)
+		postErr := errors.New("cache refresh failed")
+
+		err = Remove(t.Context(), f.Maintenance, func(ctx context.Context) error {
+			_, execErr := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+				`DELETE FROM attachments WHERE content_hash IN (?, ?)`), deadAHash, deadBHash)
+			require.NoError(execErr)
+			return committedPostError{err: postErr}
+		}, nil)
+
+		require.ErrorIs(err, postErr, "post-commit error is preserved")
+		has, err := packcatalog.New(f.Store).HasPackRecord(t.Context(), oldEntry.PackID)
+		require.NoError(err)
+		assert.False(has, "sparse pack is reclaimed despite post-commit failure")
+	})
+
+	t.Run("loose_attachments mode reports retained dead packs", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := packfixture.New(t, New, true)
+		deadHash := f.AddLoose([]byte("dead blob in existing pack"))
+		_, err := f.Maintenance.Pack(t.Context(), 0)
+		require.NoError(err)
+		looseMaint, err := New(f.Store, f.Dir, f.Logger, false)
+		require.NoError(err)
+		t.Cleanup(func() { _ = looseMaint.Close() })
+
+		var warnings []string
+		err = Remove(t.Context(), looseMaint, func(ctx context.Context) error {
+			_, execErr := f.Store.DB().ExecContext(ctx, f.Store.Rebind(
+				`DELETE FROM attachments WHERE content_hash = ?`), deadHash)
+			return execErr
+		}, func(msg string) error {
+			warnings = append(warnings, msg)
+			return nil
+		})
+		require.NoError(err)
+		joined := strings.Join(warnings, "")
+		assert.Contains(joined, "Left 1 pack(s) with 1 dead blob(s)")
+		assert.Contains(joined, "[data].loose_attachments")
+		assert.Contains(joined, "msgvault unpack-attachments")
+		assert.NotContains(joined, "msgvault pack-attachments")
+	})
+}

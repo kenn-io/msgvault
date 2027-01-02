@@ -2510,9 +2510,13 @@ func (a *storeAPIAdapter) RunCLICommand(
 		if err != nil {
 			return err
 		}
+		remaining, err := a.attachmentMaintenance.RemainingDeadPacks(ctx)
+		if err != nil {
+			return err
+		}
 		if emit != nil {
 			var output bytes.Buffer
-			writeRepackAttachmentsStats(&output, stats)
+			writeRepackAttachmentsStats(&output, stats, remaining)
 			if err := emit(api.CLIRunEvent{Type: cliStreamStdout, Data: output.String()}); err != nil {
 				return err
 			}
