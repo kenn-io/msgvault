@@ -420,3 +420,85 @@ func TestWriteTableAlignsWideValues(t *testing.T) {
 		"Ann       10\n"+
 		"(2 rows)\n", out.String())
 }
+
+func TestWriteTableSanitizesTerminalEscapes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	rawCols := []string{"from\x1b]0;title\x07", "subject\x1b[31m"}
+	rawRows := [][]any{
+		{"\x1b]52;c;cHduZWQ=\x07Alice\tSmith", "\x1b[31mHello\x1b[0m\nWorld\u009b!"},
+		{"Bob", "Plain\rText"},
+	}
+	result := &query.QueryResult{Columns: rawCols, Rows: rawRows, RowCount: len(rawRows)}
+
+	var tableOut bytes.Buffer
+	require.NoError(writeQueryResult(&tableOut, result, "table"))
+	got := tableOut.String()
+	assert.Equal("from         subject     \n"+
+		"-----------  ------------\n"+
+		"Alice Smith  Hello World!\n"+
+		"Bob          Plain Text  \n"+
+		"(2 rows)\n", got)
+	assert.NotContains(got, "\x1b")
+	assert.NotContains(got, "\x07")
+	assert.NotContains(got, "\u009b")
+	assert.Equal("from\x1b]0;title\x07", rawCols[0], "writeTable must not mutate caller columns")
+
+	// Structured formats stay lossless.
+	var csvOut bytes.Buffer
+	require.NoError(writeQueryResult(&csvOut, result, "csv"))
+	assert.Contains(csvOut.String(), "\x1b[31mHello\x1b[0m")
+
+	var jsonOut bytes.Buffer
+	require.NoError(writeQueryResult(&jsonOut, result, "json"))
+	var decoded query.QueryResult
+	require.NoError(json.Unmarshal(jsonOut.Bytes(), &decoded))
+	assert.Equal(rawCols, decoded.Columns)
+}
+
+func TestQueryCommandSanitizesCacheStatusStderr(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	dataDir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+		Service: daemonService, Version: Version,
+	}))
+	mux.HandleFunc("POST /api/v1/query", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{
+			"columns":   []string{"subject"},
+			"rows":      [][]any{{"\x1b]0;pwned\x07Hello"}},
+			"row_count": 1,
+			"cache": map[string]any{
+				"generation":   "gen\x1b[31m-1\x1b[0m",
+				"published_at": "2026-09-23T00:00:00Z",
+				"stale_reason": "pending\x1b]52;c;ZGF0YQ==\x07 sync",
+			},
+		}))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+
+	savedFormat, savedFresh := queryFormat, queryFresh
+	t.Cleanup(func() { queryFormat, queryFresh = savedFormat, savedFresh })
+	queryFormat, queryFresh = "table", false
+
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	cmd := &cobra.Command{Use: "query", Args: queryCmd.Args, RunE: queryCmd.RunE}
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
+	cmd.SetArgs([]string{"SELECT subject FROM messages"})
+
+	require.NoError(cmd.Execute())
+	assert.Contains(stdout.String(), "Hello")
+	assert.NotContains(stdout.String(), "\x1b")
+	assert.Contains(stderr.String(), "generation gen-1; stale: pending sync")
+	assert.NotContains(stderr.String(), "\x1b")
+	assert.NotContains(stderr.String(), "\x07")
+}

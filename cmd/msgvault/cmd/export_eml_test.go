@@ -535,3 +535,60 @@ func TestHiddenNumericIDNeverOpensProviderMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteExportedEMLSanitizesOutputPath(t *testing.T) {
+	outputDir := t.TempDir()
+	outputPath := filepath.Join(outputDir, "mail\x1b]0;pwned\x07\x1b[31m.eml")
+	raw := []byte("From: alice@example.com\r\nSubject: Hi\r\n\r\nBody")
+	var out bytes.Buffer
+	cmd := &cobra.Command{Use: "export-eml"}
+	cmd.SetOut(&out)
+
+	require.NoError(t, writeExportedEML(cmd, "msg-1", outputPath, raw))
+	assert.Contains(t, out.String(), "mail.eml (")
+	assert.NotContains(t, out.String(), "\x1b")
+	assert.NotContains(t, out.String(), "\x07")
+}
+
+func TestExportEMLThreadSanitizesTerminalOutput(t *testing.T) {
+	must := require.New(t)
+	checks := assert.New(t)
+	st := lendTestArchive(t)
+
+	account := "owner\x1b]0;acct\x07@example.com"
+	convKey := "<root\x1b[31m@example.com>"
+	src, err := st.GetOrCreateSource("imap", account)
+	must.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), src.ID, convKey, "Thread")
+	must.NoError(err)
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err = st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: src.ID, ConversationID: convID,
+			SourceMessageID: "INBOX|1", MessageType: "email",
+			SentAt: sql.NullTime{Time: base, Valid: true},
+		},
+		RawMIME: []byte("Subject: Ok\r\n\r\nbody"),
+	})
+	must.NoError(err)
+	_, err = st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: src.ID, ConversationID: convID,
+			SourceMessageID: "INBOX|\x1b]52;c;cHduZWQ=\x07\x1b[31m2", MessageType: "email",
+			SentAt: sql.NullTime{Time: base.Add(time.Minute), Valid: true},
+		},
+	})
+	must.NoError(err)
+
+	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	outDir := filepath.Join(dataDir, "thread\x1b]0;dir\x07out")
+	must.NoError(runExportEMLThread(cmd, "INBOX|1", "", outDir))
+
+	got := out.String()
+	checks.Contains(got, "Skipped INBOX|2: no original MIME stored")
+	checks.Contains(got, "in thread <root@example.com> to ")
+	checks.Contains(got, "threadout")
+	checks.Contains(got, "owner@example.com has never completed a sync")
+	checks.NotContains(got, "\x1b")
+	checks.NotContains(got, "\x07")
+}

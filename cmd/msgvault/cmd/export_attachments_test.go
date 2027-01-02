@@ -265,13 +265,25 @@ func exportAttachmentsHTTPDaemon(
 
 func TestPrintExportAttachmentsResultSanitizesNames(t *testing.T) {
 	result := export.DirExportResult{
-		Files:  []export.ExportedFile{{Path: "photo\u202egnp.exe"}},
-		Errors: []string{"missing: report\u202efdp.exe"},
+		Files: []export.ExportedFile{
+			{Path: "photo\u202egnp.exe"},
+			{Path: "invoice\x1b]0;pwned\x07\x1b[31m.pdf"},
+		},
+		Warnings: []string{
+			"invoice\x1b]52;c;cHduZWQ=\x07.pdf was saved, but could not be marked as downloaded: \x1b[31mperm\x1b[0m",
+		},
+		Errors: []string{"missing: report\u202efdp.exe\x1b[2J"},
 	}
 	done := captureStderr(t)
-	err := printExportAttachmentsResult(result, 2, "out")
+	err := printExportAttachmentsResult(result, 3, "out\x1b]0;dir\x07dir")
 	output := done()
 	require.Error(t, err)
 	assert.Contains(t, output, "photognp.exe")
+	assert.Contains(t, output, "invoice.pdf")
+	assert.Contains(t, output, "warning: invoice.pdf was saved, but could not be marked as downloaded: perm")
 	assert.Contains(t, output, "error: missing: reportfdp.exe")
+	assert.Contains(t, output, "to outdir")
+	assert.NotContains(t, output, "\x1b")
+	assert.NotContains(t, output, "\x07")
+	assert.NotContains(t, output, "\u202e")
 }

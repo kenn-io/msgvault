@@ -376,3 +376,17 @@ func TestExportAttachmentStreamAsJSONMatchesEncoderLayout(t *testing.T) {
 	}, jsonv2.Deterministic(true)))
 	assert.Equal(t, want.String(), out)
 }
+
+func TestReportExportedAttachmentSanitizesOutputPath(t *testing.T) {
+	// Use a nonexistent path so MarkUntrusted emits a warning as well as the
+	// summary line, exercising both stderr prints.
+	missingPath := filepath.Join(t.TempDir(), "file\x1b]0;title\x07\x1b[31m\x1b]52;c;ZGF0YQ==\x07.bin")
+	done := captureStderr(t)
+	reportExportedAttachment(missingPath, 42)
+	stderr := done()
+
+	assert.Contains(t, stderr, "Exported attachment to: ")
+	assert.Contains(t, stderr, "file.bin (42 bytes)")
+	assert.NotContains(t, stderr, "\x1b")
+	assert.NotContains(t, stderr, "\x07")
+}

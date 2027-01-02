@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/opserr"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var (
@@ -178,9 +179,9 @@ func exportAttachmentBinaryDownload(body io.ReadCloser) (err error) {
 // system checks it before opening it, and tells the user where it is.
 func reportExportedAttachment(outputPath string, size int64) {
 	if err := export.MarkUntrusted(outputPath); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %s\n", export.UnmarkedWarning(filepath.Base(outputPath), err))
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", textutil.SanitizeTerminal(export.UnmarkedWarning(filepath.Base(outputPath), err)))
 	}
-	fmt.Fprintf(os.Stderr, "Exported attachment to: %s (%d bytes)\n", outputPath, size)
+	fmt.Fprintf(os.Stderr, "Exported attachment to: %s (%d bytes)\n", textutil.SanitizeTerminal(outputPath), size)
 }
 
 func writeAttachmentStreamToFile(outputPath string, r io.Reader) (int64, error) {

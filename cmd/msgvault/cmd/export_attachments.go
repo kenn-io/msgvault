@@ -135,7 +135,7 @@ func printExportAttachmentsResult(result export.DirExportResult, attachmentCount
 	}
 
 	for _, w := range result.Warnings {
-		fmt.Fprintf(os.Stderr, "  warning: %s\n", w)
+		fmt.Fprintf(os.Stderr, "  warning: %s\n", textutil.SanitizeTerminal(w))
 	}
 
 	// Print errors
@@ -146,7 +146,7 @@ func printExportAttachmentsResult(result export.DirExportResult, attachmentCount
 	// Summary
 	if len(result.Files) > 0 {
 		fmt.Fprintf(os.Stderr, "Exported %d attachment(s) (%s) to %s\n",
-			len(result.Files), export.FormatBytesLong(result.TotalSize()), outputDir)
+			len(result.Files), export.FormatBytesLong(result.TotalSize()), textutil.SanitizeTerminal(outputDir))
 	}
 
 	if len(result.Errors) > 0 && len(result.Files) == 0 {

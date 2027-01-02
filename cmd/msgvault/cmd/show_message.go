@@ -165,7 +165,11 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 
 	// Labels
 	if len(msg.Labels) > 0 {
-		_, _ = fmt.Fprintf(output, "Labels:  %s\n", textutil.SanitizeTerminal(strings.Join(msg.Labels, ", ")))
+		cleanLabels := make([]string, len(msg.Labels))
+		for i, label := range msg.Labels {
+			cleanLabels[i] = textutil.SanitizeTerminal(label)
+		}
+		_, _ = fmt.Fprintf(output, "Labels:  %s\n", strings.Join(cleanLabels, ", "))
 	}
 	if marks := messageStateMarks(msg); len(marks) > 0 {
 		_, _ = fmt.Fprintf(output, "Status:  %s\n", strings.Join(marks, ", "))
