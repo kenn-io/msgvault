@@ -92,7 +92,7 @@ func (s *Service) occurrencesHaveGuests(ctx context.Context, calendarID, seriesI
 		if page == nil {
 			return false, errors.New("empty instance response")
 		}
-		if slices.ContainsFunc(page.Items, func(event gcal.Event) bool { return hasGuestAttendee(event.Attendees) }) {
+		if slices.ContainsFunc(page.Items, func(event gcal.Event) bool { return event.AttendeesOmitted || hasGuestAttendee(event.Attendees) }) {
 			return true, nil
 		}
 		if token = page.NextPageToken; token == "" {
@@ -749,6 +749,9 @@ func seriesRule(option rrule.ROption, allDay bool) string {
 // A split creates a new event. Reject fields this client cannot copy rather
 // than silently stripping them after truncating the original series.
 func validateSeriesClone(event gcal.Event) error {
+	if event.AttendeesOmitted {
+		return invalid("future scope cannot preserve omitted attendees (attendeesOmitted); use a manual series edit")
+	}
 	if event.HangoutLink != "" || (event.Visibility != "" && event.Visibility != "default") || (event.Transparency != "" && event.Transparency != "opaque") {
 		return invalid("future scope cannot preserve meeting details or custom visibility; use a manual series edit")
 	}

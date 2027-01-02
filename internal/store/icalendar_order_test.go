@@ -61,13 +61,17 @@ func testICalendarCancelledDetailsRevisionOrder(t *testing.T) {
 		r.NoError(err)
 		result, err := importICalendarForTest(t, st, source, updated)
 		r.NoError(err)
-		r.Equal(1, result.Unchanged)
+		r.Equal(1, result.Changed)
 		ids := emailEvents(t, st, source)
 		r.Len(ids, 1)
 		row := calendarRows(t, st, ids[0])[0]
 		r.Equal("cancelled", row.Event.Status)
-		r.Empty(row.Subject)
-		r.Nil(row.Event.Start)
+		r.Equal("Updated", row.Subject)
+		r.NotNil(row.Event.Start)
+		r.Equal("2027-03-02T14:00:00Z", row.Event.Start.Format(time.RFC3339))
+		repeat, err := importICalendarForTest(t, st, source, updated)
+		r.NoError(err)
+		r.Equal(1, repeat.Unchanged)
 	})
 	for _, tc := range []struct {
 		name    string

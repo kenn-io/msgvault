@@ -16,9 +16,16 @@ func ImportICS(ctx context.Context, logger *slog.Logger, st *store.Store, path, 
 	if err != nil {
 		return nil, fmt.Errorf("read ICS file: %w", err)
 	}
-	prepared, err := store.PrepareICalendar(raw)
+	prepared, skipped, err := store.PrepareICalendarImport(raw)
 	if err != nil {
 		return nil, err
+	}
+	log := logger
+	if log == nil {
+		log = slog.Default()
+	}
+	for _, s := range skipped {
+		log.Warn("skipped unreadable calendar event", "event", s.Label(), "reason", s.Reason)
 	}
 	source, err := st.GetOrCreateSourceContext(ctx, "ics", identifier)
 	if err != nil {
@@ -29,6 +36,7 @@ func ImportICS(ctx context.Context, logger *slog.Logger, st *store.Store, path, 
 	if err != nil {
 		return nil, err
 	}
+	summary.Skipped = skipped
 	st.AttachSavedContacts(ctx)
 	return &summary, nil
 }

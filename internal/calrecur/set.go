@@ -200,7 +200,7 @@ func (s Set) parseRule(line string) (*rrule.ROption, error) {
 
 // ParseFallbackRuleSet builds a single-RRULE Set using ParseRule's broader
 // grammar (allowing parameters outside ParseSet's strict archive subset such
-// as DAILY WKST/BYHOUR or YEARLY BYSETPOS) so callers share the exact same
+// as DAILY BYHOUR or YEARLY BYSETPOS) so callers share the exact same
 // DST, civil-date, COUNT, and date-only UNTIL expansion semantics as ParseSet.
 func ParseFallbackRuleSet(dtstart time.Time, allDay bool, startDate string, zone *time.Location, line string) (Set, error) {
 	s := Set{DTStart: dtstart, AllDay: allDay, StartDate: startDate, Zone: zone}
@@ -263,7 +263,7 @@ func supportedRule(opt *rrule.ROption, seen map[string]bool, start time.Time) er
 	for key := range seen {
 		allowed := false
 		switch key {
-		case "FREQ", "COUNT", "UNTIL", "INTERVAL", "BYDAY":
+		case "FREQ", "COUNT", "UNTIL", "INTERVAL", "BYDAY", "WKST":
 			allowed = true
 		case "BYMONTH":
 			allowed = opt.Freq == rrule.DAILY || opt.Freq == rrule.YEARLY
@@ -271,8 +271,6 @@ func supportedRule(opt *rrule.ROption, seen map[string]bool, start time.Time) er
 			allowed = opt.Freq == rrule.MONTHLY || opt.Freq == rrule.YEARLY
 		case "BYSETPOS":
 			allowed = opt.Freq == rrule.MONTHLY
-		case "WKST":
-			allowed = opt.Freq == rrule.WEEKLY
 		}
 		if !allowed {
 			return fmt.Errorf("rule parameter %s is not supported for this frequency", key)

@@ -261,7 +261,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 	invite := updates != "none" || (input.Attendees != nil) || len(r.AddAttendees) > 0 || r.Action == "respond"
 	// Deleting, moving, or editing invited events can change invitation state
 	// even when email notifications are suppressed with sendUpdates=none.
-	if existing != nil && hasGuestAttendee(existing.Attendees) {
+	if existing != nil && (existing.AttendeesOmitted || hasGuestAttendee(existing.Attendees)) {
 		invite = true
 	}
 	// A change to a whole series can also reach single occurrences that were
@@ -313,6 +313,9 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		}
 	}
 	if r.Action == actionUpdate && len(r.AddAttendees) > 0 {
+		if existing.AttendeesOmitted {
+			return nil, invalid("cannot add attendees because Google returned an incomplete guest list (attendeesOmitted); sending an update would drop omitted guests")
+		}
 		attendees := slices.Clone(existing.Attendees)
 		for i := range attendees {
 			attendees[i] = attendeePatchValue(attendees[i])

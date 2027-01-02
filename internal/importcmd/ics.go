@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // ICSOptions selects a local calendar export and the stable name it is archived under.
@@ -17,6 +18,13 @@ func (a Archive) ICS(ctx context.Context, opts ICSOptions) error {
 	if err != nil {
 		return errors.Join(err, a.RefreshCache(ctx))
 	}
-	a.printf("Events: %d updated, %d not updated\n", summary.Changed, summary.Unchanged)
+	if len(summary.Skipped) == 0 {
+		a.printf("Events: %d updated, %d not updated\n", summary.Changed, summary.Unchanged)
+	} else {
+		a.printf("Events: %d updated, %d not updated, %d skipped\n", summary.Changed, summary.Unchanged, len(summary.Skipped))
+		for _, s := range summary.Skipped {
+			a.printf("  skipped %s: %s\n", textutil.SanitizeTerminal(s.Label()), textutil.SanitizeTerminal(s.Reason))
+		}
+	}
 	return a.RefreshCache(ctx)
 }

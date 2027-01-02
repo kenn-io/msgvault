@@ -139,7 +139,7 @@ func TestICSCalendarTimeZone(t *testing.T) {
 
 func TestICSCalendarTimeZoneRetained(t *testing.T) {
 	for _, tc := range []struct{ name, declared, context, want string }{
-		{"declared custom", "Customized Time Zone", "", ""},
+		{"declared custom", "Customized Time Zone", "", "2026-07-15T04:30:00Z"},
 		{"explicit context", "America/New_York", "Asia/Tokyo", "2026-07-15T01:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,10 +152,6 @@ func TestICSCalendarTimeZoneRetained(t *testing.T) {
 			text = strings.Replace(text, "DTSTART;TZID=Customized Time Zone:20260715T100000", "DTSTART:20260715T100000", 1)
 			text = strings.Replace(text, "END:VCALENDAR", "BEGIN:VEVENT\nUID:second@example.com\nDTSTAMP:20260101T000000Z\nDTSTART:20260715T100000\nEND:VEVENT\nEND:VCALENDAR", 1)
 			components, err := ParseICS([]byte(text), "", tc.context)
-			if tc.want == "" {
-				requirements.Error(err)
-				return
-			}
 			requirements.NoError(err)
 			requirements.Len(components, 2)
 			for _, component := range components {
@@ -474,9 +470,9 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 }
 
 func TestICSRejectMalformed(t *testing.T) {
-	const zone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\nBEGIN:STANDARD\r\nDTSTART:20270101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:test@example.com\r\nDTSTART;TZID=Custom/Test:20270302T120000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	const unsupportedZone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/RDate\r\nBEGIN:STANDARD\r\nDTSTART:20270101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nRDATE:20270301T020000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:test@example.com\r\nDTSTART;TZID=Custom/RDate:20270302T120000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	for _, tc := range []struct{ name, raw, want string }{
-		{"custom VTIMEZONE rejects", zone, `load time zone "Custom/Test"`},
+		{"unsupported custom VTIMEZONE rejects", unsupportedZone, `load time zone "Custom/RDate"`},
 		{"unknown excluded date zone", strings.Replace(icsExample, "SUMMARY:", "EXDATE;TZID=Unknown/Zone:20270315T090000\r\nSUMMARY:", 1), `load time zone "Unknown/Zone"`},
 		{"unknown zone", strings.ReplaceAll(icsExample, "America/New_York", "Unknown/Zone"), `load time zone "Unknown/Zone"`},
 		{"negative sequence", strings.Replace(icsExample, "SEQUENCE:2", "SEQUENCE:-1", 1), "invalid SEQUENCE"},
@@ -503,11 +499,54 @@ func TestICSRejectMalformed(t *testing.T) {
 }
 
 func TestParseICSCustomizedZone(t *testing.T) {
-	t.Run("custom zone rejects", func(t *testing.T) {
+	t.Run("fixed-offset Customized Time Zone", func(t *testing.T) {
 		raw, err := os.ReadFile("testdata/customized-no-dst.ics")
 		require.NoError(t, err)
-		_, err = ParseICS(raw, "", "")
-		require.ErrorContains(t, err, "time zone")
+		components, err := ParseICS(raw, "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		e := components[0].Event
+		require.NotNil(t, e.Start)
+		require.NotNil(t, e.End)
+		assert.Equal(t, "2026-07-15T04:30:00Z", e.Start.Format(time.RFC3339))
+		assert.Equal(t, "2026-07-15T05:30:00Z", e.End.Format(time.RFC3339))
+		assert.Equal(t, "POSIX:<+0530>-5:30", e.EventTimeZone)
+		loc, err := LoadZone(e.EventTimeZone)
+		require.NoError(t, err)
+		assert.Equal(t, "2026-07-15 10:00 +0530", e.Start.In(loc).Format("2006-01-02 15:04 MST"))
+	})
+	t.Run("DST Customized Time Zone northern and southern hemisphere", func(t *testing.T) {
+		// Outlook-style Customized Time Zone with yearly DST rules (including
+		// both Outlook's 5SU and RFC 5545's -1SU for "last Sunday").
+		northern := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+			"BEGIN:VTIMEZONE\r\nTZID:Customized Time Zone\r\n" +
+			"BEGIN:STANDARD\r\nDTSTART:16011101T020000\r\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n" +
+			"BEGIN:DAYLIGHT\r\nDTSTART:16010301T020000\r\nRRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nEND:DAYLIGHT\r\n" +
+			"END:VTIMEZONE\r\n" +
+			"BEGIN:VEVENT\r\nUID:winter@example.com\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Customized Time Zone:20270115T090000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:summer@example.com\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Customized Time Zone:20270715T090000\r\nRDATE;TZID=Customized Time Zone:20271115T090000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+		components, err := ParseICS([]byte(northern), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 2)
+		assert.Equal(t, "2027-01-15T14:00:00Z", components[0].Event.Start.Format(time.RFC3339))
+		assert.Equal(t, "2027-07-15T13:00:00Z", components[1].Event.Start.Format(time.RFC3339))
+		// Custom-VTIMEZONE RDATE is resolved to UTC so calrecur can expand it.
+		assert.Equal(t, []string{"RDATE:20271115T140000Z"}, components[1].Event.Recurrence)
+
+		southern := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+			"BEGIN:VTIMEZONE\r\nTZID:Customized Time Zone\r\n" +
+			"BEGIN:STANDARD\r\nDTSTART:16010401T030000\r\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=4\r\nTZOFFSETFROM:+1300\r\nTZOFFSETTO:+1200\r\nEND:STANDARD\r\n" +
+			"BEGIN:DAYLIGHT\r\nDTSTART:16010901T020000\r\nRRULE:FREQ=YEARLY;BYDAY=5SU;BYMONTH=9\r\nTZOFFSETFROM:+1200\r\nTZOFFSETTO:+1300\r\nEND:DAYLIGHT\r\n" +
+			"END:VTIMEZONE\r\n" +
+			"BEGIN:VEVENT\r\nUID:nz-winter@example.com\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Customized Time Zone:20270715T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:nz-summer@example.com\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Customized Time Zone:20270115T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+		components, err = ParseICS([]byte(southern), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 2)
+		assert.Equal(t, "2027-07-14T22:00:00Z", components[0].Event.Start.Format(time.RFC3339))
+		assert.Equal(t, "2027-01-14T21:00:00Z", components[1].Event.Start.Format(time.RFC3339))
 	})
 	t.Run("unused unsupported zone", func(t *testing.T) {
 		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Custom/Test\r\nBEGIN:STANDARD\r\nDTSTART:20270101T000000\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0500\r\nRDATE:20270301T020000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:valid@example.com\r\nDTSTART:20270302T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -515,6 +554,88 @@ func TestParseICSCustomizedZone(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, components, 1)
 		assert.Equal(t, "valid@example.com", components[0].UID)
+	})
+	t.Run("LoadZone rejects invalid POSIX rules", func(t *testing.T) {
+		for _, bad := range []string{"POSIX:", "POSIX:bad", "POSIX:EST5EDT,M13.1.0,M11.1.0", "POSIX:UTC0\ninjected"} {
+			_, err := LoadZone(bad)
+			require.Error(t, err, bad)
+		}
+	})
+}
+
+func TestICSTolerantFormattingAndLenientSkipping(t *testing.T) {
+	t.Run("escaped colon in text properties", func(t *testing.T) {
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:colon@example.com\r\nDTSTART:20270302T120000Z\r\n" +
+			"SUMMARY:Meeting\\: Q1 review\r\nLOCATION:Room\\: 4B, Floor 2\r\nDESCRIPTION:Link\\: https\\://example.org\\nPath\\: C:\\temp\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n"
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		assert.Equal(t, "Meeting: Q1 review", components[0].Summary)
+		assert.Equal(t, "Room: 4B, Floor 2", components[0].Location)
+		assert.Equal(t, "Link: https://example.org\nPath: C:\\temp", components[0].Description)
+	})
+
+	t.Run("all-day same-day DTEND and PT86400S duration", func(t *testing.T) {
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+			"BEGIN:VEVENT\r\nUID:same-day@example.com\r\nDTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270314\r\nSUMMARY:Holiday\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:seconds-day@example.com\r\nDTSTART;VALUE=DATE:20270315\r\nDURATION:PT86400S\r\nSUMMARY:Conference\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:two-days@example.com\r\nDTSTART;VALUE=DATE:20270316\r\nDURATION:PT48H\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+		components, err := ParseICS([]byte(raw), "", "UTC")
+		require.NoError(t, err)
+		require.Len(t, components, 3)
+		assert.Equal(t, "2027-03-14", components[0].Event.StartDate)
+		assert.Equal(t, "2027-03-15", components[0].Event.EndDate)
+		assert.Equal(t, "2027-03-15", components[1].Event.StartDate)
+		assert.Equal(t, "2027-03-16", components[1].Event.EndDate)
+		assert.Equal(t, "2027-03-16", components[2].Event.StartDate)
+		assert.Equal(t, "2027-03-18", components[2].Event.EndDate)
+	})
+
+	t.Run("multiple VCALENDAR blocks in one file", func(t *testing.T) {
+		first := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal1@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:First cal\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		second := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal2@example.com\r\nDTSTART:20270303T120000Z\r\nSUMMARY:Second cal\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		components, err := ParseICS([]byte(first+second), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 2)
+		assert.Equal(t, "cal1@example.com", components[0].UID)
+		assert.Equal(t, "cal2@example.com", components[1].UID)
+		// Each retained raw must decode independently as one single-VEVENT VCALENDAR.
+		for _, c := range components {
+			e, ok, err := DecodeICS(c.Raw, []byte(`{}`), "")
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, c.UID, e.ICalUID)
+		}
+	})
+
+	t.Run("ParseICSLenient skips unreadable events and keeps valid siblings", func(t *testing.T) {
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+			"BEGIN:VEVENT\r\nUID:good-1@example.com\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Valid one\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nDTSTART:20270303T120000Z\r\nSUMMARY:Missing UID event\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:bad-zone@example.com\r\nDTSTART;TZID=No/SuchZone:20270304T120000\r\nSUMMARY:Bad zone event\r\nEND:VEVENT\r\n" +
+			"BEGIN:VEVENT\r\nUID:good-2@example.com\r\nDTSTART:20270305T120000Z\r\nSUMMARY:Valid two\r\nEND:VEVENT\r\n" +
+			"END:VCALENDAR\r\n"
+		components, skipped, err := ParseICSLenient([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 2)
+		assert.Equal(t, "good-1@example.com", components[0].UID)
+		assert.Equal(t, "good-2@example.com", components[1].UID)
+		require.Len(t, skipped, 2)
+		assert.Equal(t, 2, skipped[0].Index)
+		assert.Equal(t, "Missing UID event", skipped[0].Summary)
+		assert.Contains(t, skipped[0].Reason, "no UID")
+		assert.Equal(t, 3, skipped[1].Index)
+		assert.Equal(t, "bad-zone@example.com", skipped[1].UID)
+		assert.Contains(t, skipped[1].Reason, "No/SuchZone")
+	})
+
+	t.Run("ParseICSLenient errors when every event is skipped", func(t *testing.T) {
+		raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART:20270303T120000Z\r\nSUMMARY:No UID\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		_, skipped, err := ParseICSLenient([]byte(raw), "", "")
+		require.ErrorContains(t, err, "no valid VEVENT")
+		require.Len(t, skipped, 1)
 	})
 }
 

@@ -308,7 +308,6 @@ func TestParseSetRejectsUnsupportedSelectors(t *testing.T) {
 		"FREQ=DAILY;BYSECOND=0",
 		"FREQ=DAILY;BYMONTHDAY=2",
 		"FREQ=DAILY;BYSETPOS=1",
-		"FREQ=DAILY;WKST=MO",
 		"FREQ=DAILY;BYDAY=1TU",
 		"FREQ=WEEKLY;BYMONTH=3",
 		"FREQ=WEEKLY;BYMONTHDAY=2",
@@ -317,12 +316,10 @@ func TestParseSetRejectsUnsupportedSelectors(t *testing.T) {
 		"FREQ=MONTHLY;BYMONTH=3",
 		"FREQ=MONTHLY;BYMONTHDAY=2;BYDAY=TU",
 		"FREQ=MONTHLY;BYSETPOS=1",
-		"FREQ=MONTHLY;WKST=MO",
 		"FREQ=YEARLY;BYMONTHDAY=2",
 		"FREQ=YEARLY;BYDAY=TU",
 		"FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=2;BYDAY=TU",
 		"FREQ=YEARLY;BYMONTH=3;BYDAY=TU;BYSETPOS=1",
-		"FREQ=YEARLY;WKST=MO",
 	} {
 		t.Run(rule, func(t *testing.T) {
 			_, err := ParseSet(instant(t, "2027-03-02T17:00:00Z"), false, "", time.UTC, []string{"RRULE:" + rule})
@@ -371,11 +368,14 @@ func TestParseSetRejectsImpossibleMonthDays(t *testing.T) {
 func TestParseSetSupportedSubset(t *testing.T) {
 	for _, rule := range []string{
 		"FREQ=DAILY;BYDAY=MO,WE;BYMONTH=3,4",
+		"FREQ=DAILY;WKST=SU",
 		"FREQ=WEEKLY;BYDAY=MO,WE;WKST=SU",
+		"FREQ=MONTHLY;WKST=SU;BYMONTHDAY=31",
 		"FREQ=MONTHLY;BYMONTHDAY=-31,31",
 		"FREQ=MONTHLY;BYDAY=1MO,-1FR",
 		"FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
 		"FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1",
+		"FREQ=YEARLY;WKST=SU;BYMONTH=3;BYMONTHDAY=2",
 		"FREQ=YEARLY;BYMONTH=2,3;BYMONTHDAY=30",
 		"FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-29",
 		"FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=-30",
@@ -385,6 +385,47 @@ func TestParseSetSupportedSubset(t *testing.T) {
 		t.Run(rule, func(t *testing.T) {
 			_, err := ParseSet(instant(t, "2027-03-02T17:00:00Z"), false, "", time.UTC, []string{"RRULE:" + rule})
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestWKSTOnNonWeeklyFrequenciesMatchesWithoutWKST(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start string
+		rule  string
+		want  []string
+	}{
+		{
+			name:  "monthly 31st with WKST=SU",
+			start: "2027-01-31T09:00:00Z",
+			rule:  "RRULE:FREQ=MONTHLY;WKST=SU;BYMONTHDAY=31;COUNT=3",
+			want:  []string{"2027-01-31T09:00:00Z", "2027-03-31T09:00:00Z", "2027-05-31T09:00:00Z"},
+		},
+		{
+			name:  "daily with WKST=SU",
+			start: "2027-03-01T09:00:00Z",
+			rule:  "RRULE:FREQ=DAILY;WKST=SU;COUNT=3",
+			want:  []string{"2027-03-01T09:00:00Z", "2027-03-02T09:00:00Z", "2027-03-03T09:00:00Z"},
+		},
+		{
+			name:  "yearly with WKST=SU",
+			start: "2027-03-14T09:00:00Z",
+			rule:  "RRULE:FREQ=YEARLY;WKST=SU;BYMONTH=3;BYDAY=2SU",
+			want:  []string{"2027-03-14T09:00:00Z", "2028-03-12T09:00:00Z"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			set, err := ParseSet(instant(t, tc.start), false, "", time.UTC, []string{tc.rule})
+			require.NoError(err)
+			got, _, err := Expand(t.Context(), set, time.Hour, 0, instant(t, "2027-01-01T00:00:00Z"), instant(t, "2028-06-01T00:00:00Z"), 100)
+			require.NoError(err)
+			var starts []string
+			for _, occ := range got {
+				starts = append(starts, occ.Start.Format(time.RFC3339))
+			}
+			assert.Equal(t, tc.want, starts)
 		})
 	}
 }

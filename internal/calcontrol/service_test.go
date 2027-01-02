@@ -3,6 +3,7 @@ package calcontrol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -413,6 +414,48 @@ func TestAddAttendeesPreservesExistingAndUsesETag(t *testing.T) {
 	assertions.False((*f.input.Attendees)[1].Self)
 	assertions.False((*f.input.Attendees)[1].Organizer)
 	assertions.Equal("accepted", (*f.input.Attendees)[2].ResponseStatus)
+}
+
+func TestAddAttendeesRefusesOmittedGuestList(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dryRun=%v", dryRun), func(t *testing.T) {
+			s, f, r := fixture(t)
+			r.Action = "update"
+			r.EventID = "event"
+			r.Event = gcal.EventInput{}
+			r.DryRun = dryRun
+			r.AddAttendees = []string{"new@example.com"}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"event": {
+				ID:               "event",
+				ETag:             `"v1"`,
+				AttendeesOmitted: true,
+				Attendees: []gcal.Attendee{
+					{Email: "person@example.com", Self: true, ResponseStatus: "accepted"},
+				},
+			}}
+			_, err := s.Execute(t.Context(), r, nil)
+			require.ErrorIs(t, err, ErrInvalid)
+			require.ErrorContains(t, err, "attendeesOmitted")
+			assert.Empty(t, f.calls, "must not patch an event with an incomplete guest list")
+		})
+	}
+}
+
+func TestOmittedAttendeesRequiresInvitePermission(t *testing.T) {
+	s, f, r := fixture(t)
+	s.Source.InviteCalendars = nil
+	r.Action = "update"
+	r.EventID = "event"
+	title := "Renamed"
+	r.Event = gcal.EventInput{Summary: &title}
+	f.EventsByID["team@example.com"] = map[string]gcal.Event{"event": {
+		ID:               "event",
+		AttendeesOmitted: true,
+		Attendees:        []gcal.Attendee{{Email: "organizer@example.com", Organizer: true}},
+	}}
+	_, err := s.Execute(t.Context(), r, nil)
+	require.ErrorIs(t, err, ErrDenied)
+	assert.Empty(t, f.calls)
 }
 func TestRecurringScopes(t *testing.T) {
 	for _, scope := range []string{"single", "all"} {
