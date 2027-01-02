@@ -1729,6 +1729,8 @@ func (m Model) handleTextMessagesLoaded(msg textMessagesLoadedMsg) (tea.Model, t
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	loadedMore := m.textState.messagesLoadingMore
+	m.textState.messagesLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
 		return m, nil
@@ -1737,13 +1739,19 @@ func (m Model) handleTextMessagesLoaded(msg textMessagesLoadedMsg) (tea.Model, t
 		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
-	m.textState.messages = msg.messages
+	m.textState.messagesComplete = msg.complete
 	m.textState.globalSearchTimeline = false
 	if m.textState.filter.SearchQuery == "" {
 		m.textState.unfilteredMessages = nil
+		m.textState.unfilteredMessagesComplete = false
 	}
-	m.textState.cursor = 0
-	m.textState.scrollOffset = 0
+	if loadedMore {
+		m.textState.replaceMessagesKeepingSelection(msg.messages)
+		m.textState.clampCursorToMessages()
+		return m, nil
+	}
+	m.textState.messages = msg.messages
+	m.textState.clampCursorToMessages()
 	cmd := m.acceptedSearchAction(msg.query, actions.SearchModeFast, len(msg.messages))
 	return m, cmd
 }

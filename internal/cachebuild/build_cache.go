@@ -1517,8 +1517,12 @@ func buildCacheLockedAttempt(
 	if err := runExport("sources", copyDataset("sources", fmt.Sprintf(`SELECT
 			id,
 			COALESCE(%s, '') as account_email,
-			COALESCE(%s, 'gmail') as source_type
-		FROM sqlite_db.sources`, sourceSnapshot.identityExportSQL("identifier"), sourceSnapshot.textSQL("source_type")))); err != nil {
+			COALESCE(%s, 'gmail') as source_type,
+			COALESCE(%s, '') as display_name
+		FROM sqlite_db.sources`,
+		sourceSnapshot.identityExportSQL("identifier"),
+		sourceSnapshot.textSQL("source_type"),
+		sourceSnapshot.textSQL("display_name")))); err != nil {
 		return nil, fmt.Errorf("export sources: %w", err)
 	}
 
@@ -2249,8 +2253,8 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 			identityColumns("identifier_type", "identifier_value")},
 		{TableLabels, "SELECT id, name FROM labels",
 			"types={'id': 'BIGINT', 'name': 'VARCHAR'}", nil},
-		{"sources", "SELECT id, identifier, source_type FROM sources",
-			"types={'id': 'BIGINT', 'identifier': 'VARCHAR', 'source_type': 'VARCHAR'}", identityColumns("identifier")},
+		{"sources", "SELECT id, identifier, source_type, display_name FROM sources",
+			"types={'id': 'BIGINT', 'identifier': 'VARCHAR', 'source_type': 'VARCHAR', 'display_name': 'VARCHAR'}", identityColumns("identifier")},
 		{TableConversations, "SELECT id, source_id, source_conversation_id, title, COALESCE(CAST(conversation_type AS TEXT), 'email_thread') AS conversation_type FROM conversations",
 			"types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_conversation_id': 'VARCHAR', 'title': 'VARCHAR', 'conversation_type': 'VARCHAR'}", identityColumns("source_conversation_id")},
 		{tableConversationParticipants, "SELECT conversation_id, participant_id FROM conversation_participants",

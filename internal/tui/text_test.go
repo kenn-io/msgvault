@@ -646,3 +646,168 @@ func TestTextConversationsReloadKeepsPlacePastFirstPage(t *testing.T) {
 	assert.Equal(t, total-1, model.textState.cursor)
 	assert.Len(t, model.textState.conversations, total)
 }
+
+type pagedTimelineTextEngine struct {
+	meetingModeTextEngine
+
+	messages []query.MessageSummary
+}
+
+func newPagedTimelineTextEngine(total int) *pagedTimelineTextEngine {
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	msgs := make([]query.MessageSummary, total)
+	for i := range total {
+		msgs[i] = query.MessageSummary{
+			ID:             int64(i + 1),
+			ConversationID: 701,
+			FromName:       "Alice",
+			MessageType:    "sms",
+			SentAt:         base.Add(time.Duration(i) * time.Minute),
+			Snippet:        "msg",
+		}
+	}
+	return &pagedTimelineTextEngine{messages: msgs}
+}
+
+func (e *pagedTimelineTextEngine) ListConversationMessages(
+	_ context.Context, convID int64, filter query.TextFilter,
+) ([]query.MessageSummary, error) {
+	if convID != 701 {
+		return nil, nil
+	}
+	ordered := slices.Clone(e.messages)
+	if filter.SortDirection == query.SortDesc {
+		slices.Reverse(ordered)
+	}
+	offset := filter.Pagination.Offset
+	if offset >= len(ordered) {
+		return nil, nil
+	}
+	limit := filter.Pagination.Limit
+	if limit <= 0 {
+		limit = textTimelineDefaultPageSize
+	}
+	end := min(offset+limit, len(ordered))
+	return ordered[offset:end], nil
+}
+
+func TestTextTimelineLoadsMorePagesInBothDirections(t *testing.T) {
+	req := require.New(t)
+	assert := assert.New(t)
+
+	// 11 messages with page size 5 mirrors the 1,001-message / 500-page boundary:
+	// message 6 sits strictly past page 1 in both ASC and DESC orders.
+	engine := newPagedTimelineTextEngine(11)
+	model := New(&querytest.MockEngine{}, Options{TextEngine: engine})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model.textState.level = textLevelTimeline
+	model.textState.selectedConvID = 701
+	model.textState.filter.SortDirection = query.SortAsc
+	model.textState.filter.Pagination.Limit = 5
+
+	model = sendMsg(t, model, model.loadTextMessages()())
+	req.Len(model.textState.messages, 5)
+	assert.False(model.textState.messagesComplete)
+
+	// ASC: End reaches message 5 and triggers page 2 (messages 1..10); Down reaches message 6.
+	endKey := tea.KeyPressMsg{Code: tea.KeyEnd}
+	model, cmd := sendKey(t, model, endKey)
+	req.NotNil(cmd, "End at page boundary must load next timeline page")
+	model = sendMsg(t, model, cmd())
+	req.Len(model.textState.messages, 10)
+	assert.Equal(int64(5), model.textState.messages[model.textState.cursor].ID)
+
+	model, _ = sendKey(t, model, keyDown())
+	assert.Equal(int64(6), model.textState.messages[model.textState.cursor].ID, "middle message must be reachable in ASC")
+
+	// End again loads page 3 (message 11) and marks the timeline complete.
+	model, cmd = sendKey(t, model, endKey)
+	req.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	req.Len(model.textState.messages, 11)
+	assert.True(model.textState.messagesComplete)
+
+	model, cmd = sendKey(t, model, keyDown())
+	assert.Nil(cmd, "no further load after timeline is complete")
+	assert.Equal(int64(11), model.textState.messages[model.textState.cursor].ID)
+
+	// DESC: reverse resets to page 1 (11..7); End loads page 2 (11..2); Down reaches middle message 6.
+	model, cmd = sendKey(t, model, key('r'))
+	req.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	req.Len(model.textState.messages, 5)
+	assert.Equal(int64(11), model.textState.messages[0].ID)
+
+	model, cmd = sendKey(t, model, endKey)
+	req.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	req.Len(model.textState.messages, 10)
+	assert.Equal(int64(7), model.textState.messages[model.textState.cursor].ID)
+
+	model, _ = sendKey(t, model, keyDown())
+	assert.Equal(int64(6), model.textState.messages[model.textState.cursor].ID, "middle message must be reachable in DESC")
+}
+
+func TestTextTimelineReloadKeepsPlacePastFirstPage(t *testing.T) {
+	req := require.New(t)
+	assert := assert.New(t)
+
+	engine := newPagedTimelineTextEngine(11)
+	model := New(&querytest.MockEngine{}, Options{TextEngine: engine})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model.textState.level = textLevelTimeline
+	model.textState.selectedConvID = 701
+	model.textState.filter.Pagination.Limit = 5
+
+	model = sendMsg(t, model, model.loadTextMessages()())
+	model, cmd := sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
+	req.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	model, _ = sendKey(t, model, keyDown())
+	req.Equal(5, model.textState.cursor)
+
+	model = sendMsg(t, model, model.textPresentationLoadCmd()())
+	assert.Equal(5, model.textState.cursor)
+	assert.Len(model.textState.messages, 10)
+}
+
+func TestTextTimelineRendersDistinctSubject(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.height = 36
+	model.pageSize = 30
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+	model.textState.messages = []query.MessageSummary{
+		{ID: 1, FromName: "Alice", Subject: "Confirmed", Snippet: "Friday rehearsal", MessageType: "imessage"},
+		{ID: 2, FromName: "Alice", Subject: "Cancelled", Snippet: "Friday rehearsal", MessageType: "imessage"},
+		{ID: 3, FromName: "Bob", Subject: "Friday rehearsal", Snippet: "Friday rehearsal", MessageType: "imessage"},
+		{ID: 4, FromName: "Bob", Subject: "Reminder", Snippet: "Reminder: bring music", MessageType: "imessage"},
+	}
+
+	view := tuitest.StripANSI(model.textTimelineView())
+	assert.Contains(view, "Subject: Confirmed")
+	assert.Contains(view, "Subject: Cancelled")
+	assert.Contains(view, "Friday rehearsal")
+	assert.NotContains(view, "Subject: Friday rehearsal")
+	assert.NotContains(view, "Subject: Reminder")
+}
+
+func TestTextConversationsShowsSourceDisplayName(t *testing.T) {
+	assert := assert.New(t)
+	model := New(&querytest.MockEngine{}, Options{TextEngine: meetingModeTextEngine{}})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model.loading = false
+	model.textState.level = textLevelConversations
+	model.textState.conversations = []query.ConversationRow{
+		{ConversationID: 1, Title: "Signal Chat", SourceType: "Beeper Signal", MessageCount: 3},
+		{ConversationID: 2, Title: "WhatsApp Chat", SourceType: "Beeper WhatsApp", MessageCount: 5},
+	}
+
+	view := tuitest.StripANSI(model.textConversationsView())
+	assert.Contains(view, "Beeper Signal")
+	assert.Contains(view, "Beeper WhatsApp")
+}

@@ -835,3 +835,247 @@ func TestQueryEngineRelevancePages(t *testing.T) {
 		assert.NotEmpty(t, rows)
 	}
 }
+
+// TestQueryEngine_TextEnginePortability exercises the full TextEngine and
+// snapshot surface across both SQLite and PostgreSQL (when MSGVAULT_TEST_DB is
+// set): Beeper source display names, contacts without phone or email, time
+// grouping, full-text search, conversation pagination, and snapshot revisions.
+func TestQueryEngine_TextEnginePortability(t *testing.T) {
+	t.Parallel()
+	req := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	st := testutil.NewTestStore(t)
+	signalSrc, err := st.GetOrCreateSource("beeper", "signal-acct")
+	req.NoError(err)
+	req.NoError(st.UpdateSourceDisplayName(signalSrc.ID, "Beeper Signal"))
+
+	waSrc, err := st.GetOrCreateSource("beeper", "whatsapp-acct")
+	req.NoError(err)
+	req.NoError(st.UpdateSourceDisplayName(waSrc.ID, "Beeper WhatsApp"))
+
+	imsgSrc, err := st.GetOrCreateSource("imessage", "owner@chat.test")
+	req.NoError(err)
+
+	sigConv, err := st.EnsureConversationWithType(signalSrc.ID, "sig-room", "direct_chat", "Signal with Maya")
+	req.NoError(err)
+	waConv, err := st.EnsureConversationWithType(waSrc.ID, "wa-room", "direct_chat", "WhatsApp with Handle")
+	req.NoError(err)
+	imsgConv, err := st.EnsureConversationWithType(imsgSrc.ID, "imsg-room", "direct_chat", "Rehearsal")
+	req.NoError(err)
+	unnamedConv, err := st.EnsureConversationWithType(imsgSrc.ID, "unnamed-room", "direct_chat", "Unnamed Sender")
+	req.NoError(err)
+
+	// Participants covering phone, name-only (with real Beeper Full-room
+	// observation), username-only (via participant_contact_observations), and
+	// completely unnamed.
+	var phonePID, unnamedPID int64
+	req.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		INSERT INTO participants (phone_number, display_name) VALUES (?, ?) RETURNING id
+	`), "+15550000101", "Alice Phone").Scan(&phonePID))
+	namedRes, err := st.ResolveConversationParticipantContext(ctx, sigConv, store.ConversationParticipantIdentity{
+		IdentifierType:  "beeper",
+		IdentifierValue: "beeper:sig:maya",
+		DisplayName:     "Maya NameOnly",
+	})
+	req.NoError(err)
+	namedPID := namedRes.ParticipantID
+
+	userRes, err := st.ResolveConversationParticipantContext(ctx, waConv, store.ConversationParticipantIdentity{
+		IdentifierType:  "beeper",
+		IdentifierValue: "beeper:wa:handle",
+	})
+	req.NoError(err)
+	userPID := userRes.ParticipantID
+	var obsID int64
+	req.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		INSERT INTO participant_contact_observations (participant_id, source_id, address_kind, normalized_value, original_value, source)
+		VALUES (?, ?, 'username', 'handle_zero', '@handle_zero', 'beeper') RETURNING id
+	`), userPID, waSrc.ID).Scan(&obsID))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`
+		INSERT INTO participant_contact_observation_conversations (observation_id, conversation_id) VALUES (?, ?)
+	`), obsID, waConv)
+	req.NoError(err)
+
+	req.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		INSERT INTO participants (display_name) VALUES (NULL) RETURNING id
+	`)).Scan(&unnamedPID))
+
+	labelID, err := st.EnsureLabel(ctx, signalSrc.ID, "lbl-urgent", "Urgent", "user")
+	req.NoError(err)
+
+	jan := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	feb := time.Date(2026, 2, 16, 11, 0, 0, 0, time.UTC)
+
+	m1, err := st.UpsertMessage(&store.Message{
+		ConversationID:  sigConv,
+		SourceID:        signalSrc.ID,
+		SourceMessageID: "sig-1",
+		MessageType:     "signal",
+		SenderID:        sql.NullInt64{Int64: namedPID, Valid: true},
+		SentAt:          sql.NullTime{Time: jan, Valid: true},
+		Snippet:         sql.NullString{String: "Signal update with needleword", Valid: true},
+		SizeEstimate:    120,
+	})
+	req.NoError(err)
+	req.NoError(st.ReplaceMessageLabels(m1, []int64{labelID}))
+	req.NoError(st.UpsertFTS(m1, "", "Signal update with needleword", "", "", ""))
+
+	m2, err := st.UpsertMessage(&store.Message{
+		ConversationID:  waConv,
+		SourceID:        waSrc.ID,
+		SourceMessageID: "wa-1",
+		MessageType:     "whatsapp",
+		SenderID:        sql.NullInt64{Int64: userPID, Valid: true},
+		SentAt:          sql.NullTime{Time: feb, Valid: true},
+		Snippet:         sql.NullString{String: "WhatsApp hello", Valid: true},
+		SizeEstimate:    80,
+	})
+	req.NoError(err)
+	req.NoError(st.UpsertFTS(m2, "", "WhatsApp hello", "", "", ""))
+
+	m3, err := st.UpsertMessage(&store.Message{
+		ConversationID:  imsgConv,
+		SourceID:        imsgSrc.ID,
+		SourceMessageID: "imsg-1",
+		MessageType:     "imessage",
+		SenderID:        sql.NullInt64{Int64: phonePID, Valid: true},
+		SentAt:          sql.NullTime{Time: feb.Add(time.Hour), Valid: true},
+		Subject:         sql.NullString{String: "Confirmed", Valid: true},
+		Snippet:         sql.NullString{String: "Friday rehearsal", Valid: true},
+		SizeEstimate:    60,
+	})
+	req.NoError(err)
+	req.NoError(st.UpsertFTS(m3, "Confirmed", "Friday rehearsal", "", "", ""))
+
+	m4, err := st.UpsertMessage(&store.Message{
+		ConversationID:  unnamedConv,
+		SourceID:        imsgSrc.ID,
+		SourceMessageID: "imsg-2",
+		MessageType:     "imessage",
+		SenderID:        sql.NullInt64{Int64: unnamedPID, Valid: true},
+		SentAt:          sql.NullTime{Time: feb.Add(2 * time.Hour), Valid: true},
+		Snippet:         sql.NullString{String: "from unnamed participant", Valid: true},
+		SizeEstimate:    40,
+	})
+	req.NoError(err)
+	req.NoError(st.UpsertFTS(m4, "", "from unnamed participant", "", "", ""))
+
+	eng := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	te, ok := eng.(query.TextEngine)
+	req.True(ok, "engine must implement TextEngine")
+	snapReader, ok := eng.(query.TextSnapshotReader)
+	req.True(ok, "engine must implement TextSnapshotReader")
+	snapshotter, ok := eng.(query.TextSnapshotter)
+	req.True(ok, "engine must implement TextSnapshotter")
+
+	// Conversations list and snapshot return Beeper display names and parsed timestamps.
+	convs, err := te.ListConversations(ctx, query.TextFilter{})
+	req.NoError(err)
+	req.Len(convs, 4)
+	sourceByConv := make(map[int64]string, len(convs))
+	for _, c := range convs {
+		sourceByConv[c.ConversationID] = c.SourceType
+		assert.False(c.LastMessageAt.IsZero(), "conversation %d timestamp must parse", c.ConversationID)
+	}
+	assert.Equal("Beeper Signal", sourceByConv[sigConv])
+	assert.Equal("Beeper WhatsApp", sourceByConv[waConv])
+	assert.Equal("imessage", sourceByConv[imsgConv])
+
+	snapConvs, convRev, err := snapReader.ListConversationsSnapshot(ctx, query.TextFilter{})
+	req.NoError(err)
+	req.Len(snapConvs, 4)
+	assert.NotEmpty(convRev)
+
+	// Sources aggregate distinguishes Beeper networks by display_name and drills cleanly.
+	sources, err := te.TextAggregate(ctx, query.TextViewSources, query.TextAggregateOptions{})
+	req.NoError(err)
+	sourceCounts := make(map[string]int64, len(sources))
+	for _, row := range sources {
+		sourceCounts[row.Key] = row.Count
+	}
+	assert.Equal(map[string]int64{
+		"Beeper Signal":   1,
+		"Beeper WhatsApp": 1,
+		"imessage":        2,
+	}, sourceCounts)
+
+	sigOnly, err := te.ListConversations(ctx, query.TextFilter{SourceType: "Beeper Signal"})
+	req.NoError(err)
+	req.Len(sigOnly, 1)
+	assert.Equal(sigConv, sigOnly[0].ConversationID)
+
+	// Contacts aggregate gives name-only and username-only senders their own rows
+	// and never emits an empty/unnamed row.
+	contacts, err := te.TextAggregate(ctx, query.TextViewContacts, query.TextAggregateOptions{})
+	req.NoError(err)
+	contactCounts := make(map[string]int64, len(contacts))
+	for _, row := range contacts {
+		assert.NotEmpty(row.Key, "Contacts view must never emit an unnamed row")
+		contactCounts[row.Key] = row.Count
+	}
+	assert.Equal(map[string]int64{
+		"+15550000101":  1,
+		"Maya NameOnly": 1,
+		"@handle_zero":  1,
+	}, contactCounts)
+
+	mayaConvs, err := te.ListConversations(ctx, query.TextFilter{ContactPhone: "Maya NameOnly"})
+	req.NoError(err)
+	req.Len(mayaConvs, 1)
+	assert.Equal(sigConv, mayaConvs[0].ConversationID)
+
+	handleConvs, err := te.ListConversations(ctx, query.TextFilter{ContactPhone: "@handle_zero"})
+	req.NoError(err)
+	req.Len(handleConvs, 1)
+	assert.Equal(waConv, handleConvs[0].ConversationID)
+
+	// Time, Labels, and ContactNames aggregates work on both SQLite and PostgreSQL.
+	months, err := te.TextAggregate(ctx, query.TextViewTime, query.TextAggregateOptions{})
+	req.NoError(err)
+	monthCounts := make(map[string]int64, len(months))
+	for _, row := range months {
+		monthCounts[row.Key] = row.Count
+	}
+	assert.Equal(map[string]int64{"2026-01": 1, "2026-02": 3}, monthCounts)
+
+	janConvs, err := te.ListConversations(ctx, query.TextFilter{TimeRange: query.TimeRange{Period: "2026-01"}})
+	req.NoError(err)
+	req.Len(janConvs, 1)
+	assert.Equal(sigConv, janConvs[0].ConversationID)
+
+	labels, err := te.TextAggregate(ctx, query.TextViewLabels, query.TextAggregateOptions{})
+	req.NoError(err)
+	req.Len(labels, 1)
+	assert.Equal("Urgent", labels[0].Key)
+
+	// Conversation timeline, snapshot, subject preservation, and in-conversation search.
+	msgs, msgRev, err := snapReader.ListConversationMessagesSnapshot(ctx, imsgConv, query.TextFilter{})
+	req.NoError(err)
+	req.Len(msgs, 1)
+	assert.Equal("Confirmed", msgs[0].Subject)
+	assert.Equal("Friday rehearsal", msgs[0].Snippet)
+	assert.NotEmpty(msgRev)
+
+	revAgain, err := snapshotter.TextSnapshotRevision(ctx, query.TextSnapshotScope{ConversationID: &imsgConv})
+	req.NoError(err)
+	assert.NotEmpty(revAgain)
+
+	inConvHits, err := te.ListConversationMessages(ctx, sigConv, query.TextFilter{SearchQuery: "needleword"})
+	req.NoError(err)
+	req.Len(inConvHits, 1)
+	assert.Equal(m1, inConvHits[0].ID)
+
+	// Global TextSearch and GetTextStats.
+	globalHits, err := te.TextSearch(ctx, "needleword", nil, 10, 0)
+	req.NoError(err)
+	req.Len(globalHits, 1)
+	assert.Equal(m1, globalHits[0].ID)
+
+	stats, err := te.GetTextStats(ctx, query.TextStatsOptions{})
+	req.NoError(err)
+	assert.Equal(int64(4), stats.MessageCount)
+	assert.Equal(int64(300), stats.TotalSize)
+	assert.Equal(int64(1), stats.LabelCount)
+}

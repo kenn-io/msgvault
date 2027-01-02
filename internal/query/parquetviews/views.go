@@ -1073,6 +1073,11 @@ func BuildCTEs(
 	} else {
 		srcExtra = append(srcExtra, "'gmail' AS source_type")
 	}
+	if hasCol("sources", "display_name") {
+		srcReplace = append(srcReplace, "COALESCE(CAST(display_name AS VARCHAR), '') AS display_name")
+	} else {
+		srcExtra = append(srcExtra, "'' AS display_name")
+	}
 	srcCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(srcReplace, ",\n\t\t\t\t"))
 	if len(srcExtra) > 0 {
 		srcCTE += ", " + strings.Join(srcExtra, ", ")

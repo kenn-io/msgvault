@@ -71,6 +71,36 @@ const sqliteTimelineSnapshotProbe = `SELECT
 	COALESCE((SELECT source_conversation_id FROM conversations WHERE id = ?), '')
 FROM messages WHERE conversation_id = ?`
 
+const postgresTimelineSnapshotProbe = `SELECT
+	COUNT(*), CAST(MAX(content_changed_at) AS TEXT),
+	COALESCE(MAX(content_changed_at) BETWEEN NOW() - INTERVAL '2 milliseconds' AND NOW(), FALSE) AS recent,
+	COALESCE((SELECT CAST(updated_at AS TEXT) FROM conversations WHERE id = ?), ''),
+	COALESCE((SELECT title FROM conversations WHERE id = ?), ''),
+	COALESCE((SELECT source_conversation_id FROM conversations WHERE id = ?), '')
+FROM messages WHERE conversation_id = ?`
+
+func timelineSnapshotProbe(d querydialect.Dialect) string {
+	if _, isPG := d.(querydialect.PostgreSQL); isPG {
+		return postgresTimelineSnapshotProbe
+	}
+	return sqliteTimelineSnapshotProbe
+}
+
+func textTimeGranularityName(g TimeGranularity) string {
+	switch g {
+	case TimeYear:
+		return "year"
+	case TimeDay:
+		return querydialect.TimeGranularityDay
+	default:
+		return querydialect.TimeGranularityMonth
+	}
+}
+
+func textSourceLabelExpr(alias string) string {
+	return "COALESCE(NULLIF(TRIM(" + alias + ".display_name), ''), NULLIF(" + alias + ".source_type, ''))"
+}
+
 func readSQLiteTimelineSnapshot(
 	ctx context.Context, e *SQLiteEngine, scope TextSnapshotScope, collectPage bool,
 ) ([]MessageSummary, string, error) {
@@ -83,7 +113,7 @@ func readSQLiteTimelineSnapshot(
 		var recent bool
 		var changedAt sql.NullString
 		var conversationUpdatedAt, conversationTitle, sourceConversationID string
-		if err := tx.QueryRowContext(ctx, e.dialect.Rebind(sqliteTimelineSnapshotProbe), conversationID, conversationID, conversationID, conversationID).Scan(
+		if err := tx.QueryRowContext(ctx, e.dialect.Rebind(timelineSnapshotProbe(e.dialect)), conversationID, conversationID, conversationID, conversationID).Scan(
 			&count, &changedAt, &recent, &conversationUpdatedAt, &conversationTitle, &sourceConversationID,
 		); err != nil {
 			return nil, fmt.Errorf("probe text timeline snapshot: %w", err)
@@ -361,7 +391,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 				%s,
 				m.sent_at,
 				COALESCE(m.size_estimate, 0),
-				COALESCE(m.has_attachments, 0),
+				COALESCE(m.has_attachments, FALSE),
 				m.hidden_text_present,
 				COALESCE(m.attachment_count, 0),
 				m.deleted_from_source_at,
@@ -384,36 +414,55 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	default:
 		orderBy = "last_message_at"
 	}
-	convName := whatsappChatNamesSQL("SELECT c.id AS conversation_id, s.identifier AS account",
-		"conversation_participants", "participants", eligibleParticipantNameExpr("p"))
-	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
+	convNames := whatsappChatNamesSQL(`
+		SELECT cr.id AS conversation_id, cr.identifier AS account
+		FROM conv_rows cr
+		WHERE cr.conversation_type = 'direct_chat'
+		  AND COALESCE(cr.title, '') = ''
+		  AND cr.source_type = 'whatsapp'
+	`, "conversation_participants", "participants", eligibleParticipantNameExpr("p"))
+	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", cr.id DESC"
 	args = append(slices.Clone(args), args...)
 	return fmt.Sprintf(`
+		WITH conv_rows AS (
+			SELECT
+				c.id,
+				c.title,
+				c.conversation_type,
+				COALESCE(%s, '') AS source_label,
+				s.source_type,
+				s.identifier,
+				COUNT(*) AS message_count,
+				COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
+				COALESCE(CAST(MAX(m.sent_at) AS TEXT), '') AS last_message_at,
+				COALESCE(
+					(SELECT m.snippet FROM messages m
+					 WHERE m.conversation_id = c.id
+					   AND %s
+					 ORDER BY m.sent_at DESC, m.id DESC LIMIT 1),
+					''
+				) AS last_preview,
+				COALESCE(SUM(m.size_estimate), 0) AS total_size
+			FROM conversations c
+			JOIN messages m ON m.conversation_id = c.id
+			LEFT JOIN sources s ON s.id = m.source_id
+			WHERE %s
+			GROUP BY c.id, c.title, c.conversation_type, s.display_name, s.source_type, s.identifier
+		),
+		conv_names AS (%s)
 		SELECT
-			c.id,
-			COALESCE(NULLIF(c.title, ''),
-				CASE WHEN c.conversation_type = 'direct_chat' AND s.source_type = 'whatsapp'
-					THEN (SELECT names.name FROM (%s) names)
-				END, '') AS title,
-			COALESCE(s.source_type, '') AS source_type,
-			COUNT(*) AS message_count,
-			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
-			COALESCE(CAST(MAX(m.sent_at) AS TEXT), '') AS last_message_at,
-			COALESCE(
-				(SELECT m.snippet FROM messages m
-				 WHERE m.conversation_id = c.id
-				   AND %s
-				 ORDER BY m.sent_at DESC, m.id DESC LIMIT 1),
-				''
-			) AS last_preview,
-			COALESCE(SUM(m.size_estimate), 0) AS total_size
-		FROM conversations c
-		JOIN messages m ON m.conversation_id = c.id
-		LEFT JOIN sources s ON s.id = m.source_id
-		WHERE %s
-		GROUP BY c.id, c.title, c.conversation_type, s.source_type, s.identifier
+			cr.id,
+			COALESCE(NULLIF(cr.title, ''), conv_names.name, '') AS title,
+			cr.source_label AS source_type,
+			cr.message_count,
+			cr.participant_count,
+			cr.last_message_at,
+			cr.last_preview,
+			cr.total_size
+		FROM conv_rows cr
+		LEFT JOIN conv_names ON conv_names.conversation_id = cr.id
 		ORDER BY %s
-	`, convName, where, where, orderBy), args
+	`, textSourceLabelExpr("s"), where, where, convNames, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -421,6 +470,8 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 var sqliteTimestampLayouts = []string{
 	"2006-01-02 15:04:05.999999999-07:00",
 	"2006-01-02T15:04:05.999999999-07:00",
+	"2006-01-02 15:04:05.999999999-07",
+	"2006-01-02 15:04:05-07",
 	"2006-01-02 15:04:05.999999999",
 	"2006-01-02T15:04:05.999999999",
 	"2006-01-02 15:04:05",
@@ -494,15 +545,27 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 	var args []any
 
 	if filter.SearchQuery != "" {
-		match := sanitizeTextSearchMatch(filter.SearchQuery)
-		if match == "" {
-			conditions = append(conditions, "0 = 1")
+		if _, isPG := d.(querydialect.PostgreSQL); isPG {
+			terms := strings.Fields(filter.SearchQuery)
+			if len(terms) == 0 {
+				conditions = append(conditions, "0 = 1")
+			} else if cond, arg := d.BuildFTSTerm(terms); arg == "" {
+				conditions = append(conditions, "0 = 1")
+			} else {
+				conditions = append(conditions, cond)
+				args = append(args, arg)
+			}
 		} else {
-			conditions = append(conditions, `EXISTS (
+			match := sanitizeTextSearchMatch(filter.SearchQuery)
+			if match == "" {
+				conditions = append(conditions, "0 = 1")
+			} else {
+				conditions = append(conditions, `EXISTS (
 				SELECT 1 FROM messages_fts fts
 				WHERE fts.rowid = m.id AND fts.messages_fts MATCH ?
 			)`)
-			args = append(args, match)
+				args = append(args, match)
+			}
 		}
 	}
 
@@ -522,7 +585,7 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 				(SELECT mr_fb.participant_id FROM message_recipients mr_fb
 				 WHERE mr_fb.message_id = m.id AND mr_fb.recipient_type = 'from'
 				 LIMIT 1))
-			  AND `+eligibleTextContactExpr("p_cp")+` = ?
+			  AND `+eligibleTextContactExpr(d, "p_cp")+` = ?
 		)`)
 		args = append(args, filter.ContactPhone)
 	}
@@ -540,7 +603,7 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 	if filter.SourceType != "" {
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM sources s_st
-			WHERE s_st.id = m.source_id AND s_st.source_type = ?
+			WHERE s_st.id = m.source_id AND `+textSourceLabelExpr("s_st")+` = ?
 		)`)
 		args = append(args, filter.SourceType)
 	}
@@ -563,17 +626,7 @@ func buildSQLiteTextFilterConditions(d querydialect.Dialect, filter TextFilter) 
 				granularity = TimeDay
 			}
 		}
-		var timeExprStr string
-		switch granularity {
-		case TimeYear:
-			timeExprStr = "strftime('%Y', m.sent_at)"
-		case TimeMonth:
-			timeExprStr = "strftime('%Y-%m', m.sent_at)"
-		case TimeDay:
-			timeExprStr = "strftime('%Y-%m-%d', m.sent_at)"
-		default:
-			timeExprStr = "strftime('%Y-%m', m.sent_at)"
-		}
+		timeExprStr := d.TimeTruncExpression("m.sent_at", textTimeGranularityName(granularity))
 		conditions = append(conditions, timeExprStr+" = ?")
 		args = append(args, filter.TimeRange.Period)
 	}
@@ -603,7 +656,7 @@ func (e *SQLiteEngine) ListConversations(
 	query += " LIMIT ? OFFSET ?"
 	args = append(args, limit, filter.Pagination.Offset)
 
-	rows, err := e.db.QueryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -638,10 +691,37 @@ func (e *SQLiteEngine) ListConversations(
 	return results, rows.Err()
 }
 
+func eligibleTextContactIdentifierExpr(d querydialect.Dialect, alias string) string {
+	identWhere := store.FullParticipantIdentifierWhereSQLite("pi_tc")
+	if _, isPG := d.(querydialect.PostgreSQL); isPG {
+		identWhere = store.FullParticipantIdentifierWherePostgres("pi_tc")
+	}
+	observedUsername := `(SELECT NULLIF(TRIM(COALESCE(NULLIF(TRIM(pco_tc.original_value), ''), pco_tc.normalized_value)), '') ` +
+		`FROM participant_contact_observations pco_tc ` +
+		`WHERE pco_tc.participant_id = ` + alias + `.id ` +
+		`AND pco_tc.address_kind = 'username' ` +
+		`AND pco_tc.active_until IS NULL AND pco_tc.superseded_at IS NULL ` +
+		`AND TRIM(COALESCE(NULLIF(TRIM(pco_tc.original_value), ''), pco_tc.normalized_value, '')) <> '' ` +
+		`AND ` + store.FullObservationWhere("pco_tc") + ` ` +
+		`ORDER BY pco_tc.id DESC LIMIT 1)`
+	identifierUsername := `(SELECT NULLIF(TRIM(COALESCE(NULLIF(TRIM(pi_tc.display_value), ''), pi_tc.identifier_value)), '') ` +
+		`FROM participant_identifiers pi_tc ` +
+		`WHERE pi_tc.participant_id = ` + alias + `.id ` +
+		`AND pi_tc.identifier_type = 'username' ` +
+		`AND TRIM(COALESCE(NULLIF(TRIM(pi_tc.display_value), ''), pi_tc.identifier_value, '')) <> '' ` +
+		`AND ` + identWhere + ` ` +
+		`ORDER BY COALESCE(pi_tc.is_primary, FALSE) DESC, pi_tc.identifier_value LIMIT 1)`
+	return "COALESCE(" + observedUsername + ", " + identifierUsername + ")"
+}
+
 // eligibleTextContactExpr keeps contact grouping and filtering on the same
-// eligible phone-first address.
-func eligibleTextContactExpr(alias string) string {
-	return "COALESCE(NULLIF(" + eligibleParticipantPhoneExpr(alias) + ", ''), NULLIF(" + eligibleParticipantEmailExpr(alias) + ", ''))"
+// eligible key: phone, then email, then display name, then username or stored
+// identifier, returning NULL for completely unnamed participants.
+func eligibleTextContactExpr(d querydialect.Dialect, alias string) string {
+	return "COALESCE(NULLIF(TRIM(" + eligibleParticipantPhoneExpr(alias) + "), ''), " +
+		"NULLIF(TRIM(" + eligibleParticipantEmailExpr(alias) + "), ''), " +
+		"NULLIF(" + eligibleParticipantNameExpr(alias) + ", ''), " +
+		eligibleTextContactIdentifierExpr(d, alias) + ")"
 }
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
@@ -650,7 +730,7 @@ func textAggSQLiteDimension(
 ) (aggDimension, error) {
 	switch view {
 	case TextViewContacts:
-		keyExpr := eligibleTextContactExpr("p_agg")
+		keyExpr := eligibleTextContactExpr(d, "p_agg")
 		senderJoin := `JOIN participants p_agg ON p_agg.id = COALESCE(m.sender_id,
 			(SELECT mr_fb.participant_id FROM message_recipients mr_fb
 			 WHERE mr_fb.message_id = m.id AND mr_fb.recipient_type = 'from'
@@ -672,25 +752,16 @@ func textAggSQLiteDimension(
 			whereExpr: nameExpr + " IS NOT NULL",
 		}, nil
 	case TextViewSources:
+		sourceExpr := textSourceLabelExpr("s_agg")
 		return aggDimension{
-			keyExpr:   "s_agg.source_type",
+			keyExpr:   sourceExpr,
 			joins:     "JOIN sources s_agg ON s_agg.id = m.source_id",
-			whereExpr: "s_agg.source_type IS NOT NULL",
+			whereExpr: sourceExpr + " IS NOT NULL",
 		}, nil
 	case TextViewLabels:
 		return aggDimensionForView(d, ViewLabels, granularity)
 	case TextViewTime:
-		var timeExprStr string
-		switch granularity {
-		case TimeYear:
-			timeExprStr = "strftime('%Y', m.sent_at)"
-		case TimeMonth:
-			timeExprStr = "strftime('%Y-%m', m.sent_at)"
-		case TimeDay:
-			timeExprStr = "strftime('%Y-%m-%d', m.sent_at)"
-		default:
-			timeExprStr = "strftime('%Y-%m', m.sent_at)"
-		}
+		timeExprStr := d.TimeTruncExpression("m.sent_at", textTimeGranularityName(granularity))
 		return aggDimension{
 			keyExpr:   timeExprStr,
 			joins:     "",
@@ -751,7 +822,7 @@ func (e *SQLiteEngine) ListConversationMessages(
 ) ([]MessageSummary, error) {
 	query, args := e.sqliteConversationMessagesQuery(convID, filter)
 
-	rows, err := e.db.QueryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list conversation messages: %w", err)
 	}
@@ -783,7 +854,7 @@ func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter Text
 			%s AS from_phone,
 			m.sent_at,
 			COALESCE(m.size_estimate, 0) AS size_estimate,
-			COALESCE(m.has_attachments, 0) AS has_attachments,
+			COALESCE(m.has_attachments, FALSE) AS has_attachments,
 			m.hidden_text_present,
 			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
@@ -840,7 +911,7 @@ func sqliteFTSTextSearch(
 			%s AS from_phone,
 			m.sent_at,
 			COALESCE(m.size_estimate, 0) AS size_estimate,
-			COALESCE(m.has_attachments, 0) AS has_attachments,
+			COALESCE(m.has_attachments, FALSE) AS has_attachments,
 			m.hidden_text_present,
 			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
@@ -864,11 +935,75 @@ func sqliteFTSTextSearch(
 	return scanMessageSummaries(rows)
 }
 
+// postgresTextSearch runs full-text search over text messages via search_fts.
+func (e *SQLiteEngine) postgresTextSearch(
+	ctx context.Context, query string, sourceID *int64, limit, offset int,
+) ([]MessageSummary, error) {
+	terms := strings.Fields(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	cond, arg := e.dialect.BuildFTSTerm(terms)
+	if arg == "" {
+		return nil, nil
+	}
+	if !e.hasFTSTable(ctx) {
+		return nil, nil
+	}
+	if limit == 0 {
+		limit = 50
+	}
+
+	conditions, args := appendSourceFilter(
+		[]string{cond, textMsgTypeFilter(), store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")},
+		[]any{arg}, "m.", sourceID, nil,
+	)
+
+	sqlQuery := fmt.Sprintf(`
+		SELECT
+			m.id,
+			COALESCE(m.source_message_id, '') AS source_message_id,
+			COALESCE(m.conversation_id, 0) AS conversation_id,
+			COALESCE(c.source_conversation_id, '') AS source_conversation_id,
+			COALESCE(m.subject, '') AS subject,
+			COALESCE(m.snippet, '') AS snippet,
+			%s AS from_email,
+			%s AS from_name,
+			%s AS from_phone,
+			m.sent_at,
+			COALESCE(m.size_estimate, 0) AS size_estimate,
+			COALESCE(m.has_attachments, FALSE) AS has_attachments,
+			m.hidden_text_present,
+			COALESCE(m.attachment_count, 0) AS attachment_count,
+			m.deleted_from_source_at,
+			COALESCE(m.message_type, '') AS message_type,
+			COALESCE(c.title, '') AS conv_title
+		FROM messages m
+		LEFT JOIN participants p ON p.id = m.sender_id
+		LEFT JOIN conversations c ON c.id = m.conversation_id
+		WHERE %s
+		ORDER BY m.sent_at DESC
+		LIMIT ? OFFSET ?
+	`, eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"), eligibleParticipantPhoneExpr("p"), strings.Join(conditions, " AND "))
+
+	rows, err := e.QueryContext(ctx, sqlQuery, append(args, limit, offset)...)
+	if err != nil {
+		return nil, fmt.Errorf("text search: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	return scanMessageSummaries(rows)
+}
+
 // TextSearch performs plain full-text search over text messages.
-// Uses FTS5 if available; otherwise returns empty results.
+// Uses FTS5 on SQLite or search_fts on PostgreSQL; returns empty results when
+// FTS is unavailable.
 func (e *SQLiteEngine) TextSearch(
 	ctx context.Context, query string, sourceID *int64, limit, offset int,
 ) ([]MessageSummary, error) {
+	if _, isPG := e.dialect.(querydialect.PostgreSQL); isPG {
+		return e.postgresTextSearch(ctx, query, sourceID, limit, offset)
+	}
 	match := sanitizeTextSearchMatch(query)
 	if match == "" {
 		return nil, nil
@@ -908,7 +1043,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, msgQuery, args...).Scan(
+	if err := e.QueryRowContext(ctx, msgQuery, args...).Scan(
 		&stats.MessageCount,
 		&stats.ActiveMessageCount,
 		&stats.SourceDeletedMessageCount,
@@ -927,7 +1062,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, attQuery, args...).Scan(
+	if err := e.QueryRowContext(ctx, attQuery, args...).Scan(
 		&stats.AttachmentCount,
 		&stats.AttachmentSize,
 	); err != nil {
@@ -942,7 +1077,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, labelQuery, args...).Scan(
+	if err := e.QueryRowContext(ctx, labelQuery, args...).Scan(
 		&stats.LabelCount,
 	); err != nil {
 		stats.LabelCount = 0

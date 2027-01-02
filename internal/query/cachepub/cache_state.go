@@ -47,7 +47,8 @@ import (
 // message.
 // Version 50 rebuilds mail records with linked JSON-LD fields.
 // Version 51 stores both directions of each chat in relationship contributions.
-const CacheSchemaVersion = 51
+// Version 52 exports sources.display_name so Texts views show each source's name.
+const CacheSchemaVersion = 52
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

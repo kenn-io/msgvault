@@ -12,15 +12,18 @@ import (
 var _ Engine = (*SQLiteEngine)(nil)
 var _ Engine = (*DuckDBEngine)(nil)
 
-// TestPostgresEngineHidesTextEngine verifies that the PostgreSQL engine is
-// NOT exposed as a TextEngine. The underlying *SQLiteEngine satisfies
-// TextEngine, but the pgEngine wrapper deliberately hides those methods
-// because they emit FTS5 MATCH and strftime() SQL that PostgreSQL rejects.
-func TestPostgresEngineHidesTextEngine(t *testing.T) {
+// TestPostgresEngineExposesTextEngine verifies that the PostgreSQL engine
+// exposes TextEngine and its snapshot interfaces now that text queries use
+// dialect-aware SQL.
+func TestPostgresEngineExposesTextEngine(t *testing.T) {
 	t.Parallel()
 	e := NewPostgreSQLEngine(nil)
 	_, ok := e.(TextEngine)
-	require.False(t, ok, "PostgreSQL engine must not satisfy TextEngine (SQLite-only FTS5/strftime SQL)")
+	require.True(t, ok, "PostgreSQL engine should satisfy TextEngine")
+	_, ok = e.(TextSnapshotter)
+	require.True(t, ok, "PostgreSQL engine should satisfy TextSnapshotter")
+	_, ok = e.(TextSnapshotReader)
+	require.True(t, ok, "PostgreSQL engine should satisfy TextSnapshotReader")
 	// Sanity: the SQLite engine must still satisfy TextEngine.
 	_, ok = any(NewSQLiteEngine(nil)).(TextEngine)
 	require.True(t, ok, "SQLite engine should satisfy TextEngine")

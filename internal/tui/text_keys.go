@@ -137,6 +137,7 @@ func (m Model) handleTextTimelineKeys(
 		}
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
+		m.textState.messagesComplete = false
 		if m.textState.globalSearchTimeline {
 			// Global hits have no selected conversation to reload.
 			slices.Reverse(m.textState.messages)
@@ -157,7 +158,7 @@ func (m Model) handleTextTimelineKeys(
 
 	case "j", keyNameDown, keyNameCtrlN:
 		m.textMoveCursor(1)
-		return m, nil
+		return m, m.maybeLoadMoreTextMessages()
 
 	case "k", "up", keyNameCtrlP:
 		m.textMoveCursor(-1)
@@ -190,7 +191,7 @@ func (m Model) handleTextTimelineKeys(
 		if m.textState.scrollOffset > maxScroll {
 			m.textState.scrollOffset = maxScroll
 		}
-		return m, nil
+		return m, m.maybeLoadMoreTextMessages()
 
 	case keyNameHome:
 		m.textState.cursor = 0
@@ -200,7 +201,7 @@ func (m Model) handleTextTimelineKeys(
 	case keyNameEnd, "G":
 		maxIdx := max(m.textRowCount()-1, 0)
 		m.textState.cursor = maxIdx
-		return m, nil
+		return m, m.maybeLoadMoreTextMessages()
 	}
 	return m, nil
 }
@@ -237,6 +238,7 @@ func (m Model) handleTextInlineSearchKeys(
 			// searches replace the active query instead of stacking history.
 			if m.textState.unfilteredMessages == nil {
 				m.textState.unfilteredMessages = m.textState.messages
+				m.textState.unfilteredMessagesComplete = m.textState.messagesComplete
 				// Push breadcrumb only on first search to avoid stacking
 				m.textState.breadcrumbs = append(
 					m.textState.breadcrumbs,
@@ -254,6 +256,7 @@ func (m Model) handleTextInlineSearchKeys(
 			m.textState.filter.SearchQuery = queryStr
 			m.textState.cursor = 0
 			m.textState.scrollOffset = 0
+			m.textState.messagesComplete = false
 			m.loading = true
 			return m, m.loadTextMessages()
 		}
@@ -487,6 +490,7 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 		m.textState.filter.TimeRange = query.TimeRange{}
 		m.textState.level = textLevelTimeline
 		m.textState.globalSearchTimeline = false
+		m.textState.messagesComplete = false
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
 		m.loading = true
@@ -592,7 +596,9 @@ func (m Model) textGoBack() (tea.Model, tea.Cmd) {
 		m.nextTextRequestID()
 		m.loading = false
 		m.textState.messages = m.textState.unfilteredMessages
+		m.textState.messagesComplete = m.textState.unfilteredMessagesComplete
 		m.textState.unfilteredMessages = nil
+		m.textState.unfilteredMessagesComplete = false
 		// Pop the search breadcrumb
 		if len(m.textState.breadcrumbs) > 0 {
 			snap := m.textState.breadcrumbs[len(m.textState.breadcrumbs)-1]

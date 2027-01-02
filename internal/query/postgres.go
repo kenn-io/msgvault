@@ -21,23 +21,84 @@ import (
 // it so the API can return a stable status code rather than 500.
 var ErrNotImplemented = errors.New("query: method not implemented for this engine")
 
-// pgEngine wraps a dialect-parameterized engine for PostgreSQL. It
-// embeds the Engine interface — not *SQLiteEngine — so the TextEngine
-// methods (ListConversations, TextAggregate, TextSearch, …) defined on
-// *SQLiteEngine are NOT promoted onto pgEngine. This is intentional:
-// internal/query/sqlite_text.go uses FTS5 MATCH and strftime(), neither
-// of which is valid PostgreSQL. Until a PostgreSQL TextEngine
-// implementation exists, callers that type-assert the engine to
-// query.TextEngine should cleanly get a failed assertion rather than
-// silently sending SQLite SQL to PostgreSQL at runtime.
+// pgEngine wraps a dialect-parameterized engine for PostgreSQL. It embeds
+// the Engine interface — not *SQLiteEngine — so optional capabilities are
+// promoted explicitly only once their SQL is PostgreSQL-safe.
 type pgEngine struct {
 	Engine
 }
 
+var _ TextEngine = (*pgEngine)(nil)
+var _ TextSnapshotter = (*pgEngine)(nil)
+var _ TextSnapshotReader = (*pgEngine)(nil)
 var _ MessageBodySearcher = (*pgEngine)(nil)
 var _ DeletionTargetSearchResolver = (*pgEngine)(nil)
 var _ BoundedDeletionTargetSearchResolver = (*pgEngine)(nil)
 var _ DeletionTargetAggregateSearchResolver = (*pgEngine)(nil)
+
+func (e *pgEngine) ListConversations(ctx context.Context, filter TextFilter) ([]ConversationRow, error) {
+	te, ok := e.Engine.(TextEngine)
+	if !ok {
+		return nil, ErrNotImplemented
+	}
+	return te.ListConversations(ctx, filter)
+}
+
+func (e *pgEngine) TextAggregate(ctx context.Context, viewType TextViewType, opts TextAggregateOptions) ([]AggregateRow, error) {
+	te, ok := e.Engine.(TextEngine)
+	if !ok {
+		return nil, ErrNotImplemented
+	}
+	return te.TextAggregate(ctx, viewType, opts)
+}
+
+func (e *pgEngine) ListConversationMessages(ctx context.Context, convID int64, filter TextFilter) ([]MessageSummary, error) {
+	te, ok := e.Engine.(TextEngine)
+	if !ok {
+		return nil, ErrNotImplemented
+	}
+	return te.ListConversationMessages(ctx, convID, filter)
+}
+
+func (e *pgEngine) TextSearch(ctx context.Context, query string, sourceID *int64, limit, offset int) ([]MessageSummary, error) {
+	te, ok := e.Engine.(TextEngine)
+	if !ok {
+		return nil, ErrNotImplemented
+	}
+	return te.TextSearch(ctx, query, sourceID, limit, offset)
+}
+
+func (e *pgEngine) GetTextStats(ctx context.Context, opts TextStatsOptions) (*TotalStats, error) {
+	te, ok := e.Engine.(TextEngine)
+	if !ok {
+		return nil, ErrNotImplemented
+	}
+	return te.GetTextStats(ctx, opts)
+}
+
+func (e *pgEngine) TextSnapshotRevision(ctx context.Context, scope TextSnapshotScope) (string, error) {
+	ts, ok := e.Engine.(TextSnapshotter)
+	if !ok {
+		return "", ErrNotImplemented
+	}
+	return ts.TextSnapshotRevision(ctx, scope)
+}
+
+func (e *pgEngine) ListConversationsSnapshot(ctx context.Context, filter TextFilter) ([]ConversationRow, string, error) {
+	reader, ok := e.Engine.(TextSnapshotReader)
+	if !ok {
+		return nil, "", ErrNotImplemented
+	}
+	return reader.ListConversationsSnapshot(ctx, filter)
+}
+
+func (e *pgEngine) ListConversationMessagesSnapshot(ctx context.Context, conversationID int64, filter TextFilter) ([]MessageSummary, string, error) {
+	reader, ok := e.Engine.(TextSnapshotReader)
+	if !ok {
+		return nil, "", ErrNotImplemented
+	}
+	return reader.ListConversationMessagesSnapshot(ctx, conversationID, filter)
+}
 
 type deletionTargetsByMessageIDsResolver interface {
 	GetDeletionTargetsByMessageIDs(ctx context.Context, ids []int64) ([]DeletionTarget, error)
@@ -133,10 +194,6 @@ func (e *pgEngine) SearchMessageBodies(
 // NewPostgreSQLEngine creates a query engine backed by PostgreSQL. The engine
 // uses querydialect.PostgreSQL for all SQL generation: $N placeholders via
 // Rebind, to_char() time truncation, tsvector @@ for full-text search.
-//
-// The returned value is the Engine interface (not the concrete
-// *SQLiteEngine) so the SQLite-specific TextEngine implementation is
-// hidden from type assertions on the PG path.
 func NewPostgreSQLEngine(db *sql.DB) Engine {
 	return &pgEngine{Engine: NewEngineWithDialect(db, querydialect.PostgreSQL{})}
 }
@@ -145,9 +202,6 @@ func NewPostgreSQLEngine(db *sql.DB) Engine {
 // selects between querydialect.PostgreSQL (true) and querydialect.SQLite (false).
 // This is the preferred entry point for callers that have a Store with an
 // unknown backend — pass store.IsPostgres() as the flag.
-//
-// The return type is the Engine interface so the SQLite-only TextEngine
-// is hidden when isPostgres is true.
 func NewEngine(db *sql.DB, isPostgres bool) Engine {
 	if isPostgres {
 		return NewPostgreSQLEngine(db)

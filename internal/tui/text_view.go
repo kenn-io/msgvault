@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
@@ -206,10 +208,10 @@ func (m Model) textConversationsView() string {
 	for i := m.textState.scrollOffset; i < endRow; i++ {
 		sourceVals = append(
 			sourceVals,
-			m.textState.conversations[i].SourceType,
+			textutil.SanitizeTerminal(m.textState.conversations[i].SourceType),
 		)
 	}
-	sourceWidth := min(measureMaxWidth(sourceVals, len("Source")), 16)
+	sourceWidth := min(measureMaxWidth(sourceVals, len("Source")), 24)
 
 	// Fixed column widths
 	const (
@@ -269,7 +271,7 @@ func (m Model) textConversationsView() string {
 		title = render.TruncateRunes(title, nameWidth)
 		title = render.PadRight(title, nameWidth)
 
-		source := render.TruncateRunes(conv.SourceType, sourceWidth)
+		source := render.TruncateRunes(textutil.SanitizeTerminal(conv.SourceType), sourceWidth)
 		source = render.PadRight(source, sourceWidth)
 		msgs := render.FormatCount(conv.MessageCount)
 		lastMsg := textutil.FormatMessageDate(textutil.InDisplayZone(conv.LastMessageAt, "", m.displayLocation), "2006-01-02 15:04")
@@ -591,6 +593,9 @@ func (m Model) textTimelineView() string {
 			// The 2-cell indent is outside bodyWidth; end under the timestamp.
 			bodyLines = []string{render.TruncateRunes(render.AttachmentLabel(msg), bodyWidth-2)}
 		}
+		if subject := distinctTimelineSubject(msg.Subject, body); subject != "" {
+			bodyLines = append(bodyLines, render.WrapText("Subject: "+subject, bodyWidth)...)
+		}
 		if body != "" {
 			bodyLines = append(bodyLines, render.WrapText(body, bodyWidth)...)
 		}
@@ -765,4 +770,41 @@ func (m Model) textFooterView() string {
 	return m.styles.Footer.Render(
 		keysStr + strings.Repeat(" ", gap) + posStr,
 	)
+}
+
+// distinctTimelineSubject returns the sanitized subject when it adds
+// information not already present at the start of the rendered message body.
+func distinctTimelineSubject(subject, body string) string {
+	subject = strings.TrimSpace(textutil.SanitizeTerminal(subject))
+	if subject == "" {
+		return ""
+	}
+	normSubj := normalizeTimelineText(subject)
+	if normSubj == "" {
+		return ""
+	}
+	normBody := normalizeTimelineText(body)
+	if subjectRepeatedInBody(normSubj, normBody) {
+		return ""
+	}
+	return subject
+}
+
+func normalizeTimelineText(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+func subjectRepeatedInBody(normSubj, normBody string) bool {
+	if normBody == "" {
+		return false
+	}
+	if normBody == normSubj {
+		return true
+	}
+	rest, ok := strings.CutPrefix(normBody, normSubj)
+	if !ok || rest == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return unicode.IsSpace(r) || unicode.IsPunct(r)
 }
