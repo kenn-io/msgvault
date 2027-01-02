@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // ErrNotRegularFile reports a name that is a directory, pipe or device.
@@ -18,6 +19,13 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
+	if runtime.GOOS == "windows" {
+		// On Windows, Root.Stat can panic on a link to its own folder.
+		// https://github.com/golang/go/issues/84122
+		if target, ok := ResolveInDir(dir, name); ok {
+			name = target
+		}
+	}
 	// Opening a pipe that has no writer would block, so check the type first.
 	info, err := root.Stat(name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

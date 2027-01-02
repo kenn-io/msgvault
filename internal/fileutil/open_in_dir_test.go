@@ -18,6 +18,7 @@ func TestOpenRegularInDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(parent, "secret.txt"), []byte("secret"), 0o600))
 	for link, target := range map[string]string{
 		"inside": "files", "absolute": filepath.Join(dir, "files"), "outside": "..", "secret.jpg": filepath.Join(parent, "secret.txt"),
+		"files/self": ".", "files/back": "../files",
 	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Skipf("symbolic links are not available: %v", err)
@@ -41,8 +42,10 @@ func TestOpenRegularInDir(t *testing.T) {
 	file, _, err := OpenRegularInDir("export", "absolute/photo.jpg")
 	require.NoError(t, err, "a relative folder with an absolute link")
 	require.NoError(t, file.Close())
-	_, _, err = OpenRegularInDir(dir, "files")
-	require.ErrorIs(t, err, ErrNotRegularFile)
+	for _, name := range []string{"files", "files/self", "files/back"} {
+		_, _, err := OpenRegularInDir(dir, name)
+		require.ErrorIs(t, err, ErrNotRegularFile, name)
+	}
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
