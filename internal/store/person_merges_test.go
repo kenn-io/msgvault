@@ -3813,3 +3813,751 @@ func TestPersonMerge_ChainedSplitReferenceReactivation(t *testing.T) {
 		assert.Empty(dVals, "cleared surviving link must not resurrect deduplicated inbound reference")
 	})
 }
+
+func TestPersonMerge_SplitKeepsDeliberatelyClearedOverlappingLinks(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("person inbound reference stays cleared", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("cleared_person_inbound_ref")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "cpi-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "cpi-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "cpi-c@example.test", "C")
+
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(1)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "cpi-merge", Actor: "test",
+		})
+		require.NoError(err)
+
+		// User deliberately clears C -> A on the merged profile.
+		_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+
+		split, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: merged.Person.Revision,
+			IdempotencyKey:         "cpi-split", Actor: "test",
+		})
+		require.NoError(err)
+
+		active, err := f.Store.ListPersonAttributeValuesContext(ctx, c.ID, store.PersonAttributeQuery{DefinitionSlug: refDef.Slug})
+		require.NoError(err)
+		assert.Empty(active, "undoing merge must keep the user's clear of the overlapping person link")
+
+		history, err := f.Store.ListPersonAttributeValuesContext(ctx, c.ID, store.PersonAttributeQuery{
+			DefinitionSlug: refDef.Slug, IncludeHistory: true,
+		})
+		require.NoError(err)
+		require.Len(history, 2)
+		var histTargets []int64
+		for _, v := range history {
+			assert.NotNil(v.ActiveUntil)
+			assert.NotNil(v.SupersededAt)
+			require.NotNil(v.Value.RecordID)
+			histTargets = append(histTargets, *v.Value.RecordID)
+		}
+		assert.ElementsMatch([]int64{a.ID, split.NewPerson.ID}, histTargets)
+	})
+
+	t.Run("organization inbound reference stays cleared", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		orgDefInput := storetest.PersonTextDefinition("cleared_org_inbound_ref")
+		orgDefInput.ObjectType = store.AttributeObjectOrganization
+		orgDefInput.ValueType = store.AttributeValueRecordReference
+		orgDefInput.FieldType = store.AttributeFieldPerson
+		orgDefInput.RecordTarget = new("person")
+		orgDefInput.Cardinality = store.AttributeCardinalityMulti
+		orgDef, err := f.Store.CreateAttributeDefinitionContext(ctx, orgDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "coi-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "coi-b@example.test", "B")
+		org := storetest.MustOrganization(t, f.Store, "Cleared Link Org")
+
+		_, err = f.Store.SetOrganizationAttributeValueContext(ctx, store.OrganizationAttributeValueInput{
+			OrganizationID: org.ID, DefinitionSlug: orgDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetOrganizationAttributeValueContext(ctx, store.OrganizationAttributeValueInput{
+			OrganizationID: org.ID, DefinitionSlug: orgDef.Slug, Ordinal: new(int64(1)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "coi-merge", Actor: "test",
+		})
+		require.NoError(err)
+
+		// User deliberately clears Org -> A on the organization.
+		_, err = f.Store.SupersedeOrganizationAttributeValueContext(ctx, store.OrganizationAttributeSupersedeInput{
+			OrganizationID: org.ID, DefinitionSlug: orgDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+
+		split, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: merged.Person.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: merged.Person.Revision,
+			IdempotencyKey:         "coi-split", Actor: "test",
+		})
+		require.NoError(err)
+
+		active, err := f.Store.ListOrganizationAttributeValuesContext(ctx, org.ID, store.OrganizationAttributeQuery{DefinitionSlug: orgDef.Slug})
+		require.NoError(err)
+		assert.Empty(active, "undoing merge must keep the user's clear of the overlapping organization link")
+
+		history, err := f.Store.ListOrganizationAttributeValuesContext(ctx, org.ID, store.OrganizationAttributeQuery{
+			DefinitionSlug: orgDef.Slug, IncludeHistory: true,
+		})
+		require.NoError(err)
+		require.Len(history, 2)
+		var histTargets []int64
+		for _, v := range history {
+			assert.NotNil(v.ActiveUntil)
+			assert.NotNil(v.SupersededAt)
+			require.NotNil(v.Value.RecordID)
+			histTargets = append(histTargets, *v.Value.RecordID)
+		}
+		assert.ElementsMatch([]int64{a.ID, split.NewPerson.ID}, histTargets)
+	})
+
+	t.Run("person outgoing overlapping reference stays cleared", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("cleared_person_outgoing_ref")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "cpo-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "cpo-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "cpo-c@example.test", "C")
+
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: a.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &c.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: b.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &c.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		a, err = f.Store.GetPersonContext(ctx, a.ID)
+		require.NoError(err)
+		b, err = f.Store.GetPersonContext(ctx, b.ID)
+		require.NoError(err)
+
+		merged, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "cpo-merge", Actor: "test",
+		})
+		require.NoError(err)
+
+		// User deliberately clears A -> C on the merged profile.
+		_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+			PersonID: merged.Person.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+		mergedAfterClear, err := f.Store.GetPersonContext(ctx, merged.Person.ID)
+		require.NoError(err)
+
+		split, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: mergedAfterClear.ID, MergeID: merged.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: mergedAfterClear.Revision,
+			IdempotencyKey:         "cpo-split", Actor: "test",
+		})
+		require.NoError(err)
+
+		aVals, err := f.Store.ListPersonAttributeValuesContext(ctx, a.ID, store.PersonAttributeQuery{DefinitionSlug: refDef.Slug})
+		require.NoError(err)
+		assert.Empty(aVals)
+		bVals, err := f.Store.ListPersonAttributeValuesContext(ctx, split.NewPerson.ID, store.PersonAttributeQuery{DefinitionSlug: refDef.Slug})
+		require.NoError(err)
+		assert.Empty(bVals, "undoing merge must keep the user's clear of the overlapping outgoing link")
+	})
+
+	t.Run("chained merge clear before undoing deduplicating merge", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("cleared_chain_dedup_ref")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "ccd-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "ccd-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "ccd-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "ccd-d@example.test", "D")
+
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(1)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &c.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "ccd-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: m1.Person.ID, AbsorbedID: c.ID,
+			ExpectedSurvivorRevision: m1.Person.Revision, ExpectedAbsorbedRevision: c.Revision,
+			IdempotencyKey: "ccd-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+
+		_, err = f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: m2.Person.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         c.ParticipantIDs,
+			ExpectedSourceRevision: m2.Person.Revision,
+			IdempotencyKey:         "ccd-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		dVals, err := f.Store.ListPersonAttributeValuesContext(ctx, d.ID, store.PersonAttributeQuery{DefinitionSlug: refDef.Slug})
+		require.NoError(err)
+		assert.Empty(dVals, "undoing deduplicating merge must not resurrect a cleared link")
+	})
+}
+
+func TestPersonMerge_SplitFollowsDeduplicatedLinksAcrossBothEnds(t *testing.T) {
+	ctx := t.Context()
+
+	listTargets := func(t *testing.T, st *store.Store, personID int64, slug string) []int64 {
+		t.Helper()
+		vals, err := st.ListPersonAttributeValuesContext(ctx, personID, store.PersonAttributeQuery{DefinitionSlug: slug})
+		require.NoError(t, err)
+		targets := make([]int64, 0, len(vals))
+		for _, v := range vals {
+			require.NotNil(t, v.Value.RecordID)
+			targets = append(targets, *v.Value.RecordID)
+		}
+		return targets
+	}
+
+	t.Run("owner end merged first then target end merged, undo owner end then target end", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_a")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "bea-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "bea-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "bea-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "bea-d@example.test", "D")
+
+		// C -> A, D -> B
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+
+		// M1: D -> C (owner end). M2: B -> A (target end, deduplicates D->B).
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "bea-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "bea-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+
+		// Undo M1 (split D out of C): D' must recover D' -> A immediately.
+		cBeforeSplit, err := f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: cBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         d.ParticipantIDs,
+			ExpectedSourceRevision: cBeforeSplit.Revision,
+			IdempotencyKey:         "bea-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+
+		// Undo M2 (split B out of A): D' -> B' must stay on D' and point to B'.
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m2.Person.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "bea-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("target end merged first then owner end merged, undo target end then owner end", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_b")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "beb-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "beb-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "beb-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "beb-d@example.test", "D")
+
+		// C -> A, D -> B
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		// M1: B -> A (target end). M2: D -> C (owner end, deduplicates D->A against C->A).
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "beb-m1", Actor: "test",
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "beb-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+
+		// Undo M1 (split B out of A): merged C+D must point to both A and B'.
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m1.Person.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "beb-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+
+		// Undo M2 (split D out of C): C -> A and D' -> B'.
+		cBeforeSplit, err := f.Store.GetPersonContext(ctx, m2.Person.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: cBeforeSplit.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         d.ParticipantIDs,
+			ExpectedSourceRevision: cBeforeSplit.Revision,
+			IdempotencyKey:         "beb-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("cross-link target merge then owner merge, undo target merge restores deduplicated owner link", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_c")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "bec-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "bec-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "bec-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "bec-d@example.test", "D")
+
+		// C -> B, D -> A
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		// M1: B -> A (C->B repoints to C->A). M2: D -> C (D->A deduplicated against C->A).
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "bec-m1", Actor: "test",
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "bec-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		// Undo M1 (split B out of A): C->A repoints to C->B', so M2's deduplicated D->A must reactivate on C.
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m1.Person.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "bec-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID, splitM1.NewPerson.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+
+		// Undo M2 (split D out of C): C -> B' and D' -> A.
+		cBeforeSplit, err := f.Store.GetPersonContext(ctx, m2.Person.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: cBeforeSplit.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         d.ParticipantIDs,
+			ExpectedSourceRevision: cBeforeSplit.Revision,
+			IdempotencyKey:         "bec-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, splitM2.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("cross-link owner merge then target merge, undo owner merge restores deduplicated target link", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_d")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "bed-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "bed-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "bed-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "bed-d@example.test", "D")
+
+		// D -> A, C -> B
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+
+		// M1: D -> C (D->A moves to C->A). M2: B -> A (C->B deduplicated against C->A).
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "bed-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "bed-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		// Undo M1 (split D out of C): D->A moves to D'->A, so M2's deduplicated C->B must reactivate on C as C->A.
+		cBeforeSplit, err := f.Store.GetPersonContext(ctx, m1.Person.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: cBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         d.ParticipantIDs,
+			ExpectedSourceRevision: cBeforeSplit.Revision,
+			IdempotencyKey:         "bed-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM1.ExactReversal)
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+
+		// Undo M2 (split B out of A): C -> B' and D' -> A.
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m2.Person.ID)
+		require.NoError(err)
+		splitM2, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "bed-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.True(splitM2.ExactReversal)
+		assert.ElementsMatch([]int64{splitM2.NewPerson.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.ElementsMatch([]int64{a.ID}, listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+	})
+
+	t.Run("single-cardinality two-end split reports non-exact instead of losing link silently", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_single")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "bes-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "bes-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "bes-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "bes-d@example.test", "D")
+
+		// C -> B, D -> A (single-value)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug,
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug,
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+
+		// M1: B -> A, M2: D -> C (deduplicates equal single-value D->A against C->A).
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "bes-m1", Actor: "test",
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+		_, err = f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "bes-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		// Undo M1 while C+D remain merged: single-value C cannot hold both B' and A,
+		// so it must keep B' at ordinal 0 and report ExactReversal == false.
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m1.Person.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "bes-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.False(splitM1.ExactReversal)
+		assert.NotEmpty(splitM1.UnrestoredRows)
+		assert.ElementsMatch([]int64{splitM1.NewPerson.ID}, listTargets(t, f.Store, c.ID, refDef.Slug))
+	})
+
+	t.Run("deliberate clear after two-end merge stays cleared across both undos", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := storetest.New(t)
+
+		refDefInput := storetest.PersonTextDefinition("both_ends_cleared")
+		refDefInput.ValueType = store.AttributeValueRecordReference
+		refDefInput.FieldType = store.AttributeFieldPerson
+		refDefInput.RecordTarget = new("person")
+		refDefInput.Cardinality = store.AttributeCardinalityMulti
+		refDef, err := f.Store.CreateAttributeDefinitionContext(ctx, refDefInput)
+		require.NoError(err)
+
+		a := storetest.MustPromotedPerson(ctx, t, f.Store, "beclr-a@example.test", "A")
+		b := storetest.MustPromotedPerson(ctx, t, f.Store, "beclr-b@example.test", "B")
+		c := storetest.MustPromotedPerson(ctx, t, f.Store, "beclr-c@example.test", "C")
+		d := storetest.MustPromotedPerson(ctx, t, f.Store, "beclr-d@example.test", "D")
+
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &a.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		_, err = f.Store.SetPersonAttributeValueContext(ctx, store.PersonAttributeValueInput{
+			PersonID: d.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+			Value:  store.AttributeValue{Type: store.AttributeValueRecordReference, RecordType: new("person"), RecordID: &b.ID},
+			Source: store.ProvenanceUser,
+		})
+		require.NoError(err)
+		c, err = f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		d, err = f.Store.GetPersonContext(ctx, d.ID)
+		require.NoError(err)
+
+		m1, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: c.ID, AbsorbedID: d.ID,
+			ExpectedSurvivorRevision: c.Revision, ExpectedAbsorbedRevision: d.Revision,
+			IdempotencyKey: "beclr-m1", Actor: "test",
+		})
+		require.NoError(err)
+		m2, err := f.Store.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: a.ID, AbsorbedID: b.ID,
+			ExpectedSurvivorRevision: a.Revision, ExpectedAbsorbedRevision: b.Revision,
+			IdempotencyKey: "beclr-m2", Actor: "test",
+		})
+		require.NoError(err)
+
+		// User deliberately clears C -> A.
+		_, err = f.Store.SupersedePersonAttributeValueContext(ctx, store.PersonAttributeSupersedeInput{
+			PersonID: c.ID, DefinitionSlug: refDef.Slug, Ordinal: new(int64(0)),
+		})
+		require.NoError(err)
+
+		cBeforeSplit, err := f.Store.GetPersonContext(ctx, c.ID)
+		require.NoError(err)
+		splitM1, err := f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: cBeforeSplit.ID, MergeID: m1.Merge.ID,
+			ParticipantIDs:         d.ParticipantIDs,
+			ExpectedSourceRevision: cBeforeSplit.Revision,
+			IdempotencyKey:         "beclr-split-m1", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Empty(listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.Empty(listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+
+		aBeforeSplit, err := f.Store.GetPersonContext(ctx, m2.Person.ID)
+		require.NoError(err)
+		_, err = f.Store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: aBeforeSplit.ID, MergeID: m2.Merge.ID,
+			ParticipantIDs:         b.ParticipantIDs,
+			ExpectedSourceRevision: aBeforeSplit.Revision,
+			IdempotencyKey:         "beclr-split-m2", Actor: "test",
+		})
+		require.NoError(err)
+		assert.Empty(listTargets(t, f.Store, c.ID, refDef.Slug))
+		assert.Empty(listTargets(t, f.Store, splitM1.NewPerson.ID, refDef.Slug))
+	})
+}
