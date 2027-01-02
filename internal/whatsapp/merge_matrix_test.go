@@ -191,6 +191,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "hidden chat preserves shared message ownership and replies without importing hidden contents",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				bothVisibleDB := createMatrixAndroidDB(t, `
 					INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
 					INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000005000);
@@ -270,6 +271,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "mapped phone and lid copies fold shared text and alias caption in both orders",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				phoneOnlyDB := createMatrixAndroidDB(t, `
 					INSERT INTO message VALUES
 						(1, 10, 0, 'shared-txt-cap', 1, 1700000001000, 1, 'Base text', 0, 0);
@@ -336,6 +338,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "empty unmapped lid messages upgrade to phone conversation when jid_map appears",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				unmappedEmptyDB := createMatrixAndroidDB(t, `
 					INSERT INTO jid VALUES (2, '999999999', 'lid', '999999999@lid');
 					INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000050000);
@@ -407,6 +410,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "alias star reactions and media fold without letting alias text overwrite primary",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				mediaDir := t.TempDir()
 				imgRel := filepath.Join("Media", "WhatsApp Images", "IMG-FOLD.jpg")
 				require.NoError(t, os.MkdirAll(filepath.Join(mediaDir, filepath.Dir(imgRel)), 0o755))
@@ -461,6 +465,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "distinct visible chats sharing a message preserve owner conversation and body",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				sharedDB := createMatrixAndroidDB(t, `
 					INSERT INTO jid VALUES (2, '15555550202', 's.whatsapp.net', '15555550202@s.whatsapp.net');
 					INSERT INTO chat VALUES (20, 2, 0, NULL, 0, 1700000005000);
@@ -495,6 +500,7 @@ func TestWhatsAppOwnershipMatrix(t *testing.T) {
 		{
 			name: "apple baseline direct and cross-chat replies remain intact",
 			order: func(t *testing.T, st *store.Store, imp *Importer, opts ImportOptions, baseline archiveBaseline) {
+				t.Helper()
 				applePath := createAppleChatFixture(t)
 				execAppleFixture(t, applePath, appleReplySchema+`
 					INSERT INTO ZWAMEDIAITEM (Z_PK, ZMETADATA) VALUES (1, X'2A0A6469726563742D6F7574');

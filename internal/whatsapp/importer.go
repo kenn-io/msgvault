@@ -314,10 +314,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Collect message row IDs for batch media/reaction/quote lookups,
 				// including sibling visible alias rows from later chats in this group.
-				msgRowIDs := make([]int64, len(messages))
+				msgRowIDs := make([]int64, 0, len(messages))
 				keyIDs := make([]string, len(messages))
 				for i, m := range messages {
-					msgRowIDs[i] = m.RowID
+					msgRowIDs = append(msgRowIDs, m.RowID)
 					keyIDs[i] = m.KeyID
 				}
 				var aliasByKey map[messageKey][]waMessage
