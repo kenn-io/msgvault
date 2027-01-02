@@ -241,11 +241,17 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			}
 		}
 		if review != nil {
-			if err := s.approveCardDAVInferenceTx(ctx, tx, inference, generation, plan.AddressBookID); err != nil {
+			if err := s.approveCardDAVInferenceTx(ctx, tx, inference, generation, plan.AddressBookID, review.Fence.PublicationVersion); err != nil {
 				return err
 			}
-		} else if plan.Desired && inference.ReviewRequired(generation, plan.AddressBookID) {
-			return ErrCardDAVInferenceReviewRequired
+		} else if plan.Desired {
+			publicationVersion, err := s.effectiveCardDAVPublicationVersionTx(ctx, tx, plan.PersonID, plan.AddressBookID)
+			if err != nil {
+				return err
+			}
+			if inference.ReviewRequired(generation, plan.AddressBookID, publicationVersion) {
+				return ErrCardDAVInferenceReviewRequired
+			}
 		}
 		if plan.Desired && plan.ExplicitPublish {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publication_optouts
@@ -810,7 +816,7 @@ func (s *Store) resolvePublicationConflictAuditTx(
 		if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications WHERE person_id=? AND address_book_id=? AND href=? AND mutation_revision=?`, pending.PersonID, pending.AddressBookID, pending.Href, pending.MutationRevision); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE person_carddav_inference_state SET approved_revision=0,approved_connection_generation=NULL,approved_address_book_id=NULL WHERE person_id=? AND approved_address_book_id=?`, pending.PersonID, pending.AddressBookID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE person_carddav_inference_state SET approved_revision=0,approved_connection_generation=NULL,approved_address_book_id=NULL,approved_vcard_version=NULL WHERE person_id=? AND approved_address_book_id=?`, pending.PersonID, pending.AddressBookID); err != nil {
 			return err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store/dbcore"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // InferenceExportState records the revision of inferred information
@@ -21,6 +22,7 @@ type InferenceExportState struct {
 	ApprovedRevision             int64
 	ApprovedConnectionGeneration *int64
 	ApprovedAddressBookID        *int64
+	ApprovedVCardVersion         vcard.Version
 }
 
 type MutationOperation string
@@ -98,12 +100,14 @@ const publicationHeld = `EXISTS (
     AND state IN ('candidate', 'conflict')
 )`
 
-// ReviewRequired reports whether this account and book have approval for the
-// current inference revision. A zero revision needs no approval scope.
-func (state InferenceExportState) ReviewRequired(generation, bookID int64) bool {
+// ReviewRequired reports whether this account, book, and effective vCard
+// publication version have approval for the current inference revision. A zero
+// revision needs no approval scope.
+func (state InferenceExportState) ReviewRequired(generation, bookID int64, publicationVersion vcard.Version) bool {
 	return state.InferenceRevision > 0 && (state.ApprovedRevision != state.InferenceRevision ||
 		state.ApprovedConnectionGeneration == nil || *state.ApprovedConnectionGeneration != generation ||
-		state.ApprovedAddressBookID == nil || *state.ApprovedAddressBookID != bookID)
+		state.ApprovedAddressBookID == nil || *state.ApprovedAddressBookID != bookID ||
+		publicationVersion == "" || state.ApprovedVCardVersion != publicationVersion)
 }
 
 func BodySHA256(body []byte) string {

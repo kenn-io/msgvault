@@ -117,6 +117,7 @@ func TestCopySubsetPreservesInferenceDebtWithoutApproval(t *testing.T) {
 					assert.Zero(state.ApprovedRevision, name)
 					assert.Nil(state.ApprovedConnectionGeneration, name)
 					assert.Nil(state.ApprovedAddressBookID, name)
+					assert.Empty(state.ApprovedVCardVersion, name)
 				}
 				return nil
 			}))

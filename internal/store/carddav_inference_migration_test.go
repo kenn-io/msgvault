@@ -310,7 +310,7 @@ func TestCardDAVInferenceMigrationV2FindsPendingUpdateMappingsForRetiredInferred
 	assert.Equal(metadata, publication.OutgoingEnvelopeMetadata)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
 	require.NoError(err)
-	assert.True(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID))
+	assert.True(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID, source.PublicationVersion()))
 }
 
 func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *testing.T) {
@@ -330,7 +330,7 @@ func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *tes
 			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 			require.NoError(err)
 			require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, source.ConnectionGeneration, book.ID); err != nil {
+				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, source.ConnectionGeneration, book.ID, source.PublicationVersion()); err != nil {
 					return err
 				}
 				// Old writers did not track these rows in the inference revision.
@@ -371,7 +371,7 @@ func TestCardDAVInferenceMigrationV2InvalidatesApprovalForNewContributors(t *tes
 			if wantReview {
 				wantRevision++
 			}
-			assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID), person.kind)
+			assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID, after.PublicationVersion()), person.kind)
 			assert.Equal(t, wantRevision, after.Inference.InferenceRevision, person.kind)
 		}
 	}
@@ -551,7 +551,7 @@ func seedBoundRetiredContact(t *testing.T, st *Store, book carddavrecord.Address
 	require.NoError(err)
 	if tc.approved {
 		require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-			return st.approveCardDAVInferenceTx(t.Context(), tx, before.Inference, generation, book.ID)
+			return st.approveCardDAVInferenceTx(t.Context(), tx, before.Inference, generation, book.ID, book.PublicationVersion(envelope.RenderMetadata.StoredVersion))
 		}))
 	}
 	resourcePerson := personID
@@ -649,7 +649,7 @@ func TestCardDAVInferenceMigrationV3PublicationAfterV2(t *testing.T) {
 	for _, person := range people {
 		source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person)
 		require.NoError(err)
-		assert.False(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID))
+		assert.False(source.Inference.ReviewRequired(source.ConnectionGeneration, book.ID, source.PublicationVersion()))
 		before[person] = source.Inference.InferenceRevision
 		publishBoundRetiredContact(t, st, book, person)
 	}
@@ -666,12 +666,12 @@ func TestCardDAVInferenceMigrationV3PublicationAfterV2(t *testing.T) {
 		return state
 	}
 	after := state()
-	assert.True(after.ReviewRequired(generation, book.ID))
+	assert.True(after.ReviewRequired(generation, book.ID, vcard.Version30))
 	require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
-		return st.approveCardDAVInferenceTx(t.Context(), tx, after, generation, book.ID)
+		return st.approveCardDAVInferenceTx(t.Context(), tx, after, generation, book.ID, vcard.Version30)
 	}))
 	require.NoError(st.InitSchema())
-	assert.False(state().ReviewRequired(generation, book.ID), "a completed migration must keep a later approval")
+	assert.False(state().ReviewRequired(generation, book.ID, vcard.Version30), "a completed migration must keep a later approval")
 }
 
 func TestCardDAVInferenceMigrationV3RejectsUnsupportedMetadata(t *testing.T) {
@@ -696,4 +696,303 @@ func TestCardDAVInferenceMigrationV3RejectsUnsupportedMetadata(t *testing.T) {
 	require.NoError(err)
 	assert.False(t, applied)
 	assert.Equal(t, before, inferenceRevision(t, st, person))
+}
+
+func TestCardDAVInferenceMigrationV4MarksInferredDatesCategoriesAndMediaForReview(t *testing.T) {
+	st, book, generation := newBoundRetiredContactStore(t)
+	type migrated struct {
+		kind     string
+		person   int64
+		revision int64
+	}
+	var people []migrated
+	for i, kind := range []string{
+		"birthday", "category", "photo_uri", "photo_inline",
+		"declared_birthday", "custom_date", "invalid_photo_uri", "retired_mapped_birthday",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			require := require.New(t)
+			id := inferenceMigrationPerson(t, st, fmt.Sprintf("detail-v4-%d", i))
+			inferenceNote(t, st, id, ProvenanceExtraction, "Approved note")
+			source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
+			require.NoError(err)
+			require.NoError(st.withTxContext(t.Context(), func(tx *loggedTx) error {
+				if err := st.approveCardDAVInferenceTx(t.Context(), tx, source.Inference, generation, book.ID, source.PublicationVersion()); err != nil {
+					return err
+				}
+				env := ValueEnvelopeInput{Source: ProvenanceEnrichment}
+				switch kind {
+				case "birthday":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(3), Day: new(15)}, Envelope: env,
+					})
+				case "category":
+					_, err = st.addPersonCategoryTx(t.Context(), tx, id, PersonCategoryInput{
+						OriginalValue: "Team", Envelope: env,
+					})
+				case "photo_uri":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, URI: new("https://photos.example.test/p.jpg"), Envelope: env,
+					})
+				case "photo_inline":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, MediaType: new("image/png"), Data: []byte("png"), Envelope: env,
+					})
+				case "declared_birthday":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(7), Day: new(4)},
+						Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
+					})
+				case "custom_date":
+					_, err = st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateCustom, Date: PartialDate{Year: new(2026), Month: new(1), Day: new(1)}, Envelope: env,
+					})
+				case "invalid_photo_uri":
+					_, err = st.addPersonMediaTx(t.Context(), tx, id, PersonMediaInput{
+						MediaKind: PersonMediaPhoto, URI: new("not-a-uri"), Envelope: env,
+					})
+				case "retired_mapped_birthday":
+					date, addErr := st.addPersonDateTx(t.Context(), tx, id, PersonDateInput{
+						DateKind: PersonDateBirthday, Date: PartialDate{Month: new(8), Day: new(9)}, Envelope: env,
+					})
+					if addErr != nil {
+						return addErr
+					}
+					if err := st.supersedePersonDateTx(t.Context(), tx, id, date.Envelope.ID, nil); err != nil {
+						return err
+					}
+					uid, uidErr := vcardCanonicalUIDTx(t.Context(), tx, id)
+					if uidErr != nil {
+						return uidErr
+					}
+					envelope, parseErr := vcard.ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Example\r\nBDAY:--0809\r\nEND:VCARD\r\n"))
+					if parseErr != nil {
+						return parseErr
+					}
+					envelope.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+					envelope.SourceResourceUID = fmt.Sprintf("%sdetail-%d.vcf", book.CanonicalURL, id)
+					envelope.Href = envelope.SourceResourceUID
+					envelope.CanonicalPersonUID = uid
+					for _, property := range envelope.PropertyTree {
+						if property.Property.Name == "BDAY" {
+							envelope.NativeMappings = []vcard.NativeMapping{{
+								Identity: property.Identity, Table: "person_dates", RowID: date.Envelope.ID,
+								Field: "date", Kind: vcard.HandlingNative,
+							}}
+						}
+					}
+					envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
+					if err := st.putCardDAVPreparedEnvelopeTx(t.Context(), tx, book.ID, id, envelope.SourceResourceUID, envelope); err != nil {
+						return err
+					}
+					_, err = tx.ExecContext(t.Context(), `INSERT INTO carddav_resources(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+						VALUES (?, ?, '"etag"', ?, 'hash', 'local', ?, ?, ?)`,
+						book.ID, envelope.SourceResourceUID, envelope.StoredBody, carddavrecord.MappingMapped, carddavrecord.GovernanceLocal, id)
+				}
+				return err
+			}))
+			people = append(people, migrated{kind, id, source.Inference.InferenceRevision})
+		})
+	}
+	require.NoError(t, rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+	for _, person := range people {
+		after, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person.person)
+		require.NoError(t, err)
+		wantReview := person.kind == "birthday" || person.kind == "category" ||
+			person.kind == "photo_uri" || person.kind == "photo_inline" ||
+			person.kind == "retired_mapped_birthday"
+		assert.Equal(t, wantReview, after.Inference.ReviewRequired(after.ConnectionGeneration, book.ID, after.PublicationVersion()), person.kind)
+	}
+	require.NoError(t, st.InitSchema())
+	for _, person := range people {
+		after, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), person.person)
+		require.NoError(t, err)
+		wantReview := person.kind == "birthday" || person.kind == "category" ||
+			person.kind == "photo_uri" || person.kind == "photo_inline" ||
+			person.kind == "retired_mapped_birthday"
+		wantRevision := person.revision
+		if wantReview {
+			wantRevision++
+		}
+		assert.Equal(t, wantRevision, after.Inference.InferenceRevision, person.kind)
+	}
+}
+
+func TestCardDAVInferenceV4BackfillInvalidatesSplitPendingCreate(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, err := Open(filepath.Join(t.TempDir(), "migration-v4-split.db"))
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	require.NoError(st.InitSchema())
+	book := inferenceMigrationBook(t, st)
+
+	partA, err := st.EnsureParticipantContext(t.Context(), "split-a@example.test", "Split A", "example.test")
+	require.NoError(err)
+	personA, _, err := st.CreatePersonFromParticipantContext(t.Context(), partA)
+	require.NoError(err)
+	partB, err := st.EnsureParticipantContext(t.Context(), "split-b@example.test", "Split B", "example.test")
+	require.NoError(err)
+	personB, _, err := st.CreatePersonFromParticipantContext(t.Context(), partB)
+	require.NoError(err)
+
+	cat, err := st.AddPersonCategoryContext(t.Context(), personB.ID, PersonCategoryInput{
+		OriginalValue: "Advisors",
+		Envelope:      ValueEnvelopeInput{Source: ProvenanceEnrichment},
+	})
+	require.NoError(err)
+	personB, err = st.GetPersonContext(t.Context(), personB.ID)
+	require.NoError(err)
+
+	merged, err := st.MergePersonsContext(t.Context(), PersonMergeRequest{
+		SurvivorID: personA.ID, AbsorbedID: personB.ID,
+		ExpectedSurvivorRevision: personA.Revision, ExpectedAbsorbedRevision: personB.Revision,
+		IdempotencyKey: "v4-split-merge", Actor: "test",
+	})
+	require.NoError(err)
+
+	uid := merged.Person.VCardUID
+	href := fmt.Sprintf("%ssplit-%d.vcf", book.CanonicalURL, personA.ID)
+	body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:" + uid + "\r\nFN:Split A\r\nCATEGORIES:Advisors\r\nEND:VCARD\r\n")
+	envelope, err := vcard.ParseResourceEnvelope(body)
+	require.NoError(err)
+	envelope.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+	envelope.SourceResourceUID = href
+	envelope.Href = href
+	envelope.CanonicalPersonUID = uid
+	for _, prop := range envelope.PropertyTree {
+		if prop.Property.Name == "CATEGORIES" {
+			envelope.NativeMappings = []vcard.NativeMapping{{
+				Identity: prop.Identity, Table: "person_categories", RowID: cat.Envelope.ID,
+				Field: "category", Kind: vcard.HandlingNative,
+			}}
+		}
+	}
+	envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
+	metadata, err := vcard.MarshalResourceMetadata(envelope)
+	require.NoError(err)
+
+	// Simulate pre-V4 state: pending create approved at revision 0 before split.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_carddav_inference_state WHERE person_id = ?`), personA.ID)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications (
+		person_id, address_book_id, href, desired, pending_operation,
+		outgoing_body, outgoing_envelope_metadata, outgoing_semantic_hash, local_hash,
+		approved_body_sha256, approved_inference_revision, approved_mutation_revision,
+		mutation_revision, connection_generation, book_sync_revision,
+		mapping_revision, previous_mapping_revision
+	) VALUES (?, ?, ?, TRUE, ?, ?, ?, 'sem', 'loc', ?, 0, 1, 1, 1, ?, 0, 0)`),
+		personA.ID, book.ID, href, carddavrecord.MutationCreate,
+		body, metadata, carddavrecord.BodySHA256(body), book.SyncRevision)
+	require.NoError(err)
+
+	// Split moves the inferred category back to the new person, leaving personA
+	// with zero person_categories rows of its own.
+	_, err = st.SplitPersonMergeContext(t.Context(), PersonSplitRequest{
+		SourcePersonID: personA.ID, MergeID: merged.Merge.ID,
+		ParticipantIDs:         []int64{partB},
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "v4-split-undo", Actor: "test",
+	})
+	require.NoError(err)
+
+	require.NoError(rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+
+	pub, err := carddavrecord.GetPublication(t.Context(), st.Core(), personA.ID, "")
+	require.NoError(err)
+	assert.False(pub.HasExactBodyApproval(), "V4 migration must clear approval on frozen pending create carrying a split-away inferred category")
+	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personA.ID)
+	require.NoError(err)
+	assert.Positive(source.Inference.InferenceRevision)
+}
+
+func TestCardDAVInferenceV4BackfillLeavesUnprovenV4ApprovalPendingAndHandlesDuplicateCards(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st, book, generation := newBoundRetiredContactStore(t)
+	ctx := t.Context()
+
+	// 1. Unmapped person approved on a schema-90 archive whose book is now
+	// vCard 4.0-only (e.g., approved v3 create failed 400, book rediscovered as
+	// v4-only before upgrading). Without a proven local v4 resource, upgrade
+	// must NOT backfill approved_vcard_version = '4.0'.
+	unmapped := inferenceMigrationPerson(t, st, "legacy-v4-unproven")
+	inferenceNote(t, st, unmapped, ProvenanceExtraction, "Approved note")
+	_, err := st.db.ExecContext(ctx, st.Rebind(`UPDATE carddav_address_books SET supported_vcard_versions = `+st.dialect.JSONBindExpr()+` WHERE id = ?`), `["4.0"]`, book.ID)
+	require.NoError(err)
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, unmapped)
+	require.NoError(err)
+
+	// 1b. A locally managed v4 resource with a legacy unversioned approval must
+	// also stay pending review (e.g., a failed v3 create matched a remote v4
+	// card, or the server converted a published v3 card to v4).
+	localV4 := inferenceMigrationPerson(t, st, "legacy-v4-local-resource")
+	inferenceNote(t, st, localV4, ProvenanceExtraction, "Approved note")
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, localV4)
+	require.NoError(err)
+	v4Href := fmt.Sprintf("%slegacy-v4-%d.vcf", book.CanonicalURL, localV4)
+	v4Body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:legacy-v4\r\nFN:Legacy V4\r\nEND:VCARD\r\n")
+	v4Env, err := vcard.ParseResourceEnvelope(v4Body)
+	require.NoError(err)
+	v4Env.SourceRef = fmt.Sprintf("carddav:%d", book.ID)
+	v4Env.SourceResourceUID = v4Href
+	_, err = st.PutVCardResourceEnvelopeContext(ctx, VCardResourceEnvelopeInput{
+		PersonID: localV4,
+		Envelope: v4Env,
+	})
+	require.NoError(err)
+	_, err = st.db.ExecContext(ctx, st.Rebind(`INSERT INTO carddav_resources
+		(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+		VALUES (?, ?, '"e"', ?, 'h', 'l', 'mapped', 'local', ?)`),
+		book.ID, v4Href, v4Body, localV4)
+	require.NoError(err)
+
+	// 2. Duplicate cards mapped to one approved person must not fail upgrade,
+	// and a duplicate-mapped person without inferred data must still report
+	// publication state cleanly.
+	dupApproved := inferenceMigrationPerson(t, st, "dup-approved")
+	inferenceNote(t, st, dupApproved, ProvenanceExtraction, "Dup note")
+	_, err = st.db.ExecContext(ctx, st.Rebind(`UPDATE person_carddav_inference_state
+		SET approved_revision = inference_revision, approved_connection_generation = ?,
+		    approved_address_book_id = ?, approved_vcard_version = NULL
+		WHERE person_id = ?`), generation, book.ID, dupApproved)
+	require.NoError(err)
+	dupPlain := inferenceMigrationPerson(t, st, "dup-plain")
+	for _, personID := range []int64{dupApproved, dupPlain} {
+		for _, suffix := range []string{"a.vcf", "b.vcf"} {
+			href := fmt.Sprintf("%sdup-%d-%s", book.CanonicalURL, personID, suffix)
+			body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:dup\r\nFN:Dup\r\nEND:VCARD\r\n")
+			_, err = st.db.ExecContext(ctx, st.Rebind(`INSERT INTO carddav_resources
+				(address_book_id, href, remote_etag, remote_body, remote_semantic_hash, local_hash, mapping_status, governance, person_id)
+				VALUES (?, ?, '"e"', ?, 'h', 'l', 'mapped', 'local', ?)`),
+				book.ID, href, body, personID)
+			require.NoError(err)
+		}
+	}
+
+	require.NoError(rerunInferenceMigration(t, st, migrationCardDAVInferenceExportStateV4))
+
+	unmappedSource, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, unmapped)
+	require.NoError(err)
+	assert.Empty(unmappedSource.Inference.ApprovedVCardVersion, "unproven v4 approval must stay unversioned")
+	assert.True(unmappedSource.Inference.ReviewRequired(generation, book.ID, unmappedSource.PublicationVersion()))
+
+	localV4Source, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, localV4)
+	require.NoError(err)
+	assert.Empty(localV4Source.Inference.ApprovedVCardVersion, "locally managed v4 resource without recorded approved version must stay pending review")
+	assert.True(localV4Source.Inference.ReviewRequired(generation, book.ID, localV4Source.PublicationVersion()))
+
+	dupApprovedState, err := st.GetCardDAVPublicationStateSourceContext(ctx, dupApproved)
+	require.NoError(err)
+	assert.True(dupApprovedState.InferenceReviewRequired)
+
+	dupPlainState, err := st.GetCardDAVPublicationStateSourceContext(ctx, dupPlain)
+	require.NoError(err)
+	assert.False(dupPlainState.InferenceReviewRequired)
 }

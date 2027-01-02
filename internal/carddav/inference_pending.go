@@ -82,7 +82,7 @@ func pendingPublicationPreview(source *store.CardDAVPublicationReviewSource) (*P
 	}
 	reviewRequired := !source.Publication.HasExactBodyApproval() ||
 		source.Publication.LocalHash != source.Snapshot.Fingerprint ||
-		source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID)
+		source.Inference.ReviewRequired(source.ConnectionGeneration, source.Book.ID, source.PublicationVersion())
 	return &PublicationPreview{PersonID: source.Person.ID, AddressBook: publicAddressBookIdentity(source.Book.ID, source.Book.DisplayName), Kind: PublicationReviewPending, VCard: string(source.Publication.OutgoingBody), ApprovalToken: token, ReviewRequired: reviewRequired}, nil
 }
 

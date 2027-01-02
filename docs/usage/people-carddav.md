@@ -639,10 +639,10 @@ skips that person, the publication response reports
 `carddav_inference_review_required`.
 
 Inferred facts include attributes such as Notes, current employment, names,
-contact points, and postal addresses. Adding, replacing, or removing any of
-them, including through profile edits, requires a new review. A merge or split
-that moves an inferred fact to another person requires a review of that
-person's card too.
+contact points, postal addresses, dates, categories, and media such as photos.
+Adding, replacing, or removing any of them, including through profile edits,
+requires a new review. A merge or split that moves an inferred fact to another
+person requires a review of that person's card too.
 
 To review and approve changes, preview the card and then publish with its
 token:

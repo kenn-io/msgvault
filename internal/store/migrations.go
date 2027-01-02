@@ -131,6 +131,9 @@ const (
 	migrationCardDAVInferenceExportStateV2 = "carddav_inference_export_state_v2"
 	// V2 missed resolved keep-local cards without a desired publication.
 	migrationCardDAVInferenceExportStateV3 = "carddav_inference_export_state_v3"
+	// v4 reruns the backfill after the review began counting inferred dates,
+	// categories, and media, which v1-v3 did not see.
+	migrationCardDAVInferenceExportStateV4 = "carddav_inference_export_state_v4"
 	migrationAttachmentBytesHash           = "attachment_bytes_hash_v1"
 	migrationConversationPolicyBootstrap   = "conversation_policy_bootstrap_v1"
 	// Hard deletes erase the message text person fact evidence quoted; this

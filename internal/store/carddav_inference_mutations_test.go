@@ -735,3 +735,112 @@ func TestInferenceExportDeclaredMergeCandidateReviewsFallbackName(t *testing.T) 
 	assert.Greater(inferenceRevision(t, st, id), before,
 		"a declared replacement can reorder the fallback N candidates")
 }
+
+func TestInferenceExportDatesCategoriesAndMedia(t *testing.T) {
+	t.Run("direct writes and supersede", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st, id, _ := newPersonFactProjectionStore(t)
+
+		// Declared and non-rendering values do not create inference debt.
+		_, err := st.AddPersonDateContext(t.Context(), id, PersonDateInput{
+			DateKind: PersonDateBirthday, Date: PartialDate{Month: new(4), Day: new(12)},
+			Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
+		})
+		require.NoError(err)
+		_, err = st.AddPersonDateContext(t.Context(), id, PersonDateInput{
+			DateKind: PersonDateCustom, Date: PartialDate{Year: new(2025), Month: new(1), Day: new(2)},
+			Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+		})
+		require.NoError(err)
+		_, err = st.AddPersonCategoryContext(t.Context(), id, PersonCategoryInput{
+			OriginalValue: "Friends", Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
+		})
+		require.NoError(err)
+		_, err = st.AddPersonMediaContext(t.Context(), id, PersonMediaInput{
+			MediaKind: PersonMediaPhoto, URI: new("not-a-uri"),
+			Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+		})
+		require.NoError(err)
+		assert.Zero(inferenceRevision(t, st, id))
+
+		// Inferred birthday advances revision on add and supersede.
+		bday, err := st.AddPersonDateContext(t.Context(), id, PersonDateInput{
+			DateKind: PersonDateBirthday, Date: PartialDate{Year: new(1990), Month: new(5), Day: new(20)},
+			Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+		})
+		require.NoError(err)
+		rev := inferenceRevision(t, st, id)
+		assert.Equal(int64(1), rev)
+		require.NoError(st.SupersedePersonDateContext(t.Context(), id, bday.Envelope.ID, nil))
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+
+		// Inferred category advances revision on add and supersede.
+		cat, err := st.AddPersonCategoryContext(t.Context(), id, PersonCategoryInput{
+			OriginalValue: "Colleagues", Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+		})
+		require.NoError(err)
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+		require.NoError(st.SupersedePersonCategoryContext(t.Context(), id, cat.Envelope.ID, nil))
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+
+		// Inferred photo URI and inline photo advance revision on add and supersede.
+		uriPhoto, err := st.AddPersonMediaContext(t.Context(), id, PersonMediaInput{
+			MediaKind: PersonMediaPhoto, URI: new("https://photos.example.test/alex.jpg"),
+			MediaType: new("image/jpeg"), Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+		})
+		require.NoError(err)
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+		require.NoError(st.SupersedePersonMediaContext(t.Context(), id, uriPhoto.Envelope.ID, nil))
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+
+		inlinePhoto, err := st.AddPersonMediaContext(t.Context(), id, PersonMediaInput{
+			MediaKind: PersonMediaPhoto, MediaType: new("image/png"), Data: []byte("fake-png-bytes"),
+			Envelope: ValueEnvelopeInput{Source: ProvenanceExtraction},
+		})
+		require.NoError(err)
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+		rev = inferenceRevision(t, st, id)
+		require.NoError(st.SupersedePersonMediaContext(t.Context(), id, inlinePhoto.Envelope.ID, nil))
+		assert.Equal(rev+1, inferenceRevision(t, st, id))
+	})
+
+	t.Run("profile patch and resolver preservation", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		st, id, targets := newPersonFactProjectionStore(t)
+		person, err := st.GetPersonContext(t.Context(), id)
+		require.NoError(err)
+		_, err = st.ApplyPersonProfilePatchContext(t.Context(), id, person.Revision, PersonProfilePatch{
+			Dates: &PersonDatePatch{Add: []PersonDateInput{{
+				DateKind: PersonDateAnniversary, Date: PartialDate{Month: new(6), Day: new(15)},
+				Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+			}}},
+			Categories: &PersonCategoryPatch{Add: []PersonCategoryInput{{
+				OriginalValue: "Advisors", Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+			}}},
+			Media: &PersonMediaPatch{Add: []PersonMediaInput{{
+				MediaKind: PersonMediaPhoto, URI: new("https://photos.example.test/avatar.png"),
+				Envelope: ValueEnvelopeInput{Source: ProvenanceEnrichment},
+			}}},
+		})
+		require.NoError(err)
+		before := inferenceRevision(t, st, id)
+		require.Equal(int64(1), before)
+
+		// A deterministic system resolver write must not spuriously bump the
+		// inference revision just because inferred date/category/media exist.
+		systemClaim := personFactProjectionClaim(id, targets[AttributeSlugNotes], `"User note"`, "system-detail-check")
+		systemClaim.Origin = personfacts.OriginSystem
+		systemClaim.Confidence.ReportedScore = 1000
+		_, err = st.ApplyPersonFactGenerationContext(t.Context(),
+			inferenceGenerationInput(id, "system-detail-check", []personfacts.ProposedClaim{systemClaim}, nil), nil)
+		require.NoError(err)
+		assert.Equal(before, inferenceRevision(t, st, id))
+	})
+}
