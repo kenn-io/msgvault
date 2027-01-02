@@ -84,8 +84,9 @@ func appendDraftLint(advisory *draftRecipientAdvisory, result draftlint.Result) 
 }
 
 // gateDraftLint is shared by create and edit paths before new provider writes.
-func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOptions, asJSON bool, emit func(api.CLIRunEvent) error) (draftlint.Result, bool, error) {
+func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOptions, asJSON bool, emit func(api.CLIRunEvent) error, extraWarnings ...draftlint.Warning) (draftlint.Result, bool, error) {
 	result := draftlint.Check(in)
+	result.Warnings = append(result.Warnings, extraWarnings...)
 	if options.ValidateOnly {
 		return result, true, emitValidatedDraft(emit, result, in, asJSON)
 	}

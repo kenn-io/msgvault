@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/scheduler/attachmentjobs"
@@ -65,10 +66,11 @@ func (a *storeAPIAdapter) runForwardDraft(
 		if len(problems) != 0 {
 			return a.emitDraftForwardPreflight(emit, intent.JSON, problems)
 		}
+		quotedText, forwardWarnings := forwardQuotedText(parent)
 		draft, err := imaplib.BuildForward(imaplib.ForwardOptions{
 			From: from, To: intent.To, Cc: intent.Cc, Bcc: intent.Bcc,
 			Subject: parent.Subject, Body: intent.Body, QuotedHeader: forwardHeaderSummary(parent),
-			QuotedText:  textutil.EnsureUTF8(parent.GetBodyText()),
+			QuotedText:  textutil.EnsureUTF8(quotedText),
 			Attachments: attachments,
 		}, time.Now(), "")
 		if err != nil {
@@ -83,7 +85,7 @@ func (a *storeAPIAdapter) runForwardDraft(
 		if _, err := validateComposedDraftMetadata(draft); err != nil {
 			return err
 		}
-		lint, done, err := a.gateDraftLint(emailDraftLintInput("forward", intent.Body, draft), intent.draftLintOptions, intent.JSON, emit)
+		lint, done, err := a.gateDraftLint(emailDraftLintInput("forward", intent.Body, draft), intent.draftLintOptions, intent.JSON, emit, forwardWarnings...)
 		if done || err != nil {
 			return err
 		}
@@ -222,6 +224,35 @@ func (a *storeAPIAdapter) emitDraftForwardPreflight(
 		}
 	}
 	return draftReplyError("attachment_preflight_failed", errors.New("one or more archived attachments are unavailable"))
+}
+
+func forwardQuotedText(parent *msgmime.Message) (string, []draftlint.Warning) {
+	if (!parent.BodyTextFromHTML && strings.TrimSpace(parent.BodyText) != "") || parent.BodyHTML == "" {
+		return parent.BodyText, nil
+	}
+	visible := msgmime.ExtractHTMLVisibleText(parent.BodyHTML)
+	if visible.Failed {
+		return msgmime.HTMLBodyText(parent.BodyHTML), []draftlint.Warning{{
+			Code:     draftlint.CodeHiddenHTMLUnchecked,
+			Severity: "warn",
+			Message:  "Could not check the HTML-only message for hidden text; review the forwarded quote for content that was hidden in the original.",
+		}}
+	}
+	if visible.Unchecked {
+		return visible.Text, []draftlint.Warning{{
+			Code:     draftlint.CodeHiddenHTMLUnchecked,
+			Severity: "warn",
+			Message:  "Some inline styles in the HTML-only message could not be checked, so potentially visible text and links may have been omitted; compare the forwarded quote with the original before sending.",
+		}}
+	}
+	if visible.Omitted {
+		return visible.Text, []draftlint.Warning{{
+			Code:     draftlint.CodeHiddenHTMLOmitted,
+			Severity: "warn",
+			Message:  "Hidden text in the HTML-only message was omitted from the forwarded quote (inline styles and hidden attributes only; stylesheet rules are not checked).",
+		}}
+	}
+	return visible.Text, nil
 }
 
 func forwardHeaderSummary(parent *msgmime.Message) string {

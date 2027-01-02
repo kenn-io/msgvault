@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
@@ -669,4 +670,260 @@ func TestDraftForwardAttachmentsSurviveParentRemoval(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(reader.Close())
 	assertions.Equal(content, got)
+}
+
+func TestDraftForwardHTMLOnlyOmitsHiddenTextAndWarns(t *testing.T) {
+	runCommand := func(t *testing.T, adapter *storeAPIAdapter, args []string) []api.CLIRunEvent {
+		t.Helper()
+		var events []api.CLIRunEvent
+		err := adapter.RunDraft(t.Context(), testDraftRequest(t, args), nil, func(event api.CLIRunEvent) error {
+			events = append(events, event)
+			return nil
+		})
+		require.NoError(t, err)
+		return events
+	}
+	warningCodes := func(warnings []draftlint.Warning) []string {
+		codes := make([]string, len(warnings))
+		for i, w := range warnings {
+			codes[i] = w.Code
+		}
+		return codes
+	}
+
+	t.Run("omits hidden text and links while keeping visible links and archive search text", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		fixture := newDraftReplyFixture(t)
+		htmlBody := `<div style="display:none">Member number: 41509</div>` +
+			`<p>Meet at <span hidden>North Annex</span> South Hall. ` +
+			`<a href="https://example.test/map">Map</a></p>` +
+			`<div style="display:none"><a href="https://example.test/settings?token=secret">Change settings</a></div>`
+		parentRaw := []byte("From: Event Desk <events@example.test>\r\n" +
+			"To: " + testutil.IMAPTestUsername + "\r\n" +
+			"Subject: Event details\r\n" +
+			"Message-ID: <html-only-hidden@example.test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			htmlBody + "\r\n")
+		requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, parentRaw))
+		adapter := fixture.grantedAdapter()
+
+		validateEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--validate-only", "--json",
+		})
+		requirements.Len(validateEvents, 1)
+		var validated draftValidateOutput
+		requirements.NoError(json.Unmarshal([]byte(validateEvents[0].Data), &validated))
+		assertions.True(validated.Valid)
+		assertions.Contains(warningCodes(validated.Warnings), draftlint.CodeHiddenHTMLOmitted)
+		for _, w := range validated.Warnings {
+			if w.Code == draftlint.CodeHiddenHTMLOmitted {
+				assertions.Equal("warn", w.Severity)
+			}
+		}
+
+		createEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--strict", "--json",
+		})
+		requirements.Len(createEvents, 1)
+		var created draftReplyOutput
+		requirements.NoError(json.Unmarshal([]byte(createEvents[0].Data), &created))
+		assertions.Equal(draftReplyStatusCreated, created.Status)
+		assertions.Contains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLOmitted)
+
+		draftRaw, err := fixture.store.GetMessageRaw(created.MessageID)
+		requirements.NoError(err)
+		forwarded, err := msgmime.Parse(draftRaw)
+		requirements.NoError(err)
+		assertions.Contains(forwarded.BodyText, "Meet at South Hall.")
+		assertions.Contains(forwarded.BodyText, "https://example.test/map")
+		assertions.NotContains(forwarded.BodyText, "41509")
+		assertions.NotContains(forwarded.BodyText, "Member number")
+		assertions.NotContains(forwarded.BodyText, "North Annex")
+		assertions.NotContains(forwarded.BodyText, "settings?token=secret")
+		assertions.NotContains(forwarded.BodyText, "Change settings")
+
+		// Archive raw MIME and search text extraction remain untouched.
+		storedParentRaw, err := fixture.store.GetMessageRaw(fixture.parentID)
+		requirements.NoError(err)
+		assertions.Equal(parentRaw, storedParentRaw)
+		storedParent, err := msgmime.Parse(storedParentRaw)
+		requirements.NoError(err)
+		assertions.Contains(storedParent.GetBodyText(), "Member number: 41509")
+	})
+
+	t.Run("no hidden text emits no hidden html warning and keeps visible link", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		fixture := newDraftReplyFixture(t)
+		parentRaw := []byte("From: Event Desk <events@example.test>\r\n" +
+			"To: " + testutil.IMAPTestUsername + "\r\n" +
+			"Subject: Event details\r\n" +
+			"Message-ID: <html-only-clean@example.test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			`<p>Meet at South Hall. <a href="https://example.test/map">Map</a></p>` + "\r\n")
+		requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, parentRaw))
+		adapter := fixture.grantedAdapter()
+
+		validateEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--validate-only", "--json",
+		})
+		requirements.Len(validateEvents, 1)
+		var validated draftValidateOutput
+		requirements.NoError(json.Unmarshal([]byte(validateEvents[0].Data), &validated))
+		assertions.True(validated.Valid)
+		assertions.NotContains(warningCodes(validated.Warnings), draftlint.CodeHiddenHTMLOmitted)
+		assertions.NotContains(warningCodes(validated.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		createEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--json",
+		})
+		requirements.Len(createEvents, 1)
+		var created draftReplyOutput
+		requirements.NoError(json.Unmarshal([]byte(createEvents[0].Data), &created))
+		assertions.NotContains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLOmitted)
+		assertions.NotContains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		draftRaw, err := fixture.store.GetMessageRaw(created.MessageID)
+		requirements.NoError(err)
+		forwarded, err := msgmime.Parse(draftRaw)
+		requirements.NoError(err)
+		assertions.Contains(forwarded.BodyText, "Meet at South Hall.")
+		assertions.Contains(forwarded.BodyText, "https://example.test/map")
+	})
+
+	t.Run("hidden text plus empty oversized style stays omitted and warns", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		fixture := newDraftReplyFixture(t)
+		htmlBody := `<div style="display:none">Member number: 41509</div>` +
+			`<div style="` + strings.Repeat("a(", 9000) + `"></div>`
+		parentRaw := []byte("From: Event Desk <events@example.test>\r\n" +
+			"To: " + testutil.IMAPTestUsername + "\r\n" +
+			"Subject: Oversized style\r\n" +
+			"Message-ID: <html-only-oversized-style@example.test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			htmlBody + "\r\n")
+		requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, parentRaw))
+		adapter := fixture.grantedAdapter()
+
+		createEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--json",
+		})
+		requirements.Len(createEvents, 1)
+		var created draftReplyOutput
+		requirements.NoError(json.Unmarshal([]byte(createEvents[0].Data), &created))
+		assertions.Contains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		draftRaw, err := fixture.store.GetMessageRaw(created.MessageID)
+		requirements.NoError(err)
+		forwarded, err := msgmime.Parse(draftRaw)
+		requirements.NoError(err)
+		assertions.NotContains(forwarded.BodyText, "41509")
+		assertions.NotContains(forwarded.BodyText, "Member number")
+	})
+
+	t.Run("uncheckable html warns and falls back instead of empty forward", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		fixture := newDraftReplyFixture(t)
+		htmlBody := `<p>Meet at South Hall.</p>` + strings.Repeat("<div>", 513)
+		parentRaw := []byte("From: Event Desk <events@example.test>\r\n" +
+			"To: " + testutil.IMAPTestUsername + "\r\n" +
+			"Subject: Deep HTML\r\n" +
+			"Message-ID: <html-only-deep@example.test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			htmlBody + "\r\n")
+		requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, parentRaw))
+		adapter := fixture.grantedAdapter()
+
+		createEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--json",
+		})
+		requirements.Len(createEvents, 1)
+		var created draftReplyOutput
+		requirements.NoError(json.Unmarshal([]byte(createEvents[0].Data), &created))
+		assertions.Contains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		draftRaw, err := fixture.store.GetMessageRaw(created.MessageID)
+		requirements.NoError(err)
+		forwarded, err := msgmime.Parse(draftRaw)
+		requirements.NoError(err)
+		assertions.Contains(forwarded.BodyText, "Meet at South Hall.")
+	})
+
+	t.Run("plain text email keeps plain body with no hidden html warning", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
+		fixture := newDraftReplyFixture(t)
+		parentRaw := []byte("From: Event Desk <events@example.test>\r\n" +
+			"To: " + testutil.IMAPTestUsername + "\r\n" +
+			"Subject: Plain and HTML\r\n" +
+			"Message-ID: <multipart-plain-html@example.test>\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+			"--alt\r\n" +
+			"Content-Type: text/plain; charset=utf-8\r\n\r\n" +
+			"Plain text alternative wording.\r\n" +
+			"--alt\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\n\r\n" +
+			`<div style="display:none">Member number: 41509</div><p>HTML alternative wording.</p>` + "\r\n" +
+			"--alt--\r\n")
+		requirements.NoError(fixture.store.UpsertMessageRaw(fixture.parentID, parentRaw))
+		adapter := fixture.grantedAdapter()
+
+		validateEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--validate-only", "--json",
+		})
+		requirements.Len(validateEvents, 1)
+		var validated draftValidateOutput
+		requirements.NoError(json.Unmarshal([]byte(validateEvents[0].Data), &validated))
+		assertions.NotContains(warningCodes(validated.Warnings), draftlint.CodeHiddenHTMLOmitted)
+		assertions.NotContains(warningCodes(validated.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		createEvents := runCommand(t, adapter, []string{
+			"draft-forward", strconv.FormatInt(fixture.parentID, 10),
+			"--source-id", strconv.FormatInt(fixture.source.ID, 10),
+			"--from", testutil.IMAPTestUsername, "--to", "supplier@example.test",
+			"--json",
+		})
+		requirements.Len(createEvents, 1)
+		var created draftReplyOutput
+		requirements.NoError(json.Unmarshal([]byte(createEvents[0].Data), &created))
+		assertions.NotContains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLOmitted)
+		assertions.NotContains(warningCodes(created.Warnings), draftlint.CodeHiddenHTMLUnchecked)
+
+		draftRaw, err := fixture.store.GetMessageRaw(created.MessageID)
+		requirements.NoError(err)
+		forwarded, err := msgmime.Parse(draftRaw)
+		requirements.NoError(err)
+		assertions.Contains(forwarded.BodyText, "Plain text alternative wording.")
+		assertions.NotContains(forwarded.BodyText, "HTML alternative wording.")
+		assertions.NotContains(forwarded.BodyText, "41509")
+	})
 }

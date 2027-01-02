@@ -34,4 +34,6 @@ const (
 	CodeEmptyBody             = "empty_body"
 	CodeUnresolvedPlaceholder = "unresolved_placeholder"
 	CodeRecipientProvenance   = "recipient_provenance"
+	CodeHiddenHTMLOmitted     = "hidden_html_omitted"
+	CodeHiddenHTMLUnchecked   = "hidden_html_unchecked"
 )

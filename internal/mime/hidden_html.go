@@ -26,26 +26,55 @@ func HTMLHasHiddenText(rawHTML string) bool {
 		return false
 	}
 	doc, err := html.Parse(strings.NewReader(rawHTML))
-	return err != nil || findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, false)
+	return err != nil || findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, false, nil)
+}
+
+// VisibleHTMLResult describes visible-text extraction from an HTML message body.
+type VisibleHTMLResult struct {
+	Text      string
+	Omitted   bool
+	Unchecked bool
+	Failed    bool
+}
+
+// ExtractHTMLVisibleText converts rawHTML to plain text (keeping visible links)
+// while omitting text and links hidden by inline styles or hidden attributes.
+// Stylesheets and browser layout are outside this check.
+func ExtractHTMLVisibleText(rawHTML string) VisibleHTMLResult {
+	cleaned := strings.TrimPrefix(rawHTML, "\ufeff")
+	if strings.TrimSpace(cleaned) == "" {
+		return VisibleHTMLResult{}
+	}
+	doc, err := html.Parse(strings.NewReader(cleaned))
+	if err != nil {
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
+	}
+	styles := &inlineStyles{parsed: map[string][]inlineDeclaration{}}
+	var report hiddenHTMLRemoveReport
+	findHiddenHTMLText(doc, htmlTextState{}, styles, true, &report)
+	var visible strings.Builder
+	if err := html.Render(&visible, doc); err != nil {
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
+	}
+	text, err := htmltext.Convert(visible.String(), htmltext.Options{KeepLinks: true})
+	if err != nil {
+		return VisibleHTMLResult{Unchecked: true, Failed: true}
+	}
+	return VisibleHTMLResult{
+		Text:      text,
+		Omitted:   report.omitted,
+		Unchecked: report.unchecked || styles.exhausted,
+	}
 }
 
 // HTMLVisibleText is HTMLBodyText without the text that HTMLHasHiddenText
 // looks for. It returns "" for HTML it can't check.
 func HTMLVisibleText(rawHTML string) string {
-	doc, err := html.Parse(strings.NewReader(strings.TrimPrefix(rawHTML, "\ufeff")))
-	if err != nil {
+	result := ExtractHTMLVisibleText(rawHTML)
+	if result.Unchecked && result.Text == "" {
 		return ""
 	}
-	findHiddenHTMLText(doc, htmlTextState{}, &inlineStyles{parsed: map[string][]inlineDeclaration{}}, true)
-	var visible strings.Builder
-	if err := html.Render(&visible, doc); err != nil {
-		return ""
-	}
-	text, err := htmltext.Convert(visible.String(), htmltext.Options{KeepLinks: true})
-	if err != nil {
-		return ""
-	}
-	return text
+	return result.Text
 }
 
 // htmlTextState is what an element passes to its descendants. Hidden covers the whole subtree;
@@ -55,15 +84,27 @@ type htmlTextState struct {
 	color, background       string
 }
 
+type hiddenHTMLRemoveReport struct {
+	omitted   bool
+	unchecked bool
+}
+
 // findHiddenHTMLText reports whether node holds hidden text. With remove set, it
-// blanks all the hidden text instead and returns false.
-func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyles, remove bool) bool {
+// blanks all the hidden text instead, records what it removed in report, and returns false.
+func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyles, remove bool, report *hiddenHTMLRemoveReport) bool {
 	if node.Type == html.ElementNode {
-		state = hiddenHTMLElement(node, state, styles)
+		var unchecked bool
+		state, unchecked = hiddenHTMLElement(node, state, styles)
+		if report != nil && unchecked {
+			report.unchecked = true
+		}
 	}
 	if state.hidden || state.invisible || state.tiny || state.color == "transparent" || state.color != "" && state.color == state.background {
 		if node.Type == html.TextNode && node.Parent != nil && node.Parent.Data != "style" && node.Parent.Data != "script" {
 			if remove {
+				if report != nil && readableHTMLText(node.Data) {
+					report.omitted = true
+				}
 				node.Data = " "
 			} else if readableHTMLText(node.Data) {
 				return true
@@ -76,6 +117,9 @@ func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyl
 		for i, attr := range node.Attr {
 			if node.Data == "img" && attr.Key == "alt" || node.Data == "a" && attr.Key == "href" {
 				if remove {
+					if report != nil && readableHTMLText(attr.Val) {
+						report.omitted = true
+					}
 					node.Attr[i].Val = ""
 				} else if readableHTMLText(attr.Val) {
 					return true
@@ -84,7 +128,7 @@ func findHiddenHTMLText(node *html.Node, state htmlTextState, styles *inlineStyl
 		}
 	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		if findHiddenHTMLText(child, state, styles, remove) {
+		if findHiddenHTMLText(child, state, styles, remove, report) {
 			return true
 		}
 	}
@@ -450,13 +494,21 @@ func decodeInlineCSSEscapes(value string) string {
 	})
 }
 
-func hiddenHTMLElement(node *html.Node, state htmlTextState, styles *inlineStyles) htmlTextState {
+func hiddenHTMLElement(node *html.Node, state htmlTextState, styles *inlineStyles) (htmlTextState, bool) {
+	unchecked := false
 	for _, attr := range node.Attr {
-		state.hidden = state.hidden || attr.Key == "hidden" || attr.Key == "style" && len(attr.Val) > maxInlineStyleBytes
+		if attr.Key == "style" && len(attr.Val) > maxInlineStyleBytes {
+			unchecked = true
+			state.hidden = true
+		}
+		state.hidden = state.hidden || attr.Key == "hidden"
 	}
 	var clipped, zeroHeight, positioned, offscreen, image bool
 	style := inlineHTMLStyle(node, styles)
-	state.hidden = state.hidden || styles.exhausted
+	if styles.exhausted {
+		unchecked = true
+		state.hidden = true
+	}
 	for property, value := range style {
 		switch property {
 		case "color":
@@ -516,7 +568,7 @@ func hiddenHTMLElement(node *html.Node, state htmlTextState, styles *inlineStyle
 		state.background = ""
 	}
 	state.hidden = state.hidden || clipped && zeroHeight || positioned && offscreen
-	return state
+	return state, unchecked
 }
 
 func inlineCSSLength(value string) (float64, string, bool) {

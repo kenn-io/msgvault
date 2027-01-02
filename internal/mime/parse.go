@@ -67,6 +67,7 @@ type Message struct {
 	IsReadReceipt         bool
 	References            []string
 	BodyText              string
+	BodyTextFromHTML      bool // BodyText was derived from BodyHTML because no text/plain body was present
 	BodyHTML              string
 	TextParts             []Attachment // text that isn't a named file, in the order it was written
 	CalendarParts         []CalendarPart
@@ -147,6 +148,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 
 	if msg.BodyText == "" && msg.BodyHTML != "" {
 		msg.BodyText = HTMLBodyText(msg.BodyHTML)
+		msg.BodyTextFromHTML = true
 	}
 
 	// Parse date
