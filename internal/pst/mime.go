@@ -97,11 +97,20 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 				disposition = "inline"
 			}
 			ah.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": fname}))
-			ah.Set("Content-Transfer-Encoding", "base64")
-			pw, _ := mw.CreatePart(ah)
-			enc := base64.NewEncoder(base64.StdEncoding, pw)
-			_, _ = enc.Write(att.Content)
-			_ = enc.Close()
+			mediaType, _, _ := mime.ParseMediaType(att.MIMEType)
+			if strings.EqualFold(mediaType, "message/rfc822") &&
+				!bytes.Contains(att.Content, []byte(mw.Boundary())) &&
+				bytes.IndexByte(att.Content, 0) < 0 {
+				ah.Set("Content-Transfer-Encoding", "8bit")
+				pw, _ := mw.CreatePart(ah)
+				_, _ = pw.Write(att.Content)
+			} else {
+				ah.Set("Content-Transfer-Encoding", "base64")
+				pw, _ := mw.CreatePart(ah)
+				enc := base64.NewEncoder(base64.StdEncoding, pw)
+				_, _ = enc.Write(att.Content)
+				_ = enc.Close()
+			}
 		}
 		_ = mw.Close()
 

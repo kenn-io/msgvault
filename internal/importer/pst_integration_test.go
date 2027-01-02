@@ -2514,3 +2514,20 @@ func TestImportPst_FailedExistenceCheckKeepsThreads(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_message_id IN ('pst-e892af7026d8-2097188', 'pst-e892af7026d8-2097252', 'pst-e892af7026d8-2097284')`).Scan(&conversations))
 	require.Equal(1, conversations)
 }
+
+func TestImportPst_32BitANSI(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := openIntegrationStore(t)
+
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "32-bit.pst"), PstImportOptions{
+		Identifier: "ansi@example.com",
+		NoResume:   true,
+	})
+	require.NoError(err)
+	assert.False(summary.HardErrors)
+	assert.Zero(summary.Errors)
+	assert.Empty(summary.NotImported, "32-bit ANSI subfolders must not be reported as unreadable")
+	assert.Equal(1, summary.FoldersImported, "Calendar folder with 1 appointment must be visited")
+	assert.Zero(summary.MessagesAdded, "Calendar appointment in 32-bit.pst is skipped as non-email")
+}

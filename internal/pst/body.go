@@ -20,11 +20,36 @@ import (
 )
 
 // MAPI property IDs read directly from PropertyContext because go-pst's
-// generated properties.Message drops PtypBinary properties and omits code pages.
+// generated properties structs drop PtypBinary and PtypString8 (ANSI PST)
+// properties and omit code pages.
 const (
-	propIDHTML             uint16 = 0x1013 // PidTagHtml
-	propIDInternetCodepage uint16 = 0x3FDE // PidTagInternetCodepage
-	propIDMessageCodepage  uint16 = 0x3FFD // PidTagMessageCodepage
+	propIDMessageClass            uint16 = 0x001A // PidTagMessageClass
+	propIDSubject                 uint16 = 0x0037 // PidTagSubject
+	propIDTransportMessageHeaders uint16 = 0x007D // PidTagTransportMessageHeaders
+	propIDSenderName              uint16 = 0x0C1A // PidTagSenderName
+	propIDSenderAddressType       uint16 = 0x0C1E // PidTagSenderAddressType
+	propIDSenderEmailAddress      uint16 = 0x0C1F // PidTagSenderEmailAddress
+	propIDDisplayBcc              uint16 = 0x0E02 // PidTagDisplayBcc
+	propIDDisplayCc               uint16 = 0x0E03 // PidTagDisplayCc
+	propIDDisplayTo               uint16 = 0x0E04 // PidTagDisplayTo
+	propIDNormalizedSubject       uint16 = 0x0E1D // PidTagNormalizedSubject
+	propIDBody                    uint16 = 0x1000 // PidTagBody
+	propIDHTML                    uint16 = 0x1013 // PidTagHtml
+	propIDInternetMessageID       uint16 = 0x1035 // PidTagInternetMessageId
+	propIDInternetReferences      uint16 = 0x1039 // PidTagInternetReferences
+	propIDInReplyToID             uint16 = 0x1042 // PidTagInReplyToId
+	propIDDisplayName             uint16 = 0x3001 // PidTagDisplayName
+	propIDAttachDataObject        uint16 = 0x3701 // PidTagAttachDataBinary / PidTagAttachDataObject
+	propIDAttachFilename          uint16 = 0x3704 // PidTagAttachFilename
+	propIDAttachMethod            uint16 = 0x3705 // PidTagAttachMethod
+	propIDAttachLongFilename      uint16 = 0x3707 // PidTagAttachLongFilename
+	propIDAttachPathname          uint16 = 0x3708 // PidTagAttachPathname
+	propIDAttachLongPathname      uint16 = 0x370D // PidTagAttachLongPathname
+	propIDAttachMimeTag           uint16 = 0x370E // PidTagAttachMimeTag
+	propIDAttachContentID         uint16 = 0x3712 // PidTagAttachContentId
+	propIDSmtpAddress             uint16 = 0x39FE // PidTagSmtpAddress
+	propIDInternetCodepage        uint16 = 0x3FDE // PidTagInternetCodepage
+	propIDMessageCodepage         uint16 = 0x3FFD // PidTagMessageCodepage
 )
 
 // ErrBodyTooLarge reports a message body property that exceeds the size limit.
@@ -50,7 +75,7 @@ func readHTMLBody(msg *pstlib.Message, hydrated string, maxBytes int64) (string,
 		return "", fmt.Errorf("read html body property: %w", err)
 	}
 	switch reader.Property.Type {
-	case pstlib.PropertyTypeBinary:
+	case pstlib.PropertyTypeBinary, pstlib.PropertyTypeString8:
 	case pstlib.PropertyTypeString:
 		return "", nil
 	default:
@@ -82,11 +107,11 @@ func htmlCodepage(msg *pstlib.Message, data []byte) int32 {
 
 func readPropertyBytes(reader pstlib.PropertyReader, maxBytes int64) ([]byte, error) {
 	if reader.HeapOnNodeReader == nil {
-		return nil, errors.New("html body missing heap-on-node reader")
+		return nil, errors.New("property missing heap-on-node reader")
 	}
 	size := reader.Size()
 	if size < 0 {
-		return nil, fmt.Errorf("html body has negative size %d", size)
+		return nil, fmt.Errorf("property has negative size %d", size)
 	}
 	if size == 0 {
 		return nil, nil
@@ -96,13 +121,23 @@ func readPropertyBytes(reader pstlib.PropertyReader, maxBytes int64) ([]byte, er
 	}
 	data := make([]byte, size)
 	if _, err := reader.ReadAt(data, 0); err != nil {
-		return nil, fmt.Errorf("read html body: %w", err)
+		return nil, fmt.Errorf("read property bytes: %w", err)
 	}
 	return data, nil
 }
 
 func readCodepage(msg *pstlib.Message, propID uint16) int32 {
-	r, err := msg.PropertyContext.GetPropertyReader(propID, msg.LocalDescriptors)
+	if msg == nil || msg.PropertyContext == nil {
+		return 0
+	}
+	return readCodepageFromPC(msg.PropertyContext, msg.LocalDescriptors, propID)
+}
+
+func readCodepageFromPC(pc *pstlib.PropertyContext, locals []pstlib.LocalDescriptor, propID uint16) int32 {
+	if pc == nil {
+		return 0
+	}
+	r, err := pc.GetPropertyReader(propID, locals)
 	if err != nil {
 		return 0
 	}
@@ -111,6 +146,98 @@ func readCodepage(msg *pstlib.Message, propID uint16) int32 {
 		return 0
 	}
 	return cp
+}
+
+func messageCodepage(msg *pstlib.Message) int32 {
+	if msg == nil || msg.PropertyContext == nil {
+		return 0
+	}
+	return codepageFromPC(msg.PropertyContext, msg.LocalDescriptors)
+}
+
+func codepageFromPC(pc *pstlib.PropertyContext, locals []pstlib.LocalDescriptor) int32 {
+	if cp := readCodepageFromPC(pc, locals, propIDMessageCodepage); cp != 0 {
+		return cp
+	}
+	return readCodepageFromPC(pc, locals, propIDInternetCodepage)
+}
+
+func decodeString8(data []byte, codepage int32) string {
+	data = bytes.TrimRight(data, "\x00")
+	if len(data) == 0 {
+		return ""
+	}
+	if codepage == 65001 && utf8.Valid(data) {
+		return string(data)
+	}
+	if enc := codepageEncodings[codepage]; enc != nil {
+		if decoded, err := enc.NewDecoder().Bytes(data); err == nil {
+			return strings.TrimRight(string(decoded), "\x00")
+		}
+	}
+	return textutil.EnsureUTF8(string(data))
+}
+
+func readPropertyString(reader pstlib.PropertyReader, codepage int32) (string, error) {
+	switch reader.Property.Type {
+	case pstlib.PropertyTypeString:
+		s, err := reader.GetString()
+		if err != nil {
+			return "", fmt.Errorf("read unicode property 0x%x: %w", reader.Property.ID, err)
+		}
+		return strings.TrimRight(s, "\x00"), nil
+	case pstlib.PropertyTypeString8:
+		data, err := readPropertyBytes(reader, 0)
+		if err != nil {
+			return "", err
+		}
+		return decodeString8(data, codepage), nil
+	default:
+		return "", pstlib.ErrPropertyTypeMismatch
+	}
+}
+
+func readContextString(pc *pstlib.PropertyContext, locals []pstlib.LocalDescriptor, propID uint16, codepage int32) string {
+	if pc == nil {
+		return ""
+	}
+	reader, err := pc.GetPropertyReader(propID, locals)
+	if err != nil {
+		return ""
+	}
+	s, err := readPropertyString(reader, codepage)
+	if err != nil {
+		return ""
+	}
+	return s
+}
+
+func readBodyText(msg *pstlib.Message, hydrated string, codepage int32, maxBytes int64) (string, error) {
+	if hydrated != "" {
+		return hydrated, nil
+	}
+	if msg.PropertyContext == nil {
+		return "", nil
+	}
+	reader, err := msg.PropertyContext.GetPropertyReader(propIDBody, msg.LocalDescriptors)
+	if eris.Is(err, pstlib.ErrPropertyNotFound) || eris.Is(err, pstlib.ErrPropertyNoData) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read text body property: %w", err)
+	}
+	switch reader.Property.Type {
+	case pstlib.PropertyTypeString8:
+		data, err := readPropertyBytes(reader, maxBytes)
+		if err != nil || len(data) == 0 {
+			return "", err
+		}
+		return decodeString8(data, codepage), nil
+	case pstlib.PropertyTypeString:
+		return "", nil
+	default:
+		return "", nil
+	}
 }
 
 // decodeHTMLBody converts raw PidTagHtml bytes to UTF-8 using BOM detection,

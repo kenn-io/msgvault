@@ -95,7 +95,7 @@ func TestReadPropertyBytes_ErrorsAndBounds(t *testing.T) {
 		msg := &pstlib.Message{
 			Identifier:      7,
 			Properties:      &properties.Message{},
-			PropertyContext: &pstlib.PropertyContext{Properties: []pstlib.Property{{ID: propIDHTML, Type: pstlib.PropertyTypeString8, Data: []byte("<p>hi</p>")}}},
+			PropertyContext: &pstlib.PropertyContext{Properties: []pstlib.Property{{ID: propIDHTML, Type: pstlib.PropertyTypeInteger32, Data: []byte{1, 0, 0, 0}}}},
 		}
 		entry, err := ExtractMessage(msg, "Inbox", 0)
 		require.Error(t, err)
