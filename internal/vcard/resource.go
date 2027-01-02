@@ -435,11 +435,23 @@ func validatePropertyEncoding(property Property, version Version) error {
 
 func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	sourceVersion := e.RenderMetadata.StoredVersion
+	type keptGeneratedName struct {
+		index    int
+		property Property
+	}
+	var generatedNames []keptGeneratedName
 	properties := make([]Property, 0, len(e.PropertyTree)+2)
 	for _, occurrence := range e.PropertyTree {
 		// Without PHONETIC, which vCard 3.0 lacks, a pronunciation would read
 		// as the name.
-		if occurrence.GeneratedFullName || occurrence.GeneratedName || version == Version30 && isPronunciation(occurrence.Property) {
+		if occurrence.GeneratedFullName || version == Version30 && isPronunciation(occurrence.Property) {
+			continue
+		}
+		if occurrence.GeneratedName {
+			generatedNames = append(generatedNames, keptGeneratedName{
+				index:    len(properties),
+				property: occurrence.Property,
+			})
 			continue
 		}
 		property := cloneProperty(occurrence.Property)
@@ -460,13 +472,37 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	if err != nil {
 		return Card{}, err
 	}
-	if version == Version30 && !slices.ContainsFunc(properties, isStructuredName) {
-		// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
-		name, err := NewProperty("", "N", givenNameOnly(fullName))
-		if err != nil {
-			return Card{}, err
+	effectiveFN := firstFullName(properties)
+	if !slices.ContainsFunc(properties, isStructuredName) {
+		kept := false
+		if effectiveFN != "" {
+			for _, candidate := range generatedNames {
+				if version == Version40 && sourceVersion != Version40 && candidate.property.RawValue == givenNameOnly(fullName) {
+					continue
+				}
+				if !StructuredNameMatchesFullName(sourceVersion, candidate.property, effectiveFN) {
+					continue
+				}
+				property, omit, err := normalizePropertyForVersion(cloneProperty(candidate.property), sourceVersion, version)
+				if err != nil {
+					return Card{}, err
+				}
+				if !omit {
+					pos := min(candidate.index, len(properties))
+					properties = slices.Insert(properties, pos, property)
+					kept = true
+					break
+				}
+			}
 		}
-		properties = append(properties, name)
+		if !kept && version == Version30 {
+			// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
+			name, err := NewProperty("", "N", givenNameOnly(fullName))
+			if err != nil {
+				return Card{}, err
+			}
+			properties = append(properties, name)
+		}
 	}
 	properties, err = placeVersionProperty(properties, version)
 	if err != nil {
@@ -491,6 +527,16 @@ func ownFullName(tree []PropertyOccurrence) string {
 		if !occurrence.GeneratedFullName {
 			properties = append(properties, occurrence.Property)
 		}
+	}
+	return firstFullName(properties)
+}
+
+// cardFullName returns the first non-empty FN on the card, including a
+// renderer-derived fallback FN for unnamed contacts.
+func cardFullName(tree []PropertyOccurrence) string {
+	properties := make([]Property, 0, len(tree))
+	for _, occurrence := range tree {
+		properties = append(properties, occurrence.Property)
 	}
 	return firstFullName(properties)
 }

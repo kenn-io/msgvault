@@ -38,6 +38,10 @@ func semanticKeys(envelope ResourceEnvelope) ([]string, error) {
 // used for confirmation of an outgoing artifact; an inbound refresh may drop
 // ownership whose original value is no longer present or distinguishable.
 func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bool) (ResourceEnvelope, error) {
+	return RebindResourceOwnershipWithOptions(prepared, canonical, requireAll, requireAll)
+}
+
+func RebindResourceOwnershipWithOptions(prepared, canonical ResourceEnvelope, requireAll, matchCanonicalContacts bool) (ResourceEnvelope, error) {
 	preparedKeys, err := semanticKeys(prepared)
 	if err != nil {
 		return ResourceEnvelope{}, err
@@ -79,11 +83,36 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 	}
 	// A derived N stays ours only while the card still has it next to the FN it
 	// came from. After any other edit to the name it belongs to the provider.
+	ownFN := ownFullName(canonical.PropertyTree)
+	preparedOwnFN := ownFullName(prepared.PropertyTree)
+	fn := cardFullName(canonical.PropertyTree)
+	preparedFN := cardFullName(prepared.PropertyTree)
 	if derived := slices.IndexFunc(prepared.PropertyTree, func(occurrence PropertyOccurrence) bool { return occurrence.GeneratedName }); derived >= 0 {
 		name := prepared.PropertyTree[derived]
-		current := name.Property.RawValue == givenNameOnly(ownFullName(canonical.PropertyTree))
+		current := (strings.EqualFold(preparedOwnFN, ownFN) && name.Property.RawValue == givenNameOnly(ownFN)) ||
+			(fn != "" && strings.EqualFold(preparedFN, fn) &&
+				(name.Property.RawValue == givenNameOnly(fn) ||
+					StructuredNameMatchesFullName(canonical.RenderMetadata.StoredVersion, name.Property, fn)))
+		matched := false
 		for index, k := range canonicalKeys {
-			canonical.PropertyTree[index].GeneratedName = current && k == preparedKeys[derived]
+			if current && k == preparedKeys[derived] {
+				canonical.PropertyTree[index].GeneratedName = true
+				matched = true
+			} else {
+				canonical.PropertyTree[index].GeneratedName = false
+			}
+		}
+		if !matched && matchCanonicalContacts && fn != "" {
+			if matchIdx := uniqueSynthesizedStructuredName(canonical, fn); matchIdx >= 0 {
+				canonical.PropertyTree[matchIdx].GeneratedName = true
+			}
+		}
+	} else if matchCanonicalContacts && !envelopeHasStructuredName(prepared) && fn != "" {
+		// On write confirmation (for example vCard 4.0 where no N was sent),
+		// claim a unique server-synthesized N matching FN so later local
+		// renames replace or remove it instead of leaving stale components.
+		if matchIdx := uniqueSynthesizedStructuredName(canonical, fn); matchIdx >= 0 {
+			canonical.PropertyTree[matchIdx].GeneratedName = true
 		}
 	}
 	canonical.NativeMappings = nil
@@ -98,6 +127,16 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 			// Providers can add a group or spell out a default URI type. Only
 			// rebind a unique generated profile, never a lookalike in residue.
 			if index := uniqueChatProfile(canonical, occurrence.Property); index >= 0 && uniqueChatProfile(prepared, occurrence.Property) >= 0 {
+				matches = []int{index}
+			}
+		}
+		if matchCanonicalContacts && len(matches) == 0 && (strings.EqualFold(occurrence.Property.Name, "EMAIL") || strings.EqualFold(occurrence.Property.Name, propTEL)) {
+			// On write confirmation and collision fencing, servers may lowercase
+			// EMAIL or cosmetically reformat TEL without losing pauses, digits,
+			// or URI parameters. Rebind only when unambiguous; inbound pulls keep
+			// exact matching so remote edits import.
+			if index := uniqueCanonicalContact(canonical, prepared.RenderMetadata.StoredVersion, occurrence.Property); index >= 0 &&
+				uniqueCanonicalContact(prepared, prepared.RenderMetadata.StoredVersion, occurrence.Property) >= 0 {
 				matches = []int{index}
 			}
 		}

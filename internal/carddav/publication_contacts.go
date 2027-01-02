@@ -2,6 +2,7 @@ package carddav
 
 import (
 	"fmt"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcard"
@@ -64,14 +65,34 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 	if len(observed) == 0 {
 		return nil
 	}
-	type address struct {
-		kind  store.ContactAddressKind
-		value string
-	}
-	saved := make(map[address]bool)
+	savedEmails := make(map[string]bool)
+	savedPhoneSequences := make(map[string]bool)
+	savedPlainPhones := make(map[string]bool)
 	for _, point := range points {
-		if normalized, ok := point.NormalizedVCardAddress(); ok {
-			saved[address{point.AddressKind, normalized}] = true
+		switch point.AddressKind {
+		case store.ContactAddressEmail:
+			if normalized, ok := point.NormalizedVCardAddress(); ok {
+				savedEmails[normalized] = true
+			}
+		case store.ContactAddressPhone:
+			projection, ok := point.VCardProjection()
+			if !ok {
+				continue
+			}
+			prop := vcard.Property{Name: projection.Property, RawValue: projection.Value}
+			if projection.ValueType != nil && *projection.ValueType != "" {
+				if param, err := vcard.NewParameter("VALUE", *projection.ValueType); err == nil {
+					prop.Parameters = []vcard.Parameter{param}
+				}
+			}
+			if seq, plainE164, ok := phoneDialingKeys(vcard.Version40, prop); ok {
+				savedPhoneSequences[seq] = true
+				if plainE164 != "" {
+					savedPlainPhones[plainE164] = true
+				}
+			}
+		default:
+			continue
 		}
 	}
 	var edits []vcard.PropertyEdit
@@ -80,10 +101,82 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 		if !ok {
 			continue
 		}
-		value, _, err := vcard.ContactPointValue(vcard.Version40, occurrence.Property)
-		if err == nil && saved[address{kind, value}] {
+		var matched bool
+		switch kind {
+		case store.ContactAddressEmail:
+			value, _, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			if err != nil {
+				continue
+			}
+			matched = savedEmails[value]
+			if !matched {
+				if normalized, normErr := store.NormalizeServiceValue(nil, kind, value); normErr == nil {
+					matched = savedEmails[normalized]
+				}
+			}
+		case store.ContactAddressPhone:
+			seq, plainE164, ok := phoneDialingKeys(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			if !ok {
+				continue
+			}
+			matched = savedPhoneSequences[seq]
+			if !matched && plainE164 != "" {
+				matched = savedPlainPhones[plainE164]
+			}
+		default:
+			continue
+		}
+		if matched {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}
 	return edits
+}
+
+// phoneDialingKeys extracts the full cosmetic-normalized dialing sequence
+// (preserving pauses, waits, DTMF symbols, and ordered tel: URI parameters)
+// and, only when no dialing waits/parameters/non-digit symbols are present,
+// its normalized E.164 key.
+func phoneDialingKeys(version vcard.Version, prop vcard.Property) (dialingSeq, plainE164 string, ok bool) {
+	value, uri, err := vcard.ContactPointValue(version, prop)
+	if err != nil {
+		return "", "", false
+	}
+	if vcard.IsURIValue(value) {
+		return "uri:" + value + "\x00" + uri, "", true
+	}
+	base := vcard.CanonicalCosmeticPhone(value)
+	if base == "" {
+		return "", "", false
+	}
+	params := vcard.OrderedTelephoneParameters(uri)
+	dialingSeq = base
+	if len(params) > 0 {
+		dialingSeq += ";" + strings.Join(params, ";")
+	}
+	if len(params) == 0 && isPlainPhoneDigits(base) {
+		if normalized, normErr := store.NormalizeServiceValue(nil, store.ContactAddressPhone, value); normErr == nil {
+			plainE164 = normalized
+		}
+	}
+	return dialingSeq, plainE164, true
+}
+
+func isPlainPhoneDigits(normalized string) bool {
+	if normalized == "" {
+		return false
+	}
+	start := 0
+	if normalized[0] == '+' {
+		start = 1
+	}
+	if start >= len(normalized) {
+		return false
+	}
+	for i := start; i < len(normalized); i++ {
+		if normalized[i] < '0' || normalized[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
