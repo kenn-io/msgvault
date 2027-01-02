@@ -3,6 +3,8 @@ package importer
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -161,10 +163,18 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 	}
 
 	var rawIDs map[int64]rawPresenceIDs
+	var rawHashes map[int64]string
 	if len(pendingRawIDs) > 0 {
 		rawIDs = make(map[int64]rawPresenceIDs, len(pendingRawIDs))
+		if src.SourceType == "maildir" {
+			rawHashes = make(map[int64]string, len(pendingRawIDs))
+		}
 		err := st.StreamDecodedMessageRawContext(ctx, pendingRawIDs, func(msgID int64, raw []byte) {
 			rawIDs[msgID] = deriveNotmuchIDs(raw)
+			if rawHashes != nil {
+				sum := sha256.Sum256(raw)
+				rawHashes[msgID] = "maildir-" + hex.EncodeToString(sum[:])
+			}
 		})
 		if err != nil {
 			return plan, err
@@ -191,9 +201,9 @@ func PlanMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 				// A plain Message-ID listing cannot name messages without a
 				// usable Message-ID header.
 				unverifiable = true
-			case !r.hasHeader && src.SourceType != "maildir":
-				// notmuch hashes the file, which only a Maildir import stores
-				// unchanged.
+			case !r.hasHeader && (src.SourceType != "maildir" || m.SourceMessageID != rawHashes[m.ID]):
+				// notmuch hashes the on-disk file, which matches raw only for
+				// uncompressed Maildir files stored unchanged.
 				unverifiable = true
 			}
 		}

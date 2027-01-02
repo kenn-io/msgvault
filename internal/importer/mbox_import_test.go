@@ -1830,3 +1830,40 @@ func TestImportMbox_FailedLookupDoesNotSkipDeletedMail(t *testing.T) {
 	assert.Zero(t, summary.MessagesDeleted)
 	assert.Equal(t, 1, ingested)
 }
+
+func TestImportMbox_LeadingUTF8BOMPreservesFirstMessage(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "bom.mbox")
+	data := "\xef\xbb\xbfFrom alice@example.com Mon Jan 1 12:00:00 2024\n" +
+		"From: Alice <alice@example.com>\n" +
+		"To: Bob <bob@example.com>\n" +
+		"Subject: First With BOM\n" +
+		"Message-ID: <bom-first@example.com>\n\n" +
+		"First body.\n\n" +
+		"From bob@example.com Mon Jan 1 13:00:00 2024\n" +
+		"From: Bob <bob@example.com>\n" +
+		"To: Alice <alice@example.com>\n" +
+		"Subject: Second\n" +
+		"Message-ID: <bom-second@example.com>\n\n" +
+		"Second body.\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{
+		Identifier: "bob@example.com",
+		NoResume:   true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT subject FROM messages ORDER BY subject`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var subjects []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		subjects = append(subjects, s)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"First With BOM", "Second"}, subjects)
+}

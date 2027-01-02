@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html"
+	"io"
 	stdmime "mime"
 	"net/mail"
 	"regexp"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 	"go.kenn.io/kit/htmltext"
+	"go.kenn.io/msgvault/internal/textutil"
 	xhtml "golang.org/x/net/html"
+	"golang.org/x/text/encoding/charmap"
 )
 
 const (
@@ -29,7 +32,9 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 6
+const DecoderVersion = 7
+
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
 var envelopeParser = enmime.NewParser(
 	enmime.DisableTextConversion(true),
@@ -112,11 +117,13 @@ func Parse(raw []byte) (*Message, error) {
 }
 
 func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	root, err := envelopeParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: Failed to ReadParts: %w", err)
 	}
 	calendars := restoreDeclaredCharset(raw, root)
+	normalizeISO88591Headers(root)
 	normalizeMalformedContentTypes(root)
 	restoreBase64Footers(raw, root)
 
@@ -260,6 +267,7 @@ func salvageHeaders(raw []byte) *Message {
 }
 
 func tokenizeHeaders(raw []byte) map[string][]string {
+	raw = bytes.TrimPrefix(raw, utf8BOM)
 	truncated := len(raw) > maxRecoveryHeaderBytes
 	if truncated {
 		raw = raw[:maxRecoveryHeaderBytes]
@@ -336,19 +344,33 @@ func joinHeaders(headers map[string][]string, name string) string {
 	return strings.Join(headers[name], ", ")
 }
 
+var salvageWordDecoder = stdmime.WordDecoder{
+	CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+		if isISO88591Charset(charset) || strings.EqualFold(charset, "us-ascii") || strings.EqualFold(charset, "ascii") {
+			return charmap.Windows1252.NewDecoder().Reader(input), nil
+		}
+		if enc := textutil.GetEncodingByName(charset); enc != nil {
+			return enc.NewDecoder().Reader(input), nil
+		}
+		return nil, fmt.Errorf("unsupported charset %q", charset)
+	},
+}
+
 func decodeHeader(value string) string {
-	decoded, err := new(stdmime.WordDecoder).DecodeHeader(value)
+	decoded, err := salvageWordDecoder.DecodeHeader(normalizeISO88591EncodedWords(value))
 	if err != nil {
 		return value
 	}
 	return decoded
 }
 
+var salvageAddressParser = mail.AddressParser{WordDecoder: &salvageWordDecoder}
+
 func parseSalvagedAddressList(value string) []Address {
 	if value == "" {
 		return nil
 	}
-	list, err := mail.ParseAddressList(value)
+	list, err := salvageAddressParser.ParseList(normalizeISO88591EncodedWords(value))
 	if err != nil {
 		return fallbackAddressList(value)
 	}

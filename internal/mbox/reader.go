@@ -19,6 +19,8 @@ import (
 
 const maxLineBytes = 32 << 20 // 32 MiB
 
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
+
 var ErrMessageTooLarge = errors.New("mbox message exceeds max size")
 
 // Message is a single message from an MBOX file.
@@ -120,6 +122,11 @@ func (r *Reader) Next() (*Message, error) {
 
 	// Find the separator line for the next message, if we don't already have it.
 	if !r.hasNextFrom {
+		if r.Offset() == 0 {
+			if prefix, err := r.br.Peek(len(utf8BOM)); err == nil && bytes.Equal(prefix, utf8BOM) {
+				_, _ = r.br.Discard(len(utf8BOM))
+			}
+		}
 		for {
 			lineStart := r.Offset()
 			line, err := r.readLineBytes()
@@ -276,6 +283,9 @@ func Validate(r io.Reader, maxBytes int64) error {
 		return errors.New("maxBytes must be > 0")
 	}
 	br := bufio.NewReader(io.LimitReader(r, maxBytes))
+	if prefix, err := br.Peek(len(utf8BOM)); err == nil && bytes.Equal(prefix, utf8BOM) {
+		_, _ = br.Discard(len(utf8BOM))
+	}
 	for {
 		line, err := br.ReadString('\n')
 		if isFromSeparatorLine([]byte(line)) {
