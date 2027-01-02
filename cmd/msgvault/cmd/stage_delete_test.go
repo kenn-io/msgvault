@@ -3,18 +3,28 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -212,7 +222,7 @@ func TestStageDeleteCommand(t *testing.T) {
 	t.Run("cache_unavailable_reports_recovery", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/api/v1/health":
+			case "/health", "/api/v1/health":
 				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"status": "ok", "api_schema_version": "2.18.0"})
 			case "/api/v1/cli/search":
 				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"results": []any{}})
@@ -716,4 +726,328 @@ func TestStageDeleteCommandByIDs(t *testing.T) {
 			assert.Zero(requests, "invalid input must not make an HTTP request")
 		})
 	}
+}
+
+func TestStageDeleteLiveSearchFallbackPolicy(t *testing.T) {
+	t.Run("sql_fallback_mode_still_reports_cache_recovery", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health", "/api/v1/health":
+				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+					"status":             "ok",
+					"api_schema_version": api.APISchemaVersion,
+					"analytics_engine":   api.AnalyticsModeSQLFallback,
+				})
+			case "/api/v1/explore":
+				writeStageDeleteJSON(t, w, http.StatusServiceUnavailable, map[string]any{
+					"error":     "analytical_cache_unavailable",
+					"message":   "The committed analytical cache is unavailable",
+					"readiness": "absent",
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		testCtx := withStoreResolverConfig(t, &config.Config{
+			Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+		})
+
+		root := newRegisteredStageDeleteTestRoot(t, testCtx)
+		root.SetArgs([]string{"stage-delete", "from:news@shop.example.com", "--dry-run"})
+		err := root.Execute()
+
+		require.ErrorContains(t, err, "The committed analytical cache is unavailable")
+		require.ErrorContains(t, err, "msgvault build-cache")
+	})
+
+	t.Run("postgres_and_sql_engine_modes_fall_back_to_live_search", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			exploreCode     string
+			analyticsEngine string
+		}{
+			{
+				name:            "postgres_analytical_cache_unsupported",
+				exploreCode:     "analytical_cache_unsupported",
+				analyticsEngine: api.AnalyticsModePostgres,
+			},
+			{
+				name:            "sqlite_engine_sql_analytical_cache_unavailable",
+				exploreCode:     "analytical_cache_unavailable",
+				analyticsEngine: api.AnalyticsModeSQL,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var routes []string
+				var gotGmailSourceID string
+				var gotDeepSourceID string
+				var gotStageReq generated.StageDeletionRequest
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/health" && r.URL.Path != "/api/v1/health" {
+						routes = append(routes, r.URL.Path)
+					}
+					switch r.URL.Path {
+					case "/health", "/api/v1/health":
+						writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+							"status":             "ok",
+							"api_schema_version": api.APISchemaVersion,
+							"analytics_engine":   tc.analyticsEngine,
+						})
+					case "/api/v1/explore":
+						writeStageDeleteJSON(t, w, http.StatusServiceUnavailable, map[string]any{
+							"error":   tc.exploreCode,
+							"message": "analytical cache not used",
+						})
+					case "/api/v1/messages/gmail-ids":
+						assert.Equal(t, "from:news@shop.example.com", r.URL.Query().Get("q"))
+						assert.Equal(t, "deep", r.URL.Query().Get("search_mode"))
+						gotGmailSourceID = r.URL.Query().Get("source_id")
+						writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+							"gmail_ids": []string{"gm-1", "gm-2"},
+							"targets": []map[string]any{
+								{
+									"message_id":        101,
+									"source_id":         7,
+									"source_type":       "gmail",
+									"source_identifier": "alice@example.com",
+									"source_message_id": "gm-1",
+								},
+								{
+									"message_id":        102,
+									"source_id":         7,
+									"source_type":       "gmail",
+									"source_identifier": "alice@example.com",
+									"source_message_id": "gm-2",
+								},
+							},
+						})
+					case "/api/v1/search/deep":
+						assert.Equal(t, "from:news@shop.example.com", r.URL.Query().Get("q"))
+						assert.Equal(t, "true", r.URL.Query().Get("hide_deleted"))
+						gotDeepSourceID = r.URL.Query().Get("source_id")
+						writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+							"query":       "from:news@shop.example.com",
+							"messages":    []any{},
+							"count":       0,
+							"total_count": 3,
+							"limit":       1,
+							"offset":      0,
+							"has_more":    true,
+						})
+					case "/api/v1/deletions":
+						require.NoError(t, json.NewDecoder(r.Body).Decode(&gotStageReq))
+						writeStageDeleteJSON(t, w, http.StatusCreated, map[string]any{
+							"id":            "batch-live-1",
+							"status":        "pending",
+							"dry_run":       false,
+							"message_count": 2,
+							"matched_count": 2,
+							"account":       "alice@example.com",
+						})
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				testCtx := withStoreResolverConfig(t, &config.Config{
+					Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+				})
+
+				var stdout bytes.Buffer
+				root := newRegisteredStageDeleteTestRoot(t, testCtx)
+				root.SetOut(&stdout)
+				root.SetArgs([]string{"stage-delete", "from:news@shop.example.com", "--source-id", "7"})
+
+				require.NoError(t, root.Execute())
+				assert.Equal(t, "7", gotGmailSourceID)
+				assert.Equal(t, "7", gotDeepSourceID)
+				assert.Equal(t, []int64{101, 102}, gotStageReq.MessageIds)
+				assert.Equal(t, []string{"/api/v1/explore", "/api/v1/messages/gmail-ids", "/api/v1/search/deep", "/api/v1/deletions"}, routes)
+				assert.Equal(t,
+					"Preflight: 3 matching item(s); 2 message(s) can be staged; 1 item(s) will be skipped.\n"+
+						"Staged 2 message(s) for deletion in batch batch-live-1.\n"+
+						"1 of 3 item(s) were skipped: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources).\n"+
+						"Review with 'msgvault show-deletion batch-live-1', then execute with 'msgvault delete-staged batch-live-1'.\n",
+					stdout.String(),
+				)
+			})
+		}
+	})
+}
+
+// TestStageDeleteQueryWithoutAnalyticalCacheEndToEnd exercises stage-delete
+// with a search query against a real API server backed by either SQLite
+// ([analytics].engine = "sql") or PostgreSQL (when MSGVAULT_TEST_DB is set).
+func TestStageDeleteQueryWithoutAnalyticalCacheEndToEnd(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+
+	home := t.TempDir()
+	serverCfg := &config.Config{
+		HomeDir: home,
+		Data:    config.DataConfig{DataDir: home},
+		Server:  config.ServerConfig{APIKey: "test-stage-delete-key"},
+	}
+
+	aliceSrc, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(t, err)
+	bobSrc, err := st.GetOrCreateSource("gmail", "bob@example.com")
+	require.NoError(t, err)
+	mboxSrc, err := st.GetOrCreateSource("mbox", "archive@example.com")
+	require.NoError(t, err)
+
+	newsParticipant, err := st.EnsureParticipant("news@shop.example.com", "Shop News", "shop.example.com")
+	require.NoError(t, err)
+	importedOnlyParticipant, err := st.EnsureParticipant("imported-only@shop.example.com", "Imported Sender", "shop.example.com")
+	require.NoError(t, err)
+
+	seedMessage := func(src *store.Source, sourceMsgID, subject, body string, senderID int64, deleted bool) int64 {
+		t.Helper()
+		convID, err := st.EnsureConversation(ctx, src.ID, "conv-"+sourceMsgID, subject)
+		require.NoError(t, err)
+		sentAt := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		msg := &store.Message{
+			ConversationID:  convID,
+			SourceID:        src.ID,
+			SourceMessageID: sourceMsgID,
+			MessageType:     "email",
+			SentAt:          sql.NullTime{Time: sentAt, Valid: true},
+			Subject:         sql.NullString{String: subject, Valid: true},
+			Snippet:         sql.NullString{String: body, Valid: true},
+			SenderID:        sql.NullInt64{Int64: senderID, Valid: true},
+			SizeEstimate:    int64(len(body)),
+		}
+		msgID, err := st.UpsertMessage(msg)
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertMessageBody(msgID, sql.NullString{String: body, Valid: true}, sql.NullString{}))
+		require.NoError(t, st.ReplaceMessageRecipients(msgID, "from", []int64{senderID}, []string{"Shop News"}))
+		if deleted {
+			require.NoError(t, st.MarkMessageDeletedContext(ctx, src.ID, sourceMsgID))
+		}
+		return msgID
+	}
+
+	seedMessage(aliceSrc, "gm-alice-1", "Weekly promo", "specialpromo offer one", newsParticipant, false)
+	seedMessage(aliceSrc, "gm-alice-2", "Weekly update", "regular newsletter two", newsParticipant, false)
+	seedMessage(aliceSrc, "gm-alice-deleted", "Already deleted", "specialpromo old", newsParticipant, true)
+	seedMessage(bobSrc, "gm-bob-1", "Bob newsletter", "bob offer", newsParticipant, false)
+	seedMessage(mboxSrc, "mbox-news-1", "Weekly promo", "imported promo", newsParticipant, false)
+	seedMessage(mboxSrc, "mbox-imp-1", "Imported one", "first imported message", importedOnlyParticipant, false)
+	seedMessage(mboxSrc, "mbox-imp-2", "Imported two", "second imported message", importedOnlyParticipant, false)
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	mode := api.AnalyticsModeSQL
+	if st.IsPostgreSQL() {
+		mode = api.AnalyticsModePostgres
+	}
+	srv := api.NewServerWithOptions(api.ServerOptions{
+		Config:        serverCfg,
+		Store:         &storeAPIAdapter{store: st, config: serverCfg, logger: slog.New(slog.DiscardHandler)},
+		Engine:        engine,
+		AnalyticsMode: mode,
+		Logger:        slog.New(slog.DiscardHandler),
+	})
+	httpServer := httptest.NewServer(srv.Router())
+	t.Cleanup(httpServer.Close)
+
+	// Populate FTS through the server so its completeness flag is marked ready synchronously.
+	rebuildReq, err := http.NewRequestWithContext(ctx, http.MethodPost, httpServer.URL+"/api/v1/cli/rebuild-fts", http.NoBody)
+	require.NoError(t, err)
+	rebuildReq.Header.Set("Authorization", "Bearer test-stage-delete-key")
+	rebuildResp, err := httpServer.Client().Do(rebuildReq)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rebuildResp.StatusCode)
+	_, err = io.Copy(io.Discard, rebuildResp.Body)
+	require.NoError(t, err)
+	require.NoError(t, rebuildResp.Body.Close())
+
+	testCtx := withStoreResolverConfig(t, &config.Config{
+		HomeDir: home,
+		Data:    config.DataConfig{DataDir: home},
+		Remote:  config.RemoteConfig{URL: httpServer.URL, APIKey: "test-stage-delete-key", AllowInsecure: true},
+	})
+
+	runCLI := func(args ...string) (string, error) {
+		var stdout bytes.Buffer
+		root := newRegisteredStageDeleteTestRoot(t, testCtx)
+		root.SilenceUsage = true
+		root.SilenceErrors = true
+		root.SetOut(&stdout)
+		root.SetArgs(append([]string{"stage-delete"}, args...))
+		err := root.Execute()
+		return stdout.String(), err
+	}
+
+	t.Run("non_deletable_only_reports_preflight_and_explains_why", func(t *testing.T) {
+		out, err := runCLI("from:imported-only@shop.example.com", "--dry-run")
+		require.ErrorContains(t, err, "nothing the search matched can be deleted")
+		assert.Equal(t,
+			"Preflight: 2 matching item(s); 0 message(s) can be staged; 2 item(s) will be skipped.\n",
+			out,
+		)
+	})
+
+	t.Run("zero_matches_returns_no_messages_matched", func(t *testing.T) {
+		out, err := runCLI("from:nobody@shop.example.com", "--dry-run")
+		require.ErrorContains(t, err, "No messages matched")
+		assert.Empty(t, out)
+	})
+
+	t.Run("multi_source_selection_guides_source_id", func(t *testing.T) {
+		out, err := runCLI("from:news@shop.example.com", "--dry-run")
+		require.ErrorContains(t, err, "once per source with --source-id")
+		assert.Equal(t,
+			"Preflight: 4 matching item(s); 3 message(s) can be staged; 1 item(s) will be skipped.\n",
+			out,
+		)
+	})
+
+	t.Run("dry_run_scoped_by_source_id_excludes_already_deleted", func(t *testing.T) {
+		out, err := runCLI("from:news@shop.example.com", "--source-id", strconv.FormatInt(aliceSrc.ID, 10), "--dry-run")
+		require.NoError(t, err)
+		assert.Equal(t, "Dry run: 2 message(s) would be staged; no deletion batch was created.\n", out)
+	})
+
+	t.Run("free_text_search_uses_fts_and_stages_dry_run", func(t *testing.T) {
+		out, err := runCLI("specialpromo", "--source-id", strconv.FormatInt(aliceSrc.ID, 10), "--dry-run")
+		require.NoError(t, err)
+		assert.Equal(t, "Dry run: 1 message(s) would be staged; no deletion batch was created.\n", out)
+	})
+
+	t.Run("mixed_deletable_and_imported_stages_deletable_subset_and_reports_skipped", func(t *testing.T) {
+		out, err := runCLI("from:news@shop.example.com subject:promo")
+		require.NoError(t, err)
+		assert.Contains(t, out, "Preflight: 2 matching item(s); 1 message(s) can be staged; 1 item(s) will be skipped.\n")
+		assert.Contains(t, out, "Staged 1 message(s) for deletion in batch ")
+		assert.Contains(t, out, "1 of 2 item(s) were skipped:")
+
+		mgr, err := deletion.NewManager(filepath.Join(serverCfg.Data.DataDir, "deletions"))
+		require.NoError(t, err)
+		manifests, err := mgr.ListPending()
+		require.NoError(t, err)
+		require.Len(t, manifests, 1)
+		assert.Equal(t, []string{"gm-alice-1"}, manifests[0].GmailIDs)
+	})
+
+	t.Run("source_scoped_stage_creates_manifest_with_active_gmail_ids", func(t *testing.T) {
+		out, err := runCLI("from:news@shop.example.com", "--source-id", strconv.FormatInt(aliceSrc.ID, 10))
+		require.NoError(t, err)
+		assert.Contains(t, out, "Staged 2 message(s) for deletion in batch ")
+		assert.NotContains(t, out, "were skipped")
+
+		mgr, err := deletion.NewManager(filepath.Join(serverCfg.Data.DataDir, "deletions"))
+		require.NoError(t, err)
+		manifests, err := mgr.ListPending()
+		require.NoError(t, err)
+		require.Len(t, manifests, 2)
+		var foundTwo bool
+		for _, m := range manifests {
+			if len(m.GmailIDs) == 2 {
+				assert.ElementsMatch(t, []string{"gm-alice-1", "gm-alice-2"}, m.GmailIDs)
+				foundTwo = true
+			}
+		}
+		assert.True(t, foundTwo, "expected staged manifest with both active Gmail IDs")
+	})
 }

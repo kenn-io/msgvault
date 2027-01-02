@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,10 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-const analyticalCacheUnavailableCode = "analytical_cache_unavailable"
+const (
+	analyticalCacheUnavailableCode = "analytical_cache_unavailable"
+	analyticalCacheUnsupportedCode = "analytical_cache_unsupported"
+)
 
 func (r Runtime) Stage() *cobra.Command {
 	var dryRun bool
@@ -92,7 +96,8 @@ func (r Runtime) runStageDeleteFromQuery(cmd *cobra.Command, queryText string, d
 		Dimension: generated.ExploreFilterDimensionDeletion,
 		Values:    []string{"active"},
 	}}
-	if cmd.Flags().Changed("source-id") {
+	sourceIDChanged := cmd.Flags().Changed("source-id")
+	if sourceIDChanged {
 		filters = append(filters, generated.ExploreFilter{
 			Dimension: generated.ExploreFilterDimensionSource,
 			Values:    []string{strconv.FormatInt(sourceID, 10)},
@@ -114,6 +119,9 @@ func (r Runtime) runStageDeleteFromQuery(cmd *cobra.Command, queryText string, d
 		})
 	})
 	if err != nil {
+		if shouldStageDeleteViaLiveSearch(cmd.Context(), store, err) {
+			return r.runStageDeleteFromLiveSearch(cmd, store, queryText, sourceID, sourceIDChanged, dryRun)
+		}
 		return stageDeleteDaemonErr("explore search", err)
 	}
 	if exploreResp == nil || exploreResp.JSON200 == nil {
@@ -133,6 +141,9 @@ func (r Runtime) runStageDeleteFromQuery(cmd *cobra.Command, queryText string, d
 		})
 	})
 	if err != nil {
+		if shouldStageDeleteViaLiveSearch(cmd.Context(), store, err) {
+			return r.runStageDeleteFromLiveSearch(cmd, store, queryText, sourceID, sourceIDChanged, dryRun)
+		}
 		return stageDeleteDaemonErr("preflight search selection", err)
 	}
 	if preflightResp == nil || preflightResp.JSON200 == nil {
@@ -178,6 +189,157 @@ func (r Runtime) runStageDeleteFromQuery(cmd *cobra.Command, queryText string, d
 	}
 	if result == nil {
 		return errors.New("stage deletion returned no response body")
+	}
+
+	return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
+}
+
+// shouldStageDeleteViaLiveSearch reports whether the daemon intentionally runs
+// without an analytical cache (PostgreSQL or [analytics].engine = "sql"), as
+// opposed to a SQLite archive whose cache is still building or needs rebuild.
+func shouldStageDeleteViaLiveSearch(ctx context.Context, store *daemonclient.Client, err error) bool {
+	var apiErr *daemonclient.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.APIErrorCode() {
+	case analyticalCacheUnsupportedCode:
+		return true
+	case analyticalCacheUnavailableCode:
+		health, healthErr := store.GetHealth(ctx)
+		if healthErr != nil || health == nil {
+			return false
+		}
+		return health.AnalyticsEngine == "sql" || health.AnalyticsEngine == "postgres"
+	default:
+		return false
+	}
+}
+
+func (r Runtime) runStageDeleteFromLiveSearch(
+	cmd *cobra.Command,
+	store *daemonclient.Client,
+	queryText string,
+	sourceID int64,
+	sourceIDChanged bool,
+	dryRun bool,
+) error {
+	searchMode := "deep"
+	gmailParams := &generated.GetGmailIDsByFilterQuery{
+		Q:          &queryText,
+		SearchMode: &searchMode,
+	}
+	if sourceIDChanged {
+		gmailParams.SourceID = &sourceID
+	}
+	gmailResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.GetGmailIDsByFilterResp, error) {
+		return client.GetGmailIDsByFilterWithResponse(cmd.Context(), &generated.GetGmailIDsByFilterRequestOptions{
+			Query: gmailParams,
+		})
+	})
+	if err != nil {
+		return stageDeleteDaemonErr("search deletion targets", err)
+	}
+	if gmailResp == nil || gmailResp.JSON200 == nil {
+		return errors.New("search deletion targets returned no response")
+	}
+
+	messageIDs := make([]int64, 0, len(gmailResp.JSON200.Targets))
+	seen := make(map[int64]struct{}, len(gmailResp.JSON200.Targets))
+	for _, target := range gmailResp.JSON200.Targets {
+		if target.MessageID <= 0 || strings.TrimSpace(target.SourceMessageID) == "" {
+			continue
+		}
+		if _, dup := seen[target.MessageID]; dup {
+			continue
+		}
+		seen[target.MessageID] = struct{}{}
+		messageIDs = append(messageIDs, target.MessageID)
+	}
+
+	hideDeleted := true
+	limit := int64(1)
+	deepParams := &generated.DeepSearchQuery{
+		Q:           queryText,
+		HideDeleted: &hideDeleted,
+		Limit:       &limit,
+	}
+	if sourceIDChanged {
+		deepParams.SourceID = &sourceID
+	}
+	deepResp, err := daemonclient.APIResponse(store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
+		return client.DeepSearchWithResponse(cmd.Context(), &generated.DeepSearchRequestOptions{
+			Query: deepParams,
+		})
+	})
+	if err != nil {
+		return stageDeleteDaemonErr("search matching messages", err)
+	}
+	if deepResp == nil || deepResp.JSON200 == nil {
+		return errors.New("search matching messages returned no response")
+	}
+
+	matchedCount := int64(len(messageIDs))
+	if deepResp.JSON200.TotalCount >= 0 {
+		matchedCount = max(deepResp.JSON200.TotalCount, matchedCount)
+	} else {
+		matchedCount = max(deepResp.JSON200.Count, matchedCount)
+	}
+
+	deletableCount := int64(len(messageIDs))
+	if deletableCount < matchedCount {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(),
+			"Preflight: %d matching item(s); %d message(s) can be staged; %d item(s) will be skipped.\n",
+			matchedCount, deletableCount, matchedCount-deletableCount); err != nil {
+			return fmt.Errorf("write preflight summary: %w", err)
+		}
+	}
+
+	if len(messageIDs) == 0 {
+		if matchedCount == 0 {
+			return errors.New("stage deletion: No messages matched the given criteria")
+		}
+		return stageDeleteDaemonErr("stage deletion", &daemonclient.APIError{
+			Status:  http.StatusConflict,
+			Code:    "selection_not_deletable",
+			Message: "No item in the reviewed selection can be deleted from its source",
+		})
+	}
+
+	description := "staged from CLI search"
+	stageResp, err := daemonclient.APIResponseWithStatuses(store, []int{200, 201}, func(client *apiclient.Client) (*generated.StageDeletionResp, error) {
+		return client.StageDeletionWithResponse(cmd.Context(), &generated.StageDeletionRequestOptions{
+			Body: &generated.StageDeletionBody{
+				Description: &description,
+				DryRun:      &dryRun,
+				MessageIds:  messageIDs,
+			},
+		})
+	})
+	if err != nil {
+		return stageDeleteDaemonErr("stage deletion", err)
+	}
+	if stageResp == nil {
+		return errors.New("stage deletion returned no response")
+	}
+
+	var result *generated.StageDeletionResponse
+	switch {
+	case stageResp.JSON200 != nil:
+		result = stageResp.JSON200
+	case stageResp.JSON201 != nil:
+		result = stageResp.JSON201
+	default:
+		return errors.New("stage deletion returned no response body")
+	}
+	if result == nil {
+		return errors.New("stage deletion returned no response body")
+	}
+
+	if matchedCount > result.MessageCount {
+		skipped := matchedCount - result.MessageCount
+		result.MatchedCount = &matchedCount
+		result.SkippedCount = &skipped
 	}
 
 	return writeStageDeleteOutcome(cmd.OutOrStdout(), result)
