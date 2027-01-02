@@ -179,7 +179,7 @@ func (s *Service) Link(ctx context.Context, issueRef string, evidence []kataevid
 	}
 	resolved := map[string]quotation{}
 	for range maxLinkAttempts {
-		current, envelope, err := s.issueEvidence(ctx, project, issueRef)
+		current, envelope, err := s.projectIssueEvidence(ctx, project, issueRef)
 		if err != nil {
 			return taskclient.KataTask{}, err
 		}
@@ -295,20 +295,56 @@ func (s *Service) splitRef(issueRef string) (string, string, error) {
 	return s.Project, issueRef, nil
 }
 
-// issueEvidence reads an issue and the evidence it records.
-func (s *Service) issueEvidence(ctx context.Context, project, issueRef string) (taskclient.KataTask, Envelope, error) {
+// fetchIssue reads an issue without parsing its evidence metadata.
+func (s *Service) fetchIssue(ctx context.Context, project, issueRef string) (taskclient.KataTask, error) {
 	current, err := s.Kata.GetTask(ctx, project, issueRef)
 	if errors.Is(err, taskclient.ErrWrongProject) && project != s.Project {
-		return taskclient.KataTask{}, Envelope{}, taskclient.ErrNotFound
+		return taskclient.KataTask{}, taskclient.ErrNotFound
 	}
+	if err != nil {
+		return taskclient.KataTask{}, err
+	}
+	return current, nil
+}
+
+func parseIssueEvidence(current taskclient.KataTask) (Envelope, error) {
+	envelope := Envelope{Version: 1}
+	if value, ok := current.Metadata[EvidenceMetadataKey]; ok {
+		var err error
+		if envelope, err = parseEnvelope(value); err != nil {
+			return Envelope{}, err
+		}
+	}
+	return envelope, nil
+}
+
+// issueEvidence reads an issue and the evidence it records.
+func (s *Service) issueEvidence(ctx context.Context, project, issueRef string) (taskclient.KataTask, Envelope, error) {
+	current, err := s.fetchIssue(ctx, project, issueRef)
 	if err != nil {
 		return taskclient.KataTask{}, Envelope{}, err
 	}
-	envelope := Envelope{Version: 1}
-	if value, ok := current.Metadata[EvidenceMetadataKey]; ok {
-		if envelope, err = parseEnvelope(value); err != nil {
-			return taskclient.KataTask{}, Envelope{}, err
-		}
+	envelope, err := parseIssueEvidence(current)
+	if err != nil {
+		return taskclient.KataTask{}, Envelope{}, err
+	}
+	return current, envelope, nil
+}
+
+// projectIssueEvidence reads an issue and verifies it belongs to s.Project
+// before parsing its evidence metadata, so moved issues fail with
+// ErrOutsideProject even when their evidence metadata is unreadable.
+func (s *Service) projectIssueEvidence(ctx context.Context, project, issueRef string) (taskclient.KataTask, Envelope, error) {
+	current, err := s.fetchIssue(ctx, project, issueRef)
+	if err != nil {
+		return taskclient.KataTask{}, Envelope{}, err
+	}
+	if current.Project != s.Project {
+		return taskclient.KataTask{}, Envelope{}, ErrOutsideProject
+	}
+	envelope, err := parseIssueEvidence(current)
+	if err != nil {
+		return taskclient.KataTask{}, Envelope{}, err
 	}
 	return current, envelope, nil
 }
@@ -319,6 +355,9 @@ func (s *Service) issueEvidence(ctx context.Context, project, issueRef string) (
 // guard compares, so another link's entries survive it.
 func (s *Service) postPending(ctx context.Context, project string, current taskclient.KataTask) (taskclient.KataTask, error) {
 	for range maxLinkAttempts {
+		if current.Project != s.Project {
+			return taskclient.KataTask{}, ErrOutsideProject
+		}
 		value, ok := current.Metadata[EvidenceMetadataKey]
 		if !ok {
 			return current, nil
@@ -354,7 +393,7 @@ func (s *Service) postPending(ctx context.Context, project string, current taskc
 		if !guardFailed(err) {
 			return updated, rejectedWrite(err)
 		}
-		if current, _, err = s.issueEvidence(ctx, project, current.UID); err != nil {
+		if current, err = s.fetchIssue(ctx, project, current.UID); err != nil {
 			return taskclient.KataTask{}, err
 		}
 	}

@@ -304,13 +304,30 @@ func TestCreateRetryUnderTheSameKey(t *testing.T) {
 		require.Equal(created.Issue.UID, again.Issue.UID)
 		require.Equal("other", again.Issue.Project)
 
-		// Link writes only to the configured project, so the moved issue and
-		// any other project are out of reach, and Kata sees no write.
+		// Context reports the issue's current project for every ref form.
+		for _, ref := range []string{
+			again.Issue.QualifiedRef,
+			created.Issue.QualifiedRef,
+			created.Issue.Ref,
+			created.Issue.UID,
+		} {
+			got, err := f.service.Context(t.Context(), ref, 0)
+			require.NoError(err, ref)
+			assert.Equal(t, "other", got.Issue.Project, ref)
+			assert.Equal(t, again.Issue.QualifiedRef, got.Issue.QualifiedRef, ref)
+		}
+
+		// Link writes only to the configured project, so the moved issue (by
+		// new ref, old qualified ref, bare short ID, or UID) and any other
+		// project are out of reach, and Kata sees no write.
 		for _, tc := range []struct {
 			ref string
 			err error
 		}{
 			{again.Issue.QualifiedRef, kataissues.ErrOutsideProject},
+			{created.Issue.QualifiedRef, kataissues.ErrOutsideProject},
+			{created.Issue.Ref, kataissues.ErrOutsideProject},
+			{created.Issue.UID, kataissues.ErrOutsideProject},
 			{"missing#abcd", kataissues.ErrOutsideProject},
 			{"#abcd", taskclient.ErrInvalidRef},
 		} {
@@ -320,6 +337,31 @@ func TestCreateRetryUnderTheSameKey(t *testing.T) {
 		still, err := f.service.Create(t.Context(), "key-moved", input)
 		require.NoError(err)
 		require.Equal(again.Issue.Revision, still.Issue.Revision)
+
+		// Even when the moved issue has unsupported evidence metadata, Link
+		// checks project membership before parsing evidence and returns
+		// ErrOutsideProject for every ref form while Context still reports
+		// ErrUnsupportedEvidence across projects.
+		_, err = f.service.Kata.MutateMetadataKey(
+			t.Context(),
+			"other",
+			again.Issue.UID,
+			kataissues.EvidenceMetadataKey,
+			again.Issue.Metadata[kataissues.EvidenceMetadataKey],
+			kataissues.Envelope{Version: 2},
+		)
+		require.NoError(err)
+		for _, ref := range []string{
+			again.Issue.QualifiedRef,
+			created.Issue.QualifiedRef,
+			created.Issue.Ref,
+			created.Issue.UID,
+		} {
+			_, err = f.service.Link(t.Context(), ref, []kataevidence.Reference{f.evidence(t, f.evidence(t, 0).NextRune).Reference})
+			require.ErrorIs(err, kataissues.ErrOutsideProject, ref)
+			_, err = f.service.Context(t.Context(), ref, 0)
+			require.ErrorIs(err, kataissues.ErrUnsupportedEvidence, ref)
+		}
 	})
 	t.Run("issue deleted in Kata", func(t *testing.T) {
 		require := require.New(t)
