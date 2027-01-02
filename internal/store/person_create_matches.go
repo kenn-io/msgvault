@@ -226,7 +226,7 @@ func (s *Store) loadSaved(ctx context.Context, tx *loggedTx, owners *serviceForm
 			missing = append(missing, point)
 		}
 	}
-	return owners.loadWhere(ctx, tx, missing, attachSavedObservationWhere(), s.cardDAVIMessageCloudUserSQL())
+	return owners.loadWhere(ctx, tx, missing, savedObservationWhere(), s.cardDAVIMessageCloudUserSQL())
 }
 
 // savedByPerson reports whether person saved one of the addresses.
@@ -262,9 +262,10 @@ func (s *Store) formattedPhoneHeldElsewhere(ctx context.Context, q *loggedTx, ow
 }
 
 // savedContactOwner returns a single owner across the whole component.
-// Imported points can rule out a match but cannot establish one on their own.
+// Imported points and excluded secondary Beeper observations can rule out a
+// match, but cannot establish one on their own.
 func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
-	points, err := s.normalizedMemberContacts(ctx, q, members, attachSavedObservationWhere())
+	points, err := s.normalizedMemberContacts(ctx, q, members, savedObservationWhere())
 	if err != nil {
 		return 0, err
 	}
@@ -276,7 +277,11 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 		return 0, err
 	}
 	owner := slices.Collect(maps.Keys(matches.people))[0]
-	saved, err := savedByPerson(ctx, q, owner, points)
+	attachPoints, err := s.normalizedMemberContacts(ctx, q, members, attachSavedObservationWhere())
+	if err != nil {
+		return 0, err
+	}
+	saved, err := savedByPerson(ctx, q, owner, attachPoints)
 	if err != nil || !saved {
 		return 0, err
 	}

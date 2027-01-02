@@ -120,42 +120,6 @@ func (s *Store) pruneDeliveryApprovedChatsTx(ctx context.Context, tx *loggedTx, 
 	return nil
 }
 
-func (s *Store) backfillDeliveryPolicyApprovedChats(ctx context.Context) error {
-	later := "c.created_at > a.created_at"
-	if !s.IsPostgreSQL() {
-		later = "unixepoch(c.created_at) >= unixepoch(a.created_at)"
-	}
-	_, err := s.db.ExecContext(ctx, `WITH candidate_chats AS (
-		SELECT dp.person_id, cp.conversation_id
-		FROM delivery_policies dp
-		CROSS JOIN person_participants pp
-		CROSS JOIN conversation_participants cp
-		WHERE dp.mailbox = ''
-		  AND dp.policy = ?
-		  AND pp.person_id = dp.person_id
-		  AND cp.participant_id = pp.participant_id
-		  AND cp.left_at IS NULL
-		GROUP BY dp.person_id, cp.conversation_id
-	)
-	INSERT INTO delivery_policy_approved_chats (person_id, conversation_id)
-	SELECT cc.person_id, c.id
-	FROM candidate_chats cc
-	JOIN persons p ON p.id = cc.person_id
-	JOIN conversations c ON c.id = cc.conversation_id
-	WHERE c.conversation_type = 'direct_chat'
-	  AND NOT EXISTS (
-		SELECT 1 FROM delivery_policy_audit a
-		WHERE a.id = (
-			SELECT a2.id FROM delivery_policy_audit a2
-			WHERE a2.person_uid = p.vcard_uid AND a2.scope = ?
-			ORDER BY a2.revision DESC, a2.id DESC LIMIT 1
-		)
-		AND `+later+`
-	  )
-	ON CONFLICT (person_id, conversation_id) DO NOTHING`, DeliverySendAllowed, DeliveryPersonAllRoutes)
-	return err
-}
-
 // chatDeliveryPersonTx returns the one person for whom the chat is an
 // archive-verified direct route, and its conversation, or a denial reason.
 func (s *Store) chatDeliveryPersonTx(ctx context.Context, tx *loggedTx, sourceID int64, chatID string) (uid string, conversationID int64, reason string, err error) {

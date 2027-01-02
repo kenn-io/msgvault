@@ -467,3 +467,72 @@ func TestBeeperDualPhoneAndSpoofedSavedEmailBlockedUnderDeliveryApproval(t *test
 	require.True(ok, "expected delivery denial, got: %v", err)
 	assert.Equal("draft_required", admission.Code)
 }
+
+func TestBeeperConflictingPhoneAndApprovedEmailStaysUnlinked(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
+		"accountID": "signal",
+		"bridge":    map[string]any{"type": "signal"},
+		"status":    "connected",
+	})
+	f.AddChat(&beepertest.Chat{
+		ID: "!conflict-dm:example.test", AccountID: "signal", Network: "Signal",
+		Type: "single", LastActivity: base,
+		Participants: []map[string]any{
+			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
+			{
+				"id":          "@ambiguous:example.test",
+				"fullName":    "Ambiguous Sender",
+				"phoneNumber": "+12025550177",
+				"email":       "bob-approved@example.test",
+			},
+		},
+		Msgs: []beepertest.Message{
+			{ID: "m-amb-1", ChatID: "!conflict-dm:example.test", AccountID: "signal", SortKey: 1, Timestamp: base, Text: "hi", SenderID: "@ambiguous:example.test"},
+		},
+	})
+
+	imp, st, closeServer := newTestImporter(t, f)
+	t.Cleanup(closeServer)
+
+	alice, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Alice Phone",
+		Phones: []store.PersonCreateContact{{Value: "+12025550177"}},
+	})
+	require.NoError(err)
+	bob, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+		Name:   "Bob Email",
+		Emails: []store.PersonCreateContact{{Value: "bob-approved@example.test"}},
+	})
+	require.NoError(err)
+	storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: bob.VCardUID}, store.DeliverySendAllowed)
+
+	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	// Approve the Beeper source too so even source-wide delivery approval cannot
+	// turn an ambiguous conflict into an automatic link to Alice.
+	storetest.SetDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sum.SourceID}, store.DeliverySendAllowed)
+	st.AttachSavedContacts(ctx)
+
+	afterAlice, err := st.GetPersonContext(ctx, alice.ID)
+	require.NoError(err)
+	assert.Empty(afterAlice.ParticipantIDs, "conflicting approved email evidence must keep the chat unlinked from the phone owner")
+
+	afterBob, err := st.GetPersonContext(ctx, bob.ID)
+	require.NoError(err)
+	assert.Empty(afterBob.ParticipantIDs, "conflicting chat must also remain unlinked from the email owner")
+
+	called := false
+	_, err = st.WithChatDeliveryAdmissionContext(ctx, sum.SourceID, "!conflict-dm:example.test", func(context.Context) error {
+		called = true
+		return nil
+	})
+	assert.False(called)
+	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+	require.True(ok, "expected delivery denial, got: %v", err)
+	assert.Equal("draft_required", admission.Code)
+}

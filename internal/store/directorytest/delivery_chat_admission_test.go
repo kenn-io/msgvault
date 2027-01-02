@@ -234,12 +234,12 @@ func TestOlderChatLinkedAfterApprovalNeedsNewApproval(t *testing.T) {
 	assert.Zero(remaining)
 }
 
-func TestDeliveryPolicyApprovedChatsMigrationBackfill(t *testing.T) {
+func TestDeliveryPolicyApprovedChatsUpgradeRequiresFreshApproval(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)
 	ctx := t.Context()
 
-	person, peer := messagingPerson(t, f.Store, "migration-backfill")
+	person, peer := messagingPerson(t, f.Store, "upgrade-fresh-approval")
 	sourceID, knownConvID := messagingConversation(t, f.Store, "account", "!known-pre:example.test", "direct_chat", peer)
 	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`),
 		time.Now().Add(-4*time.Hour).UTC().Truncate(time.Second), knownConvID)
@@ -250,28 +250,36 @@ func TestDeliveryPolicyApprovedChatsMigrationBackfill(t *testing.T) {
 		time.Now().Add(-2*time.Hour).UTC().Truncate(time.Second), person.VCardUID)
 	require.NoError(err)
 
-	_, laterConvID := messagingConversation(t, f.Store, "account", "!later-post:example.test", "direct_chat", peer)
-	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`),
-		time.Now().Add(-time.Hour).UTC().Truncate(time.Second), laterConvID)
+	// Simulate an existing pre-upgrade archive before delivery_policy_approved_chats existed.
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE delivery_policy_approved_chats`)
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value='91' WHERE key='schema_version'`)
 	require.NoError(err)
 
-	// Simulate an archive upgrading from SchemaVersion 90 before the table was populated.
-	_, err = f.Store.DB().ExecContext(ctx, `DELETE FROM delivery_policy_approved_chats`)
+	// Upgrading an existing archive must recreate the table without guessing
+	// which chats were linked when the person-wide approval was recorded.
+	require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(f.Store.ValidateSchemaContext(ctx))
+	version, err := f.Store.SchemaVersionContext(ctx)
 	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`DELETE FROM applied_migrations WHERE name=?`), "delivery_policy_approved_chats_v1")
-	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value='90' WHERE key='schema_version'`)
-	require.NoError(err)
-
-	require.NoError(f.Store.InitSchemaContext(ctx))
+	assert.Equal(store.SchemaVersion, version)
 
 	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!known-pre:example.test", func(context.Context) error { return nil })
-	require.NoError(err, "pre-approval chat must be backfilled")
-
-	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!later-post:example.test", func(context.Context) error { return nil })
 	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
-	require.True(ok, "error: %v", err)
+	require.True(ok, "pre-upgrade chat must require fresh approval, got: %v", err)
 	assert.Equal("approval_predates_chat", admission.Reason)
+
+	// Re-approving the person records a fresh audit and admits the chat.
+	receipt := storetest.SetDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{PersonUID: person.VCardUID}, store.DeliverySendAllowed)
+	require.NotNil(receipt.Audit)
+	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!known-pre:example.test", func(context.Context) error { return nil })
+	require.NoError(err)
+
+	// Re-running InitSchemaUnlessCurrentContext is idempotent and keeps the snapshot.
+	require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(f.Store.ValidateSchemaContext(ctx))
+	_, err = f.Store.WithChatDeliveryAdmissionContext(ctx, sourceID, "!known-pre:example.test", func(context.Context) error { return nil })
+	require.NoError(err)
 }
 
 func TestChatProfileClaimDoesNotJoinSendApprovedPerson(t *testing.T) {
