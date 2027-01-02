@@ -35,7 +35,7 @@ func slugAndDropped(name string) (string, bool) {
 	}
 	var b strings.Builder
 	prevDot := true
-	droppedNonASCII := false
+	droppedNonLatin := false
 	for _, r := range folded {
 		switch {
 		case r >= 'A' && r <= 'Z':
@@ -45,8 +45,8 @@ func slugAndDropped(name string) (string, bool) {
 			b.WriteRune(r)
 			prevDot = false
 		default:
-			if r > 0x7F && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-				droppedNonASCII = true
+			if r > 0x7F && (unicode.IsLetter(r) || unicode.IsDigit(r)) && !unicode.Is(unicode.Latin, r) {
+				droppedNonLatin = true
 			}
 			if !prevDot {
 				b.WriteByte('.')
@@ -54,21 +54,21 @@ func slugAndDropped(name string) (string, bool) {
 			}
 		}
 	}
-	return strings.Trim(b.String(), "."), droppedNonASCII
+	return strings.Trim(b.String(), "."), droppedNonLatin
 }
 
 // Address returns a deterministic synthetic mime.Address for the given
 // Facebook display name. The name is preserved verbatim; the email
 // local-part is Slug(name), appending a short deterministic hash when
-// non-ASCII letters or digits were discarded by ASCII folding, or falling
+// non-Latin letters or digits were discarded by ASCII folding, or falling
 // back to "user.<8-hex-sha1>" when the slug is empty.
 func Address(name string) mime.Address {
-	local, droppedNonASCII := slugAndDropped(name)
+	local, droppedNonLatin := slugAndDropped(name)
 	switch {
 	case local == "":
 		sum := sha1.Sum([]byte(name)) //nolint:gosec // deterministic synthetic suffix, not authentication
 		local = "user." + hex.EncodeToString(sum[:4])
-	case droppedNonASCII:
+	case droppedNonLatin:
 		normalized := strings.TrimSpace(norm.NFC.String(name))
 		sum := sha1.Sum([]byte(normalized)) //nolint:gosec // deterministic synthetic suffix, not authentication
 		local = local + "." + hex.EncodeToString(sum[:4])
@@ -81,11 +81,11 @@ func Address(name string) mime.Address {
 }
 
 // legacyAddress returns the pre-hash synthetic address for mixed-script names
-// (where non-ASCII letters/digits were dropped by ASCII folding without a hash
-// suffix). For names without dropped non-ASCII characters it equals Address.
+// (where non-Latin letters/digits were dropped by ASCII folding without a hash
+// suffix). For names without dropped non-Latin characters it equals Address.
 func legacyAddress(name string) mime.Address {
-	local, droppedNonASCII := slugAndDropped(name)
-	if local == "" || !droppedNonASCII {
+	local, droppedNonLatin := slugAndDropped(name)
+	if local == "" || !droppedNonLatin {
 		return Address(name)
 	}
 	return mime.Address{

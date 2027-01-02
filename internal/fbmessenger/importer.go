@@ -572,49 +572,36 @@ func findLegacyMessengerSource(ctx context.Context, st *store.Store, sourceIdent
 	if err != nil {
 		return nil, "", "", err
 	}
-	// Drive from messages(source_id) so SQLite uses idx_messages_source_id.
-	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
-		SELECT mr.display_name
-		FROM messages m
-		JOIN message_recipients mr ON mr.message_id = m.id
-		WHERE m.source_id = ? AND m.is_from_me = TRUE
-		  AND mr.recipient_type = 'from' AND mr.display_name <> ''
-	`), existingLegacy.ID)
+	names, err := loadArchivedOwnerDisplayNames(ctx, st, existingLegacy.ID, legacyEmail)
 	if err != nil {
 		return nil, "", "", err
 	}
-	defer func() { _ = rows.Close() }()
+	if len(names) == 0 {
+		return nil, "", "", nil
+	}
 	ownerName := ""
-	matched := false
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, "", "", err
-		}
+	for name := range names {
 		if Address(name).Email != meEmail {
 			return nil, "", "", nil
 		}
-		ownerName = name
-		matched = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, "", "", err
-	}
-	if !matched {
-		return nil, "", "", nil
+		if ownerName == "" || name < ownerName {
+			ownerName = name
+		}
 	}
 	return existingLegacy, legacyEmail, ownerName, nil
 }
 
 func loadArchivedOwnerDisplayNames(ctx context.Context, st *store.Store, sourceID int64, meEmail string) (map[string]bool, error) {
+	// Drive from messages(source_id) so SQLite uses idx_messages_source_id.
 	rows, err := st.DB().QueryContext(ctx, st.Rebind(`
 		SELECT mr.display_name
 		FROM messages m
 		JOIN message_recipients mr ON mr.message_id = m.id
+		JOIN participants p ON p.id = mr.participant_id
 		WHERE m.source_id = ? AND mr.display_name <> ''
 		  AND (
 		      (m.is_from_me = TRUE AND mr.recipient_type = 'from')
-		      OR (mr.recipient_type = 'to' AND LOWER(mr.email_address) = ?)
+		      OR (mr.recipient_type = 'to' AND LOWER(COALESCE(NULLIF(mr.email_address, ''), p.email_address)) = ?)
 		  )
 	`), sourceID, meEmail)
 	if err != nil {
@@ -770,6 +757,7 @@ func archivedConversationEmailMatchesTarget(
 		return false, err
 	}
 	defer func() { _ = rows.Close() }()
+	matched := false
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
@@ -778,8 +766,12 @@ func archivedConversationEmailMatchesTarget(
 		if threadAddress(td, name, meLocal).Email != targetEmail {
 			return false, nil
 		}
+		matched = true
 	}
-	return true, rows.Err()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return matched, nil
 }
 
 // separateRequestPeople gives the people of an archived request their own

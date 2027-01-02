@@ -2283,4 +2283,79 @@ func TestImportDYI_OwnerMigrationIdentityAndUppercaseMe(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages WHERE snippet = 'Owner to plain Alex'`).Scan(&ownerFromMe))
 		assert.True(ownerFromMe, "archived mixed-script owner must remain outgoing in a chat with plain Alex")
 	})
+
+	t.Run("incoming-only archive migrates when switching --me to hashed address", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+		root := t.TempDir()
+		chat := filepath.Join(root, "your_activity_across_facebook", "messages", "inbox", "bob_incoming_only")
+		require.NoError(os.MkdirAll(chat, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat, "message_1.json"), []byte(`{"participants":[{"name":"Alex \u00e7\u008e\u008b"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"Hello Alex Wang","type":"Generic"}
+		],"title":"Bob"}`), 0600))
+
+		_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "alex@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		_, err = ImportDYI(t.Context(), st, ImportOptions{Me: Address("Alex 王").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+		require.NoError(err)
+
+		var srcCount int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sources WHERE source_type = 'facebook_messenger'`).Scan(&srcCount))
+		assert.Equal(1, srcCount, "incoming-only archive must migrate in place instead of creating a second source")
+		assert.Equal(1, countMessages(t, st, ""))
+
+		var toEmail string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT p.email_address
+			FROM message_recipients mr
+			JOIN participants p ON p.id = mr.participant_id
+			WHERE mr.recipient_type = 'to'
+		`).Scan(&toEmail))
+		assert.Equal(Address("Alex 王").Email, toEmail)
+	})
+
+	t.Run("shortened group re-import does not move reaction-only legacy participant without positive evidence", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		st := testutil.NewTestStore(t)
+
+		// Step 1: Initial group has Test User and Bob plus an unlisted reaction-only
+		// actor Alex 李 (simulated as stored under legacy alex@facebook.messenger).
+		root1 := t.TempDir()
+		chat1 := filepath.Join(root1, "your_activity_across_facebook", "messages", "inbox", "group_rx_only")
+		require.NoError(os.MkdirAll(chat1, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat1, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Bob"}],"messages":[
+			{"sender_name":"Bob","timestamp_ms":1600000000000,"content":"Old message","type":"Generic","reactions":[{"reaction":"\u00e2\u009d\u00a4","actor":"Alex \u00e6\u009d\u008e"}]},
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Later message","type":"Generic"}
+		],"title":"Group"}`), 0600))
+		importFixture(t, st, root1)
+
+		legacyPID, err := st.EnsureParticipant("alex@facebook.messenger", "Alex 李", Domain)
+		require.NoError(err)
+		var liPID int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM participants WHERE email_address = ?`), Address("Alex 李").Email).Scan(&liPID))
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`), legacyPID, liPID)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`), legacyPID, liPID)
+		require.NoError(err)
+
+		// Step 2: Shortened re-import omits the old reacted message and lists Alex 王.
+		root2 := t.TempDir()
+		chat2 := filepath.Join(root2, "your_activity_across_facebook", "messages", "inbox", "group_rx_only")
+		require.NoError(os.MkdirAll(chat2, 0755))
+		require.NoError(os.WriteFile(filepath.Join(chat2, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Bob"},{"name":"Alex \u00e7\u008e\u008b"}],"messages":[
+			{"sender_name":"Bob","timestamp_ms":1600000060000,"content":"Later message","type":"Generic"}
+		],"title":"Group"}`), 0600))
+		importFixture(t, st, root2)
+
+		var rxEmail string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT p.email_address
+			FROM reactions r
+			JOIN participants p ON p.id = r.participant_id
+			JOIN messages m ON m.id = r.message_id
+			WHERE m.snippet LIKE 'Old message%'
+		`).Scan(&rxEmail))
+		assert.Equal("alex@facebook.messenger", rxEmail, "reaction-only legacy actor must not be reassigned to Alex 王 without positive recipient evidence")
+	})
 }
