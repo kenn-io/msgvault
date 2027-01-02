@@ -244,13 +244,8 @@ Then rerun this command. The compiled library will be cached at:
 
     $cc = Join-Path $CompilerDirectory 'aarch64-w64-mingw32-clang.exe'
     $cxx = Join-Path $CompilerDirectory 'aarch64-w64-mingw32-clang++.exe'
-    $ar = Find-Executable 'llvm-ar.exe' @((Join-Path $CompilerDirectory 'llvm-ar.exe'))
-    $ranlib = Find-Executable 'llvm-ranlib.exe' @((Join-Path $CompilerDirectory 'llvm-ranlib.exe'))
-    foreach ($tool in @($cc, $cxx, $ar, $ranlib)) {
-        if (-not $tool -or -not (Test-Path -LiteralPath $tool)) {
-            throw "Required Windows ARM64 compiler tool not found: $tool"
-        }
-    }
+    $ar = Join-Path $CompilerDirectory 'llvm-ar.exe'
+    $ranlib = Join-Path $CompilerDirectory 'llvm-ranlib.exe'
 
     Write-Host "Building DuckDB $duckdbVersion for Windows ARM64 (one-time setup)..."
     Invoke-Checked $cmake -S $source -B $build -G Ninja `
