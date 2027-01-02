@@ -81,8 +81,9 @@ jobs:
         goarch: &linux-smoke-architectures ${{ fromJSON(github.event_name == 'merge_group' && '["amd64"]' || '["amd64", "arm64"]') }}
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
-    outputs:
-      debian_image: ${{ steps.build-container.outputs.debian_image }}
+    env:
+      # Build against the oldest runtime exercised below, matching the Dockerfile.
+      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -90,20 +91,16 @@ jobs:
 
       - uses: $/.github/actions/docker-hub-mirror
 
-      # Build against the oldest runtime exercised below, matching the Dockerfile.
       - name: Start build container
-        id: build-container
         run: |
-          image="$(docker compose -f docker-compose.ci.yml config --images debian)"
-          echo "debian_image=$image" >> "$GITHUB_OUTPUT"
-          kit-retry 3 5 docker pull "$image"
+          kit-retry 3 5 docker pull "$DEBIAN_IMAGE"
           docker run -d --name release-build \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
             -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
             -e GITHUB_WORKSPACE -e GITHUB_SHA -e GOPROXY -e GOTRACEBACK -e GOFLAGS \
             -e HOME=/tmp -e GOOS=linux -e GOARCH="${{ matrix.goarch }}" -e CGO_ENABLED=1 \
             -e POSTHOG_PROJECT_KEY=phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf \
-            -e DISTRIBUTION= "$image" sleep infinity
+            -e DISTRIBUTION= "$DEBIAN_IMAGE" sleep infinity
 
       # Only the package and Go installs run as root. The rest runs as the runner.
       - name: Install build tools
@@ -188,7 +185,7 @@ jobs:
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
-      DEBIAN_IMAGE: ${{ needs.release-linux-smoke.outputs.debian_image }}
+      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
 
@@ -229,7 +226,7 @@ jobs:
     runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     container:
-      image: ${{ needs.release-linux-smoke.outputs.debian_image }}
+      image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
       # Installing QEMU and registering a binfmt_misc handler need root in a
       # privileged container. msgvault itself runs as an ordinary user.
       options: --privileged

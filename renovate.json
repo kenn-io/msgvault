@@ -14,6 +14,15 @@
       "enabled": true
     }
   },
+  "customManagers": [
+    {
+      "description": ["Track the Debian image that ci.yml passes to `docker run`. The github-actions manager reads only `container` images."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["DEBIAN_IMAGE: (?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "matchManagers": ["docker-compose", "dockerfile"],
