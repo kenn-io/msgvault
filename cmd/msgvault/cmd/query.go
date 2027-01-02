@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var queryFormat string
@@ -104,9 +105,9 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 	}
 	if strings.ToLower(strings.TrimSpace(queryFormat)) != outputFormatJSON && result.Cache != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache published %s; generation %s",
-			result.Cache.PublishedAt.Format(time.RFC3339), result.Cache.Generation)
+			result.Cache.PublishedAt.Format(time.RFC3339), textutil.SanitizeTerminal(result.Cache.Generation))
 		if result.Cache.StaleReason != "" {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "; stale: %s", result.Cache.StaleReason)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "; stale: %s", textutil.SanitizeTerminal(result.Cache.StaleReason))
 		}
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
 	}
@@ -175,23 +176,32 @@ func writeCSV(
 	return cw.Error()
 }
 
+func sanitizeTableCell(s string) string {
+	return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ")
+}
+
 // nil error return mirrors writeJSON/writeCSV so the format switch can
 // `return writeTable(...)` uniformly; text printing never fails.
 func writeTable(
 	w io.Writer, cols []string, rows [][]any,
 ) error {
-	// Convert all values to strings for width calculation
+	cleanCols := make([]string, len(cols))
+	for i, col := range cols {
+		cleanCols[i] = sanitizeTableCell(col)
+	}
+
+	// Convert and sanitize all values for width calculation
 	strRows := make([][]string, len(rows))
 	for i, row := range rows {
 		strRows[i] = make([]string, len(row))
 		for j, v := range row {
-			strRows[i][j] = displayVal(v)
+			strRows[i][j] = sanitizeTableCell(displayVal(v))
 		}
 	}
 
 	// Calculate column widths (min = header length), measuring each value once
-	widths := make([]int, len(cols))
-	for i, col := range cols {
+	widths := make([]int, len(cleanCols))
+	for i, col := range cleanCols {
 		widths[i] = termtext.DisplayWidth(col)
 	}
 	cellWidths := make([][]int, len(strRows))
@@ -204,7 +214,7 @@ func writeTable(
 	}
 
 	// Print header
-	for i, col := range cols {
+	for i, col := range cleanCols {
 		if i > 0 {
 			_, _ = fmt.Fprint(w, "  ")
 		}

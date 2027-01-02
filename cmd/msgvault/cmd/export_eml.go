@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/visibility"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -130,7 +131,7 @@ func writeExportedEML(cmd *cobra.Command, sourceMessageID, outputPath string, ra
 		return fmt.Errorf("write file: %w", err)
 	}
 
-	cmd.Printf("Exported message to: %s (%d bytes)\n", outputPath, len(rawData))
+	cmd.Printf("Exported message to: %s (%d bytes)\n", textutil.SanitizeTerminal(outputPath), len(rawData))
 	return nil
 }
 
@@ -182,16 +183,16 @@ func runExportEMLThread(cmd *cobra.Command, messageRef, account, outputDir strin
 	exported := 0
 	for i, msg := range messages {
 		if !msg.HasRaw {
-			cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
+			cmd.Printf("Skipped %s: no original MIME stored\n", textutil.SanitizeTerminal(msg.SourceMessageID))
 			continue
 		}
 		original, err := engine.ReadOriginalMessage(cmd.Context(), query.MessageRef{ID: msg.ID}, 0)
 		if errors.Is(err, store.ErrMessageNotFound) {
-			cmd.Printf("Skipped %s: message no longer available\n", msg.SourceMessageID)
+			cmd.Printf("Skipped %s: message no longer available\n", textutil.SanitizeTerminal(msg.SourceMessageID))
 			continue
 		}
 		if errors.Is(err, query.ErrOriginalMIMEUnavailable) {
-			cmd.Printf("Skipped %s: no original MIME stored\n", msg.SourceMessageID)
+			cmd.Printf("Skipped %s: no original MIME stored\n", textutil.SanitizeTerminal(msg.SourceMessageID))
 			continue
 		}
 		if err != nil {
@@ -205,12 +206,12 @@ func runExportEMLThread(cmd *cobra.Command, messageRef, account, outputDir strin
 	}
 
 	cmd.Printf("Exported %d of %d messages in thread %s to %s\n",
-		exported, len(messages), header.SourceConversationID, outputDir)
+		exported, len(messages), textutil.SanitizeTerminal(header.SourceConversationID), textutil.SanitizeTerminal(outputDir))
 	if header.LastSyncAt != nil {
 		cmd.Printf("%s last synced %s; newer replies may not be archived yet\n",
-			header.Account, header.LastSyncAt.Format(time.RFC3339))
+			textutil.SanitizeTerminal(header.Account), header.LastSyncAt.Format(time.RFC3339))
 	} else {
-		cmd.Printf("%s has never completed a sync; newer replies may not be archived yet\n", header.Account)
+		cmd.Printf("%s has never completed a sync; newer replies may not be archived yet\n", textutil.SanitizeTerminal(header.Account))
 	}
 	return nil
 }

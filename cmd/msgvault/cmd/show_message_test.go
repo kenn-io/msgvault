@@ -54,6 +54,32 @@ func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	assert.NotContains(out, "Deleted from source:")
 }
 
+func TestOutputMessageTextSanitizesHeaderEscapesAndOpenLabelOSC(t *testing.T) {
+	assert := assert.New(t)
+	var out bytes.Buffer
+	err := outputMessageText(&out, &query.MessageDetail{
+		ID:              7,
+		SourceMessageID: "src\x1b]0;title\x07-7",
+		SentAt:          time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC),
+		Subject:         "\x1b[31mInvoice\x1b[0m\x1b]52;c;cHduZWQ=\x07",
+		From:            []query.Address{{Name: "Alice\x1b]0;pwn\x07", Email: "alice\x1b[2J@example.org"}},
+		To:              []query.Address{{Name: "Bob\x1b]52;c;YWJj\x07", Email: "bob@example.org"}},
+		Labels:          []string{"INBOX\x1b]0;unterminated", "IMPORTANT"},
+		Attachments:     []query.AttachmentInfo{{Filename: "doc\x1b]0;att\x07.pdf", MimeType: "application/pdf"}},
+		BodyText:        "Clean body",
+	})
+	require.NoError(t, err)
+	got := out.String()
+	assert.Contains(got, "Source ID: src-7")
+	assert.Contains(got, "From:    Alice <alice@example.org>")
+	assert.Contains(got, "To:      Bob <bob@example.org>")
+	assert.Contains(got, "Subject: Invoice")
+	assert.Contains(got, "Labels:  INBOX, IMPORTANT")
+	assert.Contains(got, "• doc.pdf")
+	assert.NotContains(got, "\x1b")
+	assert.NotContains(got, "\x07")
+}
+
 func TestOutputMessageTextShowsDeletedFromSource(t *testing.T) {
 	deletedAt := time.Date(2026, time.August, 17, 20, 19, 46, 0, time.FixedZone("UTC+2", 2*60*60))
 	done := captureStdout(t)
