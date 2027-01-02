@@ -533,6 +533,16 @@ func newSyncCalendarCmd() *cobra.Command {
 			}
 			_, _ = fmt.Fprintf(out, "Calendar sync complete: %d calendar(s), %d event(s) added, %d updated, %d cancelled\n",
 				res.CalendarsSynced, res.EventsAdded, res.EventsUpdated, res.EventsCancelled)
+			if res.CalendarsRemoved > 0 {
+				_, _ = fmt.Fprintf(out, "%d calendar(s) no longer on the account; their events are kept and marked deleted.\n"+
+					"Later runs skip them. If one comes back, run: %s\n",
+					res.CalendarsRemoved, calendarSyncNextCommand(email, opts.OAuthApp, calendarSyncNextOptions{
+						Full:          true,
+						AllCalendars:  opts.AllCalendars,
+						MinAccessRole: opts.MinAccessRole,
+						Calendars:     opts.Calendars,
+					}))
+			}
 			return nil
 		},
 	}
@@ -906,6 +916,7 @@ func calendarSyncOAuthAppDecision(
 }
 
 type calendarSyncNextOptions struct {
+	Full          bool
 	AllCalendars  bool
 	MinAccessRole string
 	Calendars     []string
@@ -915,6 +926,9 @@ func calendarSyncNextCommand(email, oauthApp string, opts calendarSyncNextOption
 	parts := []string{daemonService, "sync-calendar"}
 	if oauthApp != "" {
 		parts = append(parts, "--oauth-app", oauthApp)
+	}
+	if opts.Full {
+		parts = append(parts, "--full")
 	}
 	if opts.AllCalendars {
 		parts = append(parts, "--all-calendars")
